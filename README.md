@@ -1,51 +1,64 @@
-# WhiteSee
+# WhiteSee (v1.10.1)
 
-WhiteSee 是一款原生 macOS 看图工具，使用 Swift、AppKit 和 SwiftUI 开发。当前版本为 **1.10.1**，支持 macOS 15 及以上系统，包含 Apple 芯片与 Intel 两种架构。
+WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生桌面看图软件，目前已整合 **macOS**（Swift + AppKit + SwiftUI）与 **Windows**（Python + PySide6 / Qt6）双端代码，并统一版本号与「蓝山摄影卡片」应用图标。
 
-## 看图与编辑
+## 仓库结构
 
-- 打开单张图片或文件夹，用方向键切图，滚轮以指针为中心缩放。按住鼠标中键即可拖动大图。
-- 为透明 PNG 设置纯色画布和独立的透明棋盘，支持三种配色和三种格子大小。导出的 PNG 保留透明度。
-- 在原图上选字并右键复制，支持跨行选择、识别全文和提取主体。
-- 支持裁剪、旋转、翻转、桌面贴图、幻灯片及批量导出。
-- 拖动分隔线调整栏高，双击恢复默认高度。可开启自动隐藏工具栏，也可按格式设置默认看图应用。
+| 路径 | 说明 |
+| :--- | :--- |
+| [`macos/`](macos/) | macOS 原生版本（Swift 5 / AppKit / SwiftUI，支持 Apple Silicon 与 Intel，macOS 15+） |
+| [`windows/`](windows/) | Windows 极简版（PySide6 / Qt6 + WinRT 离线 OCR + HKCU 格式关联与默认应用管理） |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 双端 GitHub Actions 自动构建与联合发布工作流 |
 
-完整操作与快捷键见 [使用说明](使用说明.txt)。
+## 核心特性（双端同步 v1.10.1）
 
-## 构建
+- **极简无边框沉浸看图**：支持多策略窗口自适应、鼠标中心平滑缩放、大图滚轮中键平移，以及工具栏自动隐藏（`Tab` 键可临时固定，也可设为始终显示）。
+- **画布背景与透明棋盘格**：支持深色、浅色与自定义纯色画布背景；支持柔和浅灰、柔和深灰与经典对比透明棋盘格及小/中/大三种格子密度。
+- **非破坏性裁剪与去透明边 (`C`)**：交互式 8 手柄裁剪框，支持常用/自定义比例、横竖切换、像素尺寸输入、方向键微调、九宫格辅助线，以及一键「去透明边」（保留半透明阴影，支持留边），多步 `Ctrl+Z` / `⌘Z` 撤销。
+- **贴图、桌面便签与全局热键**：一键将当前图或剪贴板图片钉在桌面（滚轮缩放、`Ctrl+滚轮` 调透明度）；支持全局热键（macOS `⌥⌘N` / Windows `Ctrl+Alt+N`）将剪贴板钉为贴图或可编辑桌面便签。
+- **多视图、离线文字识别与系统文件关联**：支持网格画廊与缩略图胶片条（含丰富右键上下文菜单）、EXIF 与 RGB/亮度直方图、本机离线 OCR 识字、单张导出副本与批量格式转换/缩放（保留 PNG 透明度），以及系统图片格式默认关联管理。
 
-在装有 Xcode 和 macOS SDK 的 Mac 上，进入项目根目录执行以下命令。
+## 本地构建与验证
+
+### macOS (`macos/`)
+
+在安装 Xcode 与 macOS 15 SDK 的 Mac 上执行：
 
 ```sh
+cd macos
 zsh build.sh
-```
-
-构建结果位于 `build/WhiteSee.app`。脚本调用 Swift 编译器生成通用二进制，并使用本地临时签名。当前版本用于内部测试，未经过 Apple 公证。
-
-## 测试和打包
-
-在构建完成后使用 Python 3 运行隔离自检。脚本为测试应用使用独立标识，生成测试图片，并清理临时应用的系统登记。
-
-```sh
 python3 Tools/run_selftest.py
 python3 Tools/test_upgrade.py
-```
-
-自检通过后可生成并校验内部测试安装包。请使用尚未存放同版安装包的输出目录。
-
-```sh
 python3 Tools/make_release.py dist
 python3 Tools/verify_release.py dist
 ```
 
-以上命令仅生成并校验安装包。若需要更新本机应用，请先退出 WhiteSee，再使用生成的 PKG。项目维护流程见 [AGENTS.md](AGENTS.md)。
+详细操作说明见 [macOS 使用说明](macos/使用说明.txt)。
 
-## 目录
+### Windows (`windows/`)
 
-| 路径 | 用途 |
-| --- | --- |
-| `Sources/` | 看图窗口、图像处理、文字识别、设置与自检 |
-| `Assets/` | 当前图标的源图和设计说明 |
-| `Tools/` | 图标生成、自检、应用副本清理及打包校验 |
-| `Tools/Installer/` | 安装脚本与旧版本迁移 |
-| `Info.plist` | 版本、文件类型和 macOS 权限说明 |
+在装有 Python 3.12+ 的 Windows 环境执行：
+
+```powershell
+cd windows
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 源码运行
+.\.venv\Scripts\python.exe main.py
+
+# 打包为免安装绿色版（dist\WhiteSee\WhiteSee.exe）
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm WhiteSee.spec --distpath dist
+```
+
+详细快捷键与说明见 [Windows README](windows/README.md)。
+
+## 自动发版工作流
+
+推送 `v*` 版本标签即可同时触发 GitHub Actions 中的 macOS 通用安装包（`.dmg` / `.pkg`）与 Windows 绿色便携版（`WhiteSee-<ver>-Windows-Portable.zip`）构建，并自动发布到同一个 GitHub Release：
+
+```sh
+git tag v1.10.1
+git push origin v1.10.1
+```

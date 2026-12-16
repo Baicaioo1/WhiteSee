@@ -1,14 +1,12 @@
+# --- macOS & General ---
 .DS_Store
-/build/
-/dist/
-/版本备份/
-/Assets/映览-AppIcon-*.icns
-__pycache__/
-*.py[cod]
+/macos/build/
+/macos/dist/
+/macos/版本备份/
+/macos/Assets/映览-AppIcon-*.icns
 *.app/
 *.pkg
 *.dmg
-*.zip
 *.xcuserstate
 xcuserdata/
 .env
@@ -16,3 +14,15 @@ xcuserdata/
 *.p12
 *.mobileprovision
 *.provisionprofile
+
+# --- Windows & Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+/windows/.venv/
+/windows/.config/
+/windows/build/
+/windows/dist/
+/windows/release/
+*.spec.bak
+*.zip
