@@ -1,0 +1,2011 @@
+"""Main frameless minimalist window orchestrating all WhiteSee features with fast startup & PotPlayer-style auto-hide."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import os
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QGraphicsOpacityEffect,
+    QInputDialog,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QWidget,
+)
+
+from ..core.config import ConfigManager, DoubleClickAction, SortMode, WindowStrategy
+from ..core.folder_scanner import (
+    build_file_dialog_filter,
+    is_supported_image,
+    scan_folder,
+)
+from ..core.image_loader import ImageCacheManager, LoadedImage, load_image_sync
+from ..core.win_integration import (
+    apply_windows_dwm_style,
+    move_to_recycle_bin,
+    reveal_in_explorer,
+)
+from .canvas import ImageCanvas
+from .overlays import (
+    AnimControlBar,
+    EdgeNavButton,
+    FloatingTitleBar,
+    FloatingToolBar,
+    ToastHUD,
+)
+from .theme import get_app_icon
+
+if TYPE_CHECKING:
+    from ..core.ocr_engine import AsyncOcrRunner, OcrResult
+    from .crop_bar import CropControlBar
+    from .filmstrip import FilmstripBar
+    from .gallery import GalleryView
+    from .info_panel import InfoPanel
+    from .ocr_dialog import OcrFloatingPanel
+    from .pin_window import PinImageWindow, PinNoteWindow
+
+
+class PicViewMainWindow(QWidget):
+    """Frameless dark frosted-glass image viewer with instant startup and PotPlayer-style auto-hide toolbar."""
+
+    spawn_new_window = Signal(str)
+
+    RESIZE_MARGIN = 7
+
+    def __init__(self, config_mgr: ConfigManager, initial_path: str | None = None) -> None:
+        super().__init__()
+        self._cfg_mgr = config_mgr
+        self._cfg = config_mgr.data
+        self._cache = ImageCacheManager(max_full_items=14, max_thumb_items=450)
+        self._cache.image_ready.connect(self._on_image_decoded)
+
+        # Lazy-instantiated secondary panels (zero startup cost!)
+        self._gallery: GalleryView | None = None
+        self._info_panel: InfoPanel | None = None
+        self._filmstrip: FilmstripBar | None = None
+        self._ocr_panel: OcrFloatingPanel | None = None
+        self._ocr_runner: AsyncOcrRunner | None = None
+        self._anim_bar: AnimControlBar | None = None
+        self._crop_bar: CropControlBar | None = None
+
+        self._image_list: list[str] = []
+        self._current_index: int = -1
+        self._current_folder: str = ""
+        self._current_path: str | None = None
+        self._pending_path: str | None = None
+        self._current_loaded: LoadedImage | None = None
+        self._pin_windows: list[PinImageWindow] = []
+        self._note_windows: list[PinNoteWindow] = []
+        self._is_fullscreen: bool = False
+        self._normal_geometry: QRect | None = None
+        self._slideshow_active: bool = False
+        self._toolbar_visible: bool = not self._cfg.auto_hide_ui
+        self._temp_bar_pinned: bool = False
+        self._hotkey_registered: bool = False
+        self._hotkey_id: int = 0x5753
+
+        self._setup_window()
+        self._setup_widgets()
+        self._setup_timers_and_anims()
+        self._apply_config_to_ui(skip_recent=bool(initial_path))
+        self._layout_overlays()
+
+        if initial_path:
+            self.canvas.welcome.hide()
+            self._open_initial_fast(initial_path)
+        else:
+            # Welcome page: keep titlebar visible so window controls are accessible, hide bottom toolbar in auto-hide mode
+            self._set_chrome_visible(not self._cfg.auto_hide_ui, keep_titlebar=True, instant=True)
+            self._refresh_welcome_recent()
+
+    # ------------------------------------------------------------------
+    # Lazy Secondary Panels (constructed on first use for sub-200ms cold start)
+    # ------------------------------------------------------------------
+    @property
+    def gallery(self) -> "GalleryView":
+        if self._gallery is None:
+            from .gallery import GalleryView
+
+            self._gallery = GalleryView(self._cache, self._cfg.gallery_thumb_size, self)
+            self._gallery.hide()
+            self._gallery.image_activated.connect(self._on_gallery_image_selected)
+            self._gallery.close_gallery.connect(lambda: self.toggle_gallery(False))
+            self._gallery.sort_changed.connect(self._on_sort_changed)
+            self._gallery.recursive_changed.connect(self._on_recursive_changed)
+            self._gallery.thumb_size_changed.connect(self._on_gallery_thumb_size_changed)
+            self._gallery.thumb_context_requested.connect(self._show_thumb_context_menu)
+            self._gallery.sync_controls(
+                self._cfg.sort_mode, self._cfg.sort_descending, self._cfg.recursive_scan
+            )
+        return self._gallery
+
+    @property
+    def info_panel(self) -> "InfoPanel":
+        if self._info_panel is None:
+            from .info_panel import InfoPanel
+
+            self._info_panel = InfoPanel(self)
+            self._info_panel.hide()
+            self._info_panel.close_requested.connect(lambda: self.toggle_info_panel(False))
+            self._info_panel.reveal_requested.connect(self._reveal_current)
+            self._info_panel.copy_path_requested.connect(self._copy_current_path)
+        return self._info_panel
+
+    @property
+    def filmstrip(self) -> "FilmstripBar":
+        if self._filmstrip is None:
+            from .filmstrip import FilmstripBar
+
+            self._filmstrip = FilmstripBar(self._cache, self)
+            self._filmstrip.hide()
+            self._filmstrip.index_selected.connect(self.goto_index)
+            self._filmstrip.thumb_context_requested.connect(self._show_thumb_context_menu)
+        return self._filmstrip
+
+    @property
+    def ocr_panel(self) -> "OcrFloatingPanel":
+        if self._ocr_panel is None:
+            from .ocr_dialog import OcrFloatingPanel
+
+            self._ocr_panel = OcrFloatingPanel(self._cfg.ocr_language, self)
+            self._ocr_panel.hide()
+            self._ocr_panel.rerun_requested.connect(self._run_ocr_with_lang)
+            self._ocr_panel.boxes_toggled.connect(self._toggle_ocr_boxes)
+            self._ocr_panel.closed.connect(self._on_ocr_closed)
+            self._ocr_panel.copied_feedback.connect(self.show_toast)
+        return self._ocr_panel
+
+    @property
+    def anim_bar(self) -> AnimControlBar:
+        if self._anim_bar is None:
+            self._anim_bar = AnimControlBar(self)
+            self._anim_bar.hide()
+            self._anim_bar.play_pause_clicked.connect(self.canvas.toggle_anim_play)
+            self._anim_bar.step_prev_clicked.connect(lambda: self.canvas.step_anim_frame(-1))
+            self._anim_bar.step_next_clicked.connect(lambda: self.canvas.step_anim_frame(1))
+            self._anim_bar.seek_requested.connect(self.canvas.seek_anim_frame)
+            self._anim_bar.speed_changed.connect(self.canvas.set_anim_speed)
+            self._attach_fade_widget(self._anim_bar)
+        return self._anim_bar
+
+    @property
+    def crop_bar(self) -> "CropControlBar":
+        if self._crop_bar is None:
+            from .crop_bar import CropControlBar
+
+            self._crop_bar = CropControlBar(show_grid=self._cfg.crop_grid, parent=self)
+            self._crop_bar.hide()
+            self._crop_bar.aspect_changed.connect(self.canvas.set_crop_aspect)
+            self._crop_bar.swap_orientation_clicked.connect(self.canvas.flip_crop_aspect)
+            self._crop_bar.dimensions_submitted.connect(self.canvas.set_crop_dimensions)
+            self._crop_bar.trim_transparent_clicked.connect(self._trim_transparent_border)
+            self._crop_bar.grid_toggled.connect(self._on_crop_grid_toggled)
+            self._crop_bar.reset_clicked.connect(self.canvas.reset_crop_selection)
+            self._crop_bar.cancel_clicked.connect(self._cancel_crop)
+            self._crop_bar.apply_clicked.connect(self._apply_crop)
+        return self._crop_bar
+
+    def _is_gallery_visible(self) -> bool:
+        return self._gallery is not None and self._gallery.isVisible()
+
+    def _is_info_visible(self) -> bool:
+        return self._info_panel is not None and self._info_panel.isVisible()
+
+    def _is_filmstrip_visible(self) -> bool:
+        return self._filmstrip is not None and self._filmstrip.isVisible()
+
+    def _is_ocr_visible(self) -> bool:
+        return self._ocr_panel is not None and self._ocr_panel.isVisible()
+
+    def _is_anim_visible(self) -> bool:
+        return self._anim_bar is not None and self._anim_bar.isVisible()
+
+    def _is_crop_visible(self) -> bool:
+        return self._crop_bar is not None and self._crop_bar.isVisible()
+
+    # ------------------------------------------------------------------
+    # Core Window & Essential Widgets Setup
+    # ------------------------------------------------------------------
+    def _setup_window(self) -> None:
+        self.setWindowTitle("WhiteSee")
+        self.setWindowIcon(get_app_icon(64))
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
+        if self._cfg.always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAcceptDrops(True)
+        self.setMouseTracking(True)
+        self.setMinimumSize(460, 340)
+        self.resize(self._cfg.window_width, self._cfg.window_height)
+
+        screen = QGuiApplication.primaryScreen()
+        if screen:
+            geo = screen.availableGeometry()
+            self.move(
+                geo.center().x() - self.width() // 2,
+                geo.center().y() - self.height() // 2,
+            )
+
+    def _setup_widgets(self) -> None:
+        self.canvas = ImageCanvas(self)
+        self.canvas.zoom_changed.connect(self._on_zoom_changed)
+        self.canvas.mouse_activity.connect(self._on_mouse_activity)
+        self.canvas.wheel_navigate.connect(self._navigate_delta)
+        self.canvas.ocr_box_clicked.connect(self._on_ocr_box_clicked)
+        self.canvas.anim_frame_changed.connect(self._on_anim_frame)
+        self.canvas.anim_state_changed.connect(self._on_anim_state)
+        self.canvas.context_menu_requested.connect(self._show_canvas_context_menu)
+        self.canvas.canvas_drag_window.connect(self._start_system_move)
+        self.canvas.image_double_clicked.connect(self._on_image_double_clicked)
+        self.canvas.crop_rect_changed.connect(self._on_crop_rect_changed)
+        self.canvas.image_edited.connect(self._on_image_edited)
+
+        self.canvas.welcome.open_file_clicked.connect(self.open_file_dialog)
+        self.canvas.welcome.open_folder_clicked.connect(self.open_folder_dialog)
+        self.canvas.welcome.recent_clicked.connect(self.open_path)
+        self.canvas.welcome.clear_recent_clicked.connect(self._clear_recent_files)
+        self.canvas.welcome.associate_clicked.connect(self.open_association_dialog)
+
+        self.titlebar = FloatingTitleBar(self)
+        self.titlebar.drag_requested.connect(self._start_system_move)
+        self.titlebar.double_click_maximize.connect(self.toggle_maximize)
+        self.titlebar.minimize_clicked.connect(self.showMinimized)
+        self.titlebar.maximize_clicked.connect(self.toggle_maximize)
+        self.titlebar.close_clicked.connect(self.close)
+        self.titlebar.always_on_top_toggled.connect(self.toggle_always_on_top)
+        self.titlebar.pin_clicked.connect(self.pin_current_image)
+        self.titlebar.open_file_clicked.connect(self.open_file_dialog)
+        self.titlebar.strategy_selected.connect(self._set_strategy)
+        self.titlebar.double_click_action_selected.connect(self._set_double_click_action)
+        self.titlebar.toolbar_mode_selected.connect(self._set_toolbar_auto_hide)
+
+        self.toolbar = FloatingToolBar(self)
+        self.toolbar.prev_clicked.connect(self.prev_image)
+        self.toolbar.next_clicked.connect(self.next_image)
+        self.toolbar.zoom_out_clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
+        self.toolbar.fit_or_actual_clicked.connect(lambda: self.canvas.toggle_fit_or_actual())
+        self.toolbar.zoom_in_clicked.connect(lambda: self.canvas.zoom_by(1.25))
+        self.toolbar.rotate_ccw_clicked.connect(self._rotate_ccw)
+        self.toolbar.rotate_cw_clicked.connect(self._rotate_cw)
+        self.toolbar.flip_h_clicked.connect(self._flip_h)
+        self.toolbar.crop_clicked.connect(self.toggle_crop_mode)
+        self.toolbar.undo_clicked.connect(self.undo_edit)
+        self.toolbar.pin_clicked.connect(self.pin_current_image)
+        self.toolbar.ocr_clicked.connect(self.trigger_ocr)
+        self.toolbar.filmstrip_clicked.connect(self.toggle_filmstrip)
+        self.toolbar.gallery_clicked.connect(self.toggle_gallery)
+        self.toolbar.info_clicked.connect(self.toggle_info_panel)
+        self.toolbar.slideshow_clicked.connect(self.toggle_slideshow)
+        self.toolbar.export_clicked.connect(self.export_current_image)
+        self.toolbar.copy_clicked.connect(self.copy_image_to_clipboard)
+        self.toolbar.trash_clicked.connect(self.delete_current_image)
+        self.toolbar.fullscreen_clicked.connect(self.toggle_fullscreen)
+        self.toolbar.settings_clicked.connect(self.open_settings)
+
+        self.btn_edge_prev = EdgeNavButton("prev", self)
+        self.btn_edge_prev.clicked.connect(self.prev_image)
+        self.btn_edge_next = EdgeNavButton("next", self)
+        self.btn_edge_next.clicked.connect(self.next_image)
+
+        self.toast = ToastHUD(self)
+
+        self._fade_map: dict[QWidget, tuple[QGraphicsOpacityEffect, QPropertyAnimation]] = {}
+        for w in (self.titlebar, self.toolbar, self.btn_edge_prev, self.btn_edge_next):
+            self._attach_fade_widget(w)
+
+    def _attach_fade_widget(self, w: QWidget) -> None:
+        eff = QGraphicsOpacityEffect(w)
+        init_op = 0.0 if (self._cfg.auto_hide_ui and w is not self.titlebar) else 1.0
+        eff.setOpacity(init_op)
+        w.setGraphicsEffect(eff)
+        w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, init_op < 0.05)
+        anim = QPropertyAnimation(eff, b"opacity", self)
+        anim.setDuration(165)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_map[w] = (eff, anim)
+
+    def _setup_timers_and_anims(self) -> None:
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setSingleShot(True)
+        self._idle_timer.timeout.connect(self._on_mouse_idle)
+
+        self._cursor_hide_timer = QTimer(self)
+        self._cursor_hide_timer.setSingleShot(True)
+        self._cursor_hide_timer.timeout.connect(self._hide_cursor_in_fullscreen)
+
+        self._slideshow_timer = QTimer(self)
+        self._slideshow_timer.timeout.connect(self.next_image)
+
+    def _apply_config_to_ui(self, skip_recent: bool = False) -> None:
+        self.canvas.set_strategy(self._cfg.window_strategy)
+        self.canvas.set_wheel_action(self._cfg.wheel_action)
+        self.canvas.set_pan_button(self._cfg.pan_button)
+        self.canvas.set_canvas_background(self._cfg.canvas_bg_mode, self._cfg.custom_canvas_color)
+        self.canvas.set_checkerboard_style(
+            self._cfg.show_checkerboard,
+            self._cfg.checker_tone,
+            self._cfg.checker_size,
+        )
+        self.canvas.set_crop_grid(self._cfg.crop_grid)
+        self.titlebar.set_strategy(self._cfg.window_strategy)
+        self.titlebar.set_double_click_action(self._cfg.double_click_action)
+        self.titlebar.set_toolbar_auto_hide(self._cfg.auto_hide_ui)
+        self.titlebar.set_always_on_top(self._cfg.always_on_top)
+        if self._gallery is not None:
+            self._gallery.sync_controls(
+                self._cfg.sort_mode, self._cfg.sort_descending, self._cfg.recursive_scan
+            )
+        self.toolbar.btn_filmstrip.set_active(self._cfg.show_filmstrip)
+        self.toolbar.btn_info.set_active(self._cfg.show_info_panel)
+        if not skip_recent:
+            self._refresh_welcome_recent()
+
+        if not self._cfg.auto_hide_ui:
+            self._temp_bar_pinned = False
+            self._idle_timer.stop()
+            self._set_chrome_visible(True, instant=True)
+        elif not self.canvas.has_image():
+            self._set_chrome_visible(False, keep_titlebar=True, instant=True)
+        if self.isVisible():
+            self._sync_global_hotkey()
+        self.update()
+
+    def _refresh_welcome_recent(self) -> None:
+        self.canvas.welcome.set_recent_files(
+            self._cfg_mgr.get_recent_files(),
+            enabled=self._cfg.enable_recent_files,
+        )
+
+    def _clear_recent_files(self) -> None:
+        self._cfg_mgr.clear_recent()
+        self._refresh_welcome_recent()
+        self.show_toast("已清空最近打开记录")
+
+    def _toggle_recent_files_setting(self) -> None:
+        self._cfg.enable_recent_files = not self._cfg.enable_recent_files
+        if not self._cfg.enable_recent_files:
+            self._cfg.recent_files = []
+        self._cfg_mgr.save()
+        self._refresh_welcome_recent()
+        self.show_toast("已开启「最近打开」记录" if self._cfg.enable_recent_files else "已关闭「最近打开」记录")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dwm_style(int(self.winId()), rounded=not self._is_fullscreen)
+        self._sync_global_hotkey()
+        self._layout_overlays()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        bg = self.canvas.get_canvas_background_color() if self.canvas.has_image() else QColor(17, 18, 22)
+        p.fillRect(self.rect(), bg)
+        if not self._is_fullscreen and not self.isMaximized():
+            p.setPen(QPen(QColor(255, 255, 255, 24), 1))
+            p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._layout_overlays()
+
+    def _layout_overlays(self) -> None:
+        w, h = self.width(), self.height()
+        info_w = self._info_panel.width() if self._is_info_visible() else 0
+        canvas_w = max(100, w - info_w)
+
+        self.canvas.setGeometry(0, 0, canvas_w, h)
+        if self._gallery is not None:
+            self._gallery.setGeometry(0, 0, w, h)
+        self.titlebar.setGeometry(0, 0, w, self.titlebar.height())
+
+        if self._is_info_visible():
+            self._info_panel.setGeometry(w - info_w, 0, info_w, h)
+
+        film_h = 0
+        if self._is_filmstrip_visible() and not self._is_gallery_visible():
+            film_h = self._filmstrip.height() + 10
+            fw = min(canvas_w - 28, max(320, canvas_w - 28))
+            self._filmstrip.setGeometry((canvas_w - fw) // 2, h - film_h, fw, self._filmstrip.height())
+
+        tb_w = min(self.toolbar.sizeHint().width(), canvas_w - 20)
+        tb_h = self.toolbar.height()
+        tb_y = h - tb_h - 14 - film_h
+        self.toolbar.setGeometry((canvas_w - tb_w) // 2, max(54, tb_y), tb_w, tb_h)
+
+        if self._is_anim_visible() and not self._is_gallery_visible():
+            ab_w = self._anim_bar.sizeHint().width()
+            ab_h = self._anim_bar.height()
+            self._anim_bar.setGeometry((canvas_w - ab_w) // 2, max(52, tb_y - ab_h - 8), ab_w, ab_h)
+
+        if self._is_crop_visible():
+            cw = min(max(self._crop_bar.sizeHint().width(), 640), max(360, canvas_w - 24))
+            ch = self._crop_bar.sizeHint().height()
+            self._crop_bar.setGeometry((canvas_w - cw) // 2, max(54, h - ch - 14), cw, ch)
+
+        nav_y = (h - self.btn_edge_prev.height()) // 2
+        self.btn_edge_prev.move(14, nav_y)
+        self.btn_edge_next.move(canvas_w - self.btn_edge_next.width() - 14, nav_y)
+
+        if self._is_ocr_visible():
+            ox = min(18, max(8, canvas_w - self._ocr_panel.width() - 12))
+            self._ocr_panel.move(ox, 56)
+
+        self.canvas.lower()
+        if self._is_gallery_visible():
+            self._gallery.raise_()
+        if self._is_info_visible():
+            self._info_panel.raise_()
+        if self._is_filmstrip_visible():
+            self._filmstrip.raise_()
+        if self._is_ocr_visible():
+            self._ocr_panel.raise_()
+        self.btn_edge_prev.raise_()
+        self.btn_edge_next.raise_()
+        if self._anim_bar is not None:
+            self._anim_bar.raise_()
+        self.toolbar.raise_()
+        if self._is_crop_visible():
+            self._crop_bar.raise_()
+        self.titlebar.raise_()
+        self.toast.raise_()
+
+        self._update_nav_button_visibility()
+
+    def _update_nav_button_visibility(self) -> None:
+        gal = self._is_gallery_visible()
+        crop = self._is_crop_visible() or self.canvas.is_cropping()
+        show_nav = len(self._image_list) > 1 and not gal and not crop and self.canvas.has_image()
+        self.btn_edge_prev.setVisible(show_nav)
+        self.btn_edge_next.setVisible(show_nav)
+        self.toolbar.setVisible(not gal and not crop and self.canvas.has_image())
+
+    # ------------------------------------------------------------------
+    # PotPlayer-style Auto-Hide Toolbar vs Always-Visible Mode
+    # ------------------------------------------------------------------
+    def _set_toolbar_auto_hide(self, auto_hide: bool) -> None:
+        self._cfg.auto_hide_ui = auto_hide
+        self._temp_bar_pinned = False
+        self._cfg_mgr.save()
+        self.titlebar.set_toolbar_auto_hide(auto_hide)
+        if auto_hide:
+            # Enter PotPlayer auto-hide mode: hide until mouse moves on photo
+            if self.canvas.has_image() and not self._is_gallery_visible():
+                self._idle_timer.start(1200)
+            self.show_toast("底部工具栏：自动隐藏（鼠标在照片移动时显示 · Tab 可临时固定）")
+        else:
+            self._idle_timer.stop()
+            self._set_chrome_visible(True, instant=False)
+            self.show_toast("底部工具栏：始终显示")
+
+    def toggle_temp_bar_pin(self) -> None:
+        if not self._cfg.auto_hide_ui:
+            self.show_toast("当前为「始终显示」模式")
+            return
+        self._temp_bar_pinned = not self._temp_bar_pinned
+        if self._temp_bar_pinned:
+            self._idle_timer.stop()
+            self._set_chrome_visible(True, instant=False)
+            self.show_toast("已临时固定工具栏（再按 Tab 恢复自动隐藏）")
+        else:
+            if self.canvas.has_image() and not self._is_gallery_visible() and not self._is_crop_visible():
+                self._idle_timer.start(900)
+            self.show_toast("已恢复自动隐藏工具栏")
+
+    def _on_mouse_activity(self, _pos: QPoint) -> None:
+        """Triggered ONLY on genuine physical mouse cursor movement inside the App photo."""
+        if self.cursor().shape() == Qt.CursorShape.BlankCursor or self.canvas.cursor().shape() == Qt.CursorShape.BlankCursor:
+            self.unsetCursor()
+            self.canvas.unsetCursor()
+
+        if self._cfg.auto_hide_ui:
+            if self.canvas.has_image() and not self._is_gallery_visible() and not self._is_crop_visible():
+                self._set_chrome_visible(True)
+                if not self._temp_bar_pinned:
+                    self._idle_timer.start(1450)
+            else:
+                self._idle_timer.stop()
+        else:
+            self._set_chrome_visible(True)
+
+        if self._is_fullscreen:
+            self._cursor_hide_timer.start(2200)
+
+    def _is_mouse_over_chrome(self) -> bool:
+        gpos = self.mapFromGlobal(self.cursor().pos())
+        candidates: list[QWidget | None] = [
+            self.titlebar,
+            self.toolbar,
+            self._crop_bar,
+            self._anim_bar,
+            self._filmstrip,
+            self._info_panel,
+            self._ocr_panel,
+            self.btn_edge_prev,
+            self.btn_edge_next,
+        ]
+        for w in candidates:
+            if w is not None and w.isVisible() and w.geometry().contains(gpos):
+                # Only count as hovering over fadeable chrome if it's currently shown
+                if w in self._fade_map and self._fade_map[w][0].opacity() < 0.1:
+                    continue
+                return True
+        return False
+
+    def _on_mouse_idle(self) -> None:
+        if (
+            not self._cfg.auto_hide_ui
+            or self._temp_bar_pinned
+            or self._is_crop_visible()
+            or not self.canvas.has_image()
+            or self._is_gallery_visible()
+        ):
+            return
+        if QApplication.activePopupWidget() is not None:
+            self._idle_timer.start(800)
+            return
+        if self._is_mouse_over_chrome():
+            self._idle_timer.start(700)
+            return
+        self._set_chrome_visible(False)
+
+    def leaveEvent(self, event) -> None:
+        """PotPlayer signature behavior: hide bottom toolbar immediately when cursor leaves window."""
+        if (
+            self._cfg.auto_hide_ui
+            and not self._temp_bar_pinned
+            and not self._is_crop_visible()
+            and self.canvas.has_image()
+            and not self._is_gallery_visible()
+            and QApplication.activePopupWidget() is None
+        ):
+            self._idle_timer.stop()
+            self._set_chrome_visible(False)
+        super().leaveEvent(event)
+
+    def _hide_cursor_in_fullscreen(self) -> None:
+        if self._is_fullscreen and not self._is_mouse_over_chrome() and not self._is_gallery_visible():
+            self.canvas.setCursor(Qt.CursorShape.BlankCursor)
+
+    def _set_chrome_visible(
+        self,
+        visible: bool,
+        keep_titlebar: bool = False,
+        instant: bool = False,
+    ) -> None:
+        self._toolbar_visible = visible
+        for w, (eff, anim) in list(self._fade_map.items()):
+            w_vis = True if (w is self.titlebar and keep_titlebar) else visible
+            target = 1.0 if w_vis else 0.0
+            anim.stop()
+            if instant or abs(eff.opacity() - target) < 0.02:
+                eff.setOpacity(target)
+            else:
+                anim.setDuration(140 if w_vis else 175)
+                anim.setStartValue(eff.opacity())
+                anim.setEndValue(target)
+                anim.start()
+            w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not w_vis)
+
+    # ------------------------------------------------------------------
+    # Native frameless window move & edge resize (Windows 10/11 smooth)
+    # ------------------------------------------------------------------
+    def _edges_at(self, pos: QPoint) -> Qt.Edge:
+        if self.isMaximized() or self._is_fullscreen:
+            return Qt.Edge(0)
+        m = self.RESIZE_MARGIN
+        edges = Qt.Edge(0)
+        if pos.x() <= m:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - m:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() <= m:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - m:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _start_system_move(self) -> None:
+        if self._is_fullscreen:
+            return
+        wh = self.windowHandle()
+        if wh:
+            wh.startSystemMove()
+
+    def _sync_global_hotkey(self) -> None:
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.winId())
+        if not hwnd:
+            return
+        if self._cfg.global_hotkey_enabled:
+            if not self._hotkey_registered:
+                try:
+                    # MOD_CONTROL (0x0002) | MOD_ALT (0x0001) = 0x0003, VK_N = 0x4E
+                    self._hotkey_registered = bool(
+                        ctypes.windll.user32.RegisterHotKey(hwnd, self._hotkey_id, 0x0003, 0x4E)
+                    )
+                except Exception:
+                    self._hotkey_registered = False
+        else:
+            self._unregister_global_hotkey()
+
+    def _unregister_global_hotkey(self) -> None:
+        if sys.platform != "win32" or not self._hotkey_registered:
+            return
+        try:
+            hwnd = int(self.winId())
+            if hwnd:
+                ctypes.windll.user32.UnregisterHotKey(hwnd, self._hotkey_id)
+        except Exception:
+            pass
+        self._hotkey_registered = False
+
+    def focusNextPrevChild(self, next: bool) -> bool:
+        if self.canvas.has_image() and not self._is_crop_visible() and not self._is_gallery_visible():
+            return False
+        return super().focusNextPrevChild(next)
+
+    def nativeEvent(self, eventType, message):
+        """Handle Win32 global hotkey (WM_HOTKEY) and native 8-direction resize (WM_NCHITTEST)."""
+        if sys.platform == "win32":
+            try:
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0312 and int(msg.wParam) == self._hotkey_id:  # WM_HOTKEY
+                    QTimer.singleShot(0, self.pin_from_clipboard_global)
+                    return True, 0
+                if msg.message == 0x0084 and not self._is_fullscreen and not self.isMaximized():  # WM_NCHITTEST
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    rect = ctypes.wintypes.RECT()
+                    ctypes.windll.user32.GetWindowRect(msg.hWnd, ctypes.byref(rect))
+                    dpr = self.devicePixelRatioF()
+                    b = max(6, int(round(7 * dpr)))
+                    top_b = max(4, int(round(5 * dpr)))
+
+                    on_left = rect.left <= x < rect.left + b
+                    on_right = rect.right - b <= x <= rect.right
+                    on_top = rect.top <= y < rect.top + top_b
+                    on_bottom = rect.bottom - b <= y <= rect.bottom
+
+                    if on_top and on_left:
+                        return True, 13
+                    if on_top and on_right:
+                        return True, 14
+                    if on_bottom and on_left:
+                        return True, 16
+                    if on_bottom and on_right:
+                        return True, 17
+                    if on_left:
+                        return True, 10
+                    if on_right:
+                        return True, 11
+                    if on_top:
+                        return True, 12
+                    if on_bottom:
+                        return True, 15
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            edges = self._edges_at(event.position().toPoint())
+            if edges and self.windowHandle():
+                self.windowHandle().startSystemResize(edges)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        pt = event.position().toPoint()
+        edges = self._edges_at(pt)
+        if edges in (Qt.Edge.LeftEdge | Qt.Edge.TopEdge, Qt.Edge.RightEdge | Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif edges in (Qt.Edge.RightEdge | Qt.Edge.TopEdge, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        elif edges in (Qt.Edge.LeftEdge, Qt.Edge.RightEdge):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif edges in (Qt.Edge.TopEdge, Qt.Edge.BottomEdge):
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    # ------------------------------------------------------------------
+    # Opening files, folders, clipboard, and drag & drop
+    # ------------------------------------------------------------------
+    def open_file_dialog(self) -> None:
+        start_dir = self._current_folder or str(Path.home() / "Pictures")
+        path, _ = QFileDialog.getOpenFileName(self, "打开图片", start_dir, build_file_dialog_filter())
+        if path:
+            self.open_path(path)
+
+    def open_folder_dialog(self) -> None:
+        start_dir = self._current_folder or str(Path.home() / "Pictures")
+        folder = QFileDialog.getExistingDirectory(self, "选择图片文件夹", start_dir)
+        if folder:
+            self.open_path(folder)
+
+    def _open_initial_fast(self, path: str) -> None:
+        """Synchronously decode and stage initial CLI image BEFORE window.show() so Frame 1 shows the photo directly."""
+        norm = os.path.normpath(os.path.abspath(path))
+        if not os.path.exists(norm):
+            self.canvas.welcome.show()
+            self._set_chrome_visible(not self._cfg.auto_hide_ui, keep_titlebar=True, instant=True)
+            self._refresh_welcome_recent()
+            return
+
+        if os.path.isdir(norm):
+            self._current_folder = norm
+            self._image_list = scan_folder(
+                norm,
+                recursive=self._cfg.recursive_scan,
+                sort_mode=self._cfg.sort_mode,
+                descending=self._cfg.sort_descending,
+            )
+            if not self._image_list:
+                self.canvas.welcome.show()
+                self._set_chrome_visible(not self._cfg.auto_hide_ui, keep_titlebar=True, instant=True)
+                self._refresh_welcome_recent()
+                return
+            first = self._image_list[0]
+            self._current_index = 0
+            self._current_path = first
+            self._pending_path = first
+            if self._cfg.show_filmstrip:
+                self.filmstrip.show()
+            if self._cfg.show_info_panel:
+                self.info_panel.show()
+            self._layout_overlays()
+            loaded = load_image_sync(first)
+            self._cache.put_cached(first, loaded)
+            self._display_loaded(loaded, initial_open=True)
+            QTimer.singleShot(0, lambda: self._populate_folder_views_after_show(0))
+            return
+
+        self._current_folder = os.path.dirname(norm)
+        self._image_list = [norm]
+        self._current_index = 0
+        self._current_path = norm
+        self._pending_path = norm
+        if self._cfg.show_filmstrip:
+            self.filmstrip.show()
+        if self._cfg.show_info_panel:
+            self.info_panel.show()
+        self._layout_overlays()
+
+        loaded = load_image_sync(norm)
+        self._cache.put_cached(norm, loaded)
+        self._display_loaded(loaded, initial_open=True)
+        QTimer.singleShot(0, lambda: self._finish_deferred_folder_scan(norm))
+
+    def _populate_folder_views_after_show(self, idx: int) -> None:
+        if self._filmstrip is not None:
+            self._filmstrip.set_images(self._image_list, idx)
+        if self._gallery is not None and 0 <= idx < len(self._image_list):
+            self._gallery.set_images(self._image_list, self._image_list[idx])
+        self._update_nav_button_visibility()
+        self._preload_neighbors(idx)
+
+    def _finish_deferred_folder_scan(self, target_norm: str) -> None:
+        if self._current_path != target_norm or not self._current_folder:
+            return
+        scanned = scan_folder(
+            self._current_folder,
+            recursive=self._cfg.recursive_scan,
+            sort_mode=self._cfg.sort_mode,
+            descending=self._cfg.sort_descending,
+        )
+        if target_norm not in scanned:
+            scanned.insert(0, target_norm)
+        self._image_list = scanned
+        self._current_index = scanned.index(target_norm)
+        self._cfg_mgr.add_recent(target_norm)
+        if self._filmstrip is not None:
+            self._filmstrip.set_images(self._image_list, self._current_index)
+        if self._gallery is not None:
+            self._gallery.set_images(self._image_list, target_norm)
+
+        if self._current_loaded and not self._current_loaded.qimage.isNull():
+            meta_str = f"{self._current_loaded.original_width} × {self._current_loaded.original_height} · {self._current_loaded.format_label}"
+            if self._current_loaded.is_animated:
+                meta_str += f" · {self._current_loaded.frame_count} 帧"
+            self.titlebar.update_info(
+                os.path.basename(target_norm),
+                self._current_index,
+                len(self._image_list),
+                meta_str,
+            )
+        self._update_nav_button_visibility()
+        self._preload_neighbors(self._current_index)
+
+    def _preload_neighbors(self, index: int) -> None:
+        if not self._image_list:
+            return
+        neighbors: list[str] = []
+        n = len(self._image_list)
+        for offset in (1, 2, -1):
+            ni = index + offset
+            if self._cfg.loop_navigation:
+                ni %= n
+            if 0 <= ni < n and ni != index:
+                neighbors.append(self._image_list[ni])
+        self._cache.preload(neighbors)
+
+    def open_path(self, path: str) -> None:
+        if self.canvas.is_cropping() or self._is_crop_visible():
+            self._cancel_crop(relayout=False)
+        norm = os.path.normpath(path)
+        if not os.path.exists(norm):
+            self.show_toast("路径不存在")
+            return
+
+        if os.path.isdir(norm):
+            self._current_folder = norm
+            self._image_list = scan_folder(
+                norm,
+                recursive=self._cfg.recursive_scan,
+                sort_mode=self._cfg.sort_mode,
+                descending=self._cfg.sort_descending,
+            )
+            if not self._image_list:
+                self.show_toast("该文件夹内没有找到支持的图片")
+                return
+            if self._filmstrip is not None:
+                self._filmstrip.set_images(self._image_list, 0)
+            if self._gallery is not None:
+                self._gallery.set_images(self._image_list, self._image_list[0])
+            self.goto_index(0)
+            return
+
+        self.canvas.welcome.hide()
+        if self._is_gallery_visible():
+            self.toggle_gallery(False)
+        self._current_path = norm
+        self._pending_path = norm
+        cached = self._cache.get_cached(norm)
+        if cached is None:
+            cached = load_image_sync(norm)
+            self._cache.put_cached(norm, cached)
+        self._display_loaded(cached, initial_open=True)
+
+        folder = os.path.dirname(norm)
+        self._current_folder = folder
+        self._image_list = scan_folder(
+            folder,
+            recursive=self._cfg.recursive_scan,
+            sort_mode=self._cfg.sort_mode,
+            descending=self._cfg.sort_descending,
+        )
+        if norm not in self._image_list:
+            self._image_list.insert(0, norm)
+
+        idx = self._image_list.index(norm)
+        self._current_index = idx
+        self._cfg_mgr.add_recent(norm)
+        if self._filmstrip is not None:
+            self._filmstrip.set_images(self._image_list, idx)
+        if self._gallery is not None:
+            self._gallery.set_images(self._image_list, norm)
+        if cached and not cached.qimage.isNull():
+            meta_str = f"{cached.original_width} × {cached.original_height} · {cached.format_label}"
+            if cached.is_animated:
+                meta_str += f" · {cached.frame_count} 帧"
+            self.titlebar.update_info(os.path.basename(norm), idx, len(self._image_list), meta_str)
+        self._update_nav_button_visibility()
+        self._preload_neighbors(idx)
+
+    def paste_from_clipboard(self) -> None:
+        if self.canvas.is_cropping() or self._is_crop_visible():
+            self._cancel_crop(relayout=False)
+        cb = QGuiApplication.clipboard()
+        mime = cb.mimeData()
+        if mime and mime.hasUrls():
+            for url in mime.urls():
+                local = url.toLocalFile()
+                if local and (os.path.isdir(local) or is_supported_image(local)):
+                    self.open_path(local)
+                    return
+
+        qimg = cb.image()
+        if not qimg.isNull():
+            self._current_path = None
+            self._pending_path = None
+            self._current_loaded = LoadedImage(
+                path="",
+                qimage=qimg,
+                original_width=qimg.width(),
+                original_height=qimg.height(),
+                format_label="CLIPBOARD",
+                has_alpha=qimg.hasAlphaChannel(),
+            )
+            if self._is_gallery_visible():
+                self.toggle_gallery(False)
+            self.canvas.set_image(qimg, None, is_animated=False, apply_strategy=True)
+            self.toolbar.btn_undo.setEnabled(self.canvas.can_undo())
+            if self._anim_bar is not None:
+                self._anim_bar.hide()
+            self.titlebar.update_info(
+                "剪贴板图片", -1, 0, f"{qimg.width()} × {qimg.height()} · CLIPBOARD"
+            )
+            self._refresh_info_panel()
+            self._adapt_window_if_needed(qimg.width(), qimg.height())
+            if not self._cfg.auto_hide_ui:
+                self._set_chrome_visible(True, instant=True)
+            self._layout_overlays()
+            self.show_toast("已打开剪贴板图片（按 P 可直接贴图到桌面）")
+        else:
+            self.show_toast("剪贴板中没有图片")
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        for url in urls:
+            local = url.toLocalFile()
+            if local and (os.path.isdir(local) or is_supported_image(local)):
+                self.open_path(local)
+                event.acceptProposedAction()
+                return
+
+    # ------------------------------------------------------------------
+    # Navigation & Async Image Loading
+    # ------------------------------------------------------------------
+    def goto_index(self, index: int) -> None:
+        if not self._image_list:
+            return
+        if self.canvas.is_cropping() or self._is_crop_visible():
+            self._cancel_crop(relayout=False)
+        if self._cfg.loop_navigation:
+            index = index % len(self._image_list)
+        else:
+            if index < 0:
+                self.show_toast("已经是第一张")
+                return
+            if index >= len(self._image_list):
+                self.show_toast("已经是最后一张")
+                return
+
+        self._current_index = index
+        path = self._image_list[index]
+        self._current_path = path
+        self._pending_path = path
+        if self._filmstrip is not None:
+            self._filmstrip.set_current_index(index)
+        if self._ocr_panel is not None:
+            self._ocr_panel.hide()
+        self.canvas.clear_ocr_boxes()
+
+        cached = self._cache.request_image(path)
+        if cached is not None:
+            self._display_loaded(cached)
+        else:
+            self.canvas.set_loading(True)
+            self.titlebar.update_info(os.path.basename(path), index, len(self._image_list), "加载中…")
+
+        self._preload_neighbors(index)
+
+    def _on_image_decoded(self, path: str, loaded: LoadedImage) -> None:
+        if self._pending_path and os.path.normpath(path) == os.path.normpath(self._pending_path):
+            self._display_loaded(loaded)
+
+    def _display_loaded(self, loaded: LoadedImage, initial_open: bool = False) -> None:
+        self._current_loaded = loaded
+        name = os.path.basename(loaded.path) if loaded.path else "WhiteSee"
+        if loaded.error or loaded.qimage.isNull():
+            self.canvas.set_error(loaded.error or "无法显示此图片")
+            if self._anim_bar is not None:
+                self._anim_bar.hide()
+            self.titlebar.update_info(name, self._current_index, len(self._image_list), "解码失败")
+            return
+
+        self.setWindowTitle(f"{name} - WhiteSee")
+        self.canvas.set_image(
+            loaded.qimage,
+            path=loaded.path,
+            is_animated=loaded.is_animated,
+            apply_strategy=True,
+        )
+        self.toolbar.btn_undo.setEnabled(self.canvas.can_undo())
+        if self.canvas.is_animated():
+            bar = self.anim_bar
+            bar.setVisible(not self._is_gallery_visible())
+            bar.set_playing(True)
+            bar.update_frame(0, loaded.frame_count)
+        elif self._anim_bar is not None:
+            self._anim_bar.hide()
+
+        meta_str = f"{loaded.original_width} × {loaded.original_height} · {loaded.format_label}"
+        if loaded.is_animated:
+            meta_str += f" · {loaded.frame_count} 帧"
+        self.titlebar.update_info(name, self._current_index, len(self._image_list), meta_str)
+
+        self._adapt_window_if_needed(loaded.original_width, loaded.original_height)
+        self._refresh_info_panel()
+
+        # PotPlayer-style auto-hide: start clean & hidden on initial photo open; only show when mouse moves on photo!
+        if self._cfg.auto_hide_ui:
+            if initial_open:
+                self._idle_timer.stop()
+                self._set_chrome_visible(False, instant=True)
+        else:
+            self._set_chrome_visible(True, instant=True)
+
+        self._layout_overlays()
+
+    def _adapt_window_if_needed(self, img_w: int, img_h: int) -> None:
+        if self._cfg.window_strategy != WindowStrategy.ADAPT_WINDOW:
+            return
+        if self._is_fullscreen or self.isMaximized() or self._is_gallery_visible():
+            return
+        if img_w <= 0 or img_h <= 0:
+            return
+
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        avail = screen.availableGeometry()
+        max_w = int(avail.width() * 0.86)
+        max_h = int(avail.height() * 0.86)
+        info_w = self._info_panel.width() if self._is_info_visible() else 0
+
+        pad_w = 32 + info_w
+        pad_h = 32
+        target_w = img_w + pad_w
+        target_h = img_h + pad_h
+
+        if target_w > max_w or target_h > max_h:
+            scale = min((max_w - pad_w) / img_w, (max_h - pad_h) / img_h)
+            target_w = int(img_w * scale) + pad_w
+            target_h = int(img_h * scale) + pad_h
+
+        target_w = max(self.minimumWidth(), min(max_w, target_w))
+        target_h = max(self.minimumHeight(), min(max_h, target_h))
+
+        center = self.geometry().center()
+        new_rect = QRect(0, 0, target_w, target_h)
+        new_rect.moveCenter(center)
+        if new_rect.left() < avail.left():
+            new_rect.moveLeft(avail.left() + 8)
+        if new_rect.top() < avail.top():
+            new_rect.moveTop(avail.top() + 8)
+        if new_rect.right() > avail.right():
+            new_rect.moveRight(avail.right() - 8)
+        if new_rect.bottom() > avail.bottom():
+            new_rect.moveBottom(avail.bottom() - 8)
+        self.setGeometry(new_rect)
+        self._layout_overlays()
+        self.canvas.fit_to_window()
+
+    def prev_image(self) -> None:
+        self._navigate_delta(-1)
+
+    def next_image(self) -> None:
+        self._navigate_delta(1)
+
+    def _navigate_delta(self, delta: int) -> None:
+        if not self._image_list:
+            return
+        self.goto_index(self._current_index + delta)
+
+    # ------------------------------------------------------------------
+    # Image Transforms, Pin to Desktop, OCR, Info, Gallery, Filmstrip
+    # ------------------------------------------------------------------
+    def _on_zoom_changed(self, zoom: float) -> None:
+        has_img = self.canvas.has_image()
+        self.titlebar.update_zoom(zoom, visible=has_img)
+
+    def _rotate_cw(self) -> None:
+        self.canvas.rotate_cw()
+        self.show_toast("向右旋转 90°", 800)
+
+    def _rotate_ccw(self) -> None:
+        self.canvas.rotate_ccw()
+        self.show_toast("向左旋转 90°", 800)
+
+    def _flip_h(self) -> None:
+        self.canvas.flip_horizontal()
+        self.show_toast("水平镜像", 800)
+
+    def _flip_v(self) -> None:
+        self.canvas.flip_vertical()
+        self.show_toast("垂直镜像", 800)
+
+    def _on_image_edited(self) -> None:
+        self.toolbar.btn_undo.setEnabled(self.canvas.can_undo())
+        sz = self.canvas.image_size()
+        if not sz.isEmpty():
+            name = os.path.basename(self._current_path) if self._current_path else "剪贴板图片"
+            fmt = self._current_loaded.format_label if self._current_loaded else ""
+            meta_str = f"{sz.width()} × {sz.height()}" + (f" · {fmt}" if fmt else "") + " · 已编辑"
+            idx = self._current_index if self._current_path else -1
+            total = len(self._image_list) if self._current_path else 0
+            self.titlebar.update_info(name, idx, total, meta_str)
+        self._refresh_info_panel()
+
+    def toggle_crop_mode(self) -> None:
+        if self._is_crop_visible() or self.canvas.is_cropping():
+            self._cancel_crop()
+        else:
+            self._start_crop()
+
+    def _start_crop(self) -> None:
+        if not self.canvas.has_image() or self._is_gallery_visible():
+            self.show_toast("请先打开一张图片")
+            return
+        if not self.canvas.start_crop():
+            return
+        if self._filmstrip is not None:
+            self._filmstrip.hide()
+        if self._anim_bar is not None:
+            self._anim_bar.hide()
+        bar = self.crop_bar
+        bar.chk_grid.blockSignals(True)
+        bar.chk_grid.setChecked(self._cfg.crop_grid)
+        bar.chk_grid.blockSignals(False)
+        bar.reset_aspect_to_free()
+        sz = self.canvas.image_size()
+        bar.update_crop_readout(sz.width(), sz.height())
+        bar.set_notice("拖边角调整 · 框内拖动 · Alt+拖动重画 · 方向键微调 (Shift 10px) · Enter 应用")
+        bar.show()
+        self.toolbar.btn_crop.set_active(True)
+        self._idle_timer.stop()
+        self._set_chrome_visible(True, keep_titlebar=True, instant=True)
+        self._layout_overlays()
+
+    def _cancel_crop(self, relayout: bool = True) -> None:
+        self.canvas.cancel_crop()
+        if self._crop_bar is not None:
+            self._crop_bar.hide()
+        self.toolbar.btn_crop.set_active(False)
+        if self._cfg.show_filmstrip and not self._is_gallery_visible():
+            self.filmstrip.show()
+        if self.canvas.is_animated() and not self._is_gallery_visible():
+            self.anim_bar.show()
+        if relayout:
+            if self._cfg.auto_hide_ui and not self._temp_bar_pinned and self.canvas.has_image():
+                self._idle_timer.start(1000)
+            self._layout_overlays()
+
+    def _apply_crop(self) -> None:
+        ok = self.canvas.commit_crop()
+        if self._crop_bar is not None:
+            self._crop_bar.hide()
+        self.toolbar.btn_crop.set_active(False)
+        if self._cfg.show_filmstrip and not self._is_gallery_visible():
+            self.filmstrip.show()
+        if self.canvas.is_animated() and not self._is_gallery_visible():
+            self.anim_bar.show()
+        self._layout_overlays()
+        if ok:
+            sz = self.canvas.image_size()
+            self.show_toast(f"已应用裁剪：{sz.width()} × {sz.height()} px（Ctrl+Z 可撤销 · Ctrl+S 导出）", 1800)
+
+    def _on_crop_rect_changed(self, w: int, h: int) -> None:
+        if self._crop_bar is not None:
+            self._crop_bar.update_crop_readout(w, h)
+
+    def _on_crop_grid_toggled(self, show: bool) -> None:
+        self._cfg.crop_grid = show
+        self._cfg_mgr.save()
+        self.canvas.set_crop_grid(show)
+
+    def _trim_transparent_border(self, padding: int) -> None:
+        notice = self.canvas.trim_transparent(padding)
+        if self._crop_bar is not None:
+            self._crop_bar.reset_aspect_to_free()
+            self._crop_bar.set_notice(notice, highlight=True)
+
+    def undo_edit(self) -> None:
+        if not self.canvas.can_undo():
+            self.show_toast("没有可撤销的编辑")
+            return
+        was_cropping = self._is_crop_visible() or self.canvas.is_cropping()
+        if self.canvas.undo_edit():
+            if was_cropping:
+                if self._crop_bar is not None:
+                    self._crop_bar.hide()
+                self.toolbar.btn_crop.set_active(False)
+                if self._cfg.show_filmstrip and not self._is_gallery_visible():
+                    self.filmstrip.show()
+                if self.canvas.is_animated() and not self._is_gallery_visible():
+                    self.anim_bar.show()
+                self._layout_overlays()
+            self.show_toast("已撤销上一步编辑")
+
+    def export_current_image(self) -> None:
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            self.show_toast("当前没有可导出的图片")
+            return
+        from ..core.crop_engine import save_exported_qimage, unique_output_path
+
+        default_dir = self._current_folder or str(Path.home() / "Pictures")
+        stem = Path(self._current_path).stem if self._current_path else "WhiteSee_导出"
+        suggested = str(unique_output_path(default_dir, f"{stem}_副本", "png"))
+        filters = (
+            "PNG 无损透明 (*.png);;"
+            "JPEG 照片 (*.jpg *.jpeg);;"
+            "WebP 现代格式 (*.webp);;"
+            "TIFF 无损 (*.tiff *.tif);;"
+            "BMP 位图 (*.bmp);;"
+            "PDF 单页 (*.pdf)"
+        )
+        dest, sel_filter = QFileDialog.getSaveFileName(self, "导出图片副本", suggested, filters)
+        if not dest:
+            return
+        if not Path(dest).suffix:
+            ext_map = {"*.jpg": ".jpg", "*.webp": ".webp", "*.tiff": ".tiff", "*.bmp": ".bmp", "*.pdf": ".pdf"}
+            suffix = next((v for k, v in ext_map.items() if k in sel_filter), ".png")
+            dest += suffix
+        ok, msg = save_exported_qimage(qimg, dest)
+        if ok:
+            self.show_toast(f"已导出：{os.path.basename(msg)}", 1800)
+        else:
+            self.show_toast(msg, 2200)
+
+    def open_batch_convert_dialog(self) -> None:
+        paths = self._image_list or ([self._current_path] if self._current_path else [])
+        if not paths:
+            self.show_toast("当前没有可批量转换的图片")
+            return
+        from .export_dialog import BatchConvertDialog
+
+        dlg = BatchConvertDialog(paths, self._current_folder, self)
+        dlg.exec()
+
+    def new_sticky_note(self, text: str = "") -> None:
+        from .pin_window import PinNoteWindow
+
+        note = PinNoteWindow(text=text)
+        note.closed.connect(self._on_note_closed)
+        offset = (len(self._note_windows) % 6) * 24
+        screen = QGuiApplication.primaryScreen()
+        center = (
+            self.geometry().center()
+            if self.isVisible()
+            else (screen.availableGeometry().center() if screen else QPoint(640, 400))
+        )
+        note.move(center.x() - note.width() // 2 + offset, center.y() - note.height() // 2 + offset)
+        note.show()
+        note.raise_()
+        note.activateWindow()
+        self._note_windows.append(note)
+
+    def _on_note_closed(self, note: "PinNoteWindow") -> None:
+        if note in self._note_windows:
+            self._note_windows.remove(note)
+
+    def pin_from_clipboard_global(self) -> None:
+        cb = QGuiApplication.clipboard()
+        qimg = cb.image()
+        if not qimg.isNull():
+            from .pin_window import PinImageWindow
+
+            pin = PinImageWindow(qimg, title="剪贴板贴图")
+            pin.closed.connect(self._on_pin_closed)
+            screen = QGuiApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else QRect(0, 0, 1280, 800)
+            offset = (len(self._pin_windows) % 6) * 24
+            cx = avail.center().x() - pin.width() // 2 + offset
+            cy = avail.center().y() - pin.height() // 2 + offset
+            pin.move(max(avail.left(), cx), max(avail.top(), cy))
+            pin.show()
+            pin.raise_()
+            self._pin_windows.append(pin)
+            return
+        txt = cb.text()
+        self.new_sticky_note(txt if txt else "")
+
+    def pin_current_image(self) -> None:
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            self.show_toast("当前没有可贴图的图片")
+            return
+        from .pin_window import PinImageWindow
+
+        title = os.path.basename(self._current_path) if self._current_path else "剪贴板贴图"
+        pin = PinImageWindow(qimg, title=title)
+        pin.closed.connect(self._on_pin_closed)
+        offset = (len(self._pin_windows) % 6) * 26
+        center = self.geometry().center()
+        pin.move(center.x() - pin.width() // 2 + offset, center.y() - pin.height() // 2 + offset)
+        pin.show()
+        self._pin_windows.append(pin)
+        self.show_toast("已钉图到桌面（滚轮缩放 · Ctrl+滚轮调透明度 · 双击关闭）", 2200)
+
+    def _on_pin_closed(self, pin: "PinImageWindow") -> None:
+        if pin in self._pin_windows:
+            self._pin_windows.remove(pin)
+
+    def _ensure_ocr_runner(self) -> "AsyncOcrRunner":
+        if self._ocr_runner is None:
+            from ..core.ocr_engine import AsyncOcrRunner
+
+            self._ocr_runner = AsyncOcrRunner(self)
+            self._ocr_runner.completed.connect(self._on_ocr_completed)
+        return self._ocr_runner
+
+    def trigger_ocr(self) -> None:
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            self.show_toast("请先打开一张图片")
+            return
+        panel = self.ocr_panel
+        panel.show()
+        panel.set_busy()
+        self.toolbar.btn_ocr.set_active(True)
+        self._layout_overlays()
+        self._ensure_ocr_runner().start(qimg, self._cfg.ocr_language)
+
+    def _run_ocr_with_lang(self, lang_tag: str) -> None:
+        self._cfg.ocr_language = lang_tag
+        self._cfg_mgr.save()
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            return
+        self.ocr_panel.set_busy()
+        self._ensure_ocr_runner().start(qimg, lang_tag)
+
+    def _on_ocr_completed(self, result: "OcrResult") -> None:
+        panel = self.ocr_panel
+        panel.set_result(result)
+        if result.lines and panel.chk_boxes.isChecked():
+            self.canvas.set_ocr_boxes(result.lines, visible=True)
+        else:
+            self.canvas.clear_ocr_boxes()
+
+    def _toggle_ocr_boxes(self, checked: bool) -> None:
+        self.canvas._show_ocr_boxes = checked
+        self.canvas.update()
+
+    def _on_ocr_box_clicked(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        preview = text if len(text) <= 24 else text[:22] + "…"
+        self.show_toast(f"已复制：{preview}")
+
+    def _on_ocr_closed(self) -> None:
+        self.toolbar.btn_ocr.set_active(False)
+        self.canvas.clear_ocr_boxes()
+
+    def toggle_filmstrip(self, force: bool | None = None) -> None:
+        cur_vis = self._is_filmstrip_visible()
+        target = (not cur_vis) if force is None else force
+        if target:
+            bar = self.filmstrip
+            if self._image_list and bar.list_widget.count() != len(self._image_list):
+                bar.set_images(self._image_list, max(0, self._current_index))
+            bar.setVisible(not self._is_gallery_visible())
+        elif self._filmstrip is not None:
+            self._filmstrip.hide()
+        self._cfg.show_filmstrip = target
+        self._cfg_mgr.save()
+        self.toolbar.btn_filmstrip.set_active(target)
+        self._layout_overlays()
+
+    def toggle_gallery(self, force: bool | None = None) -> None:
+        cur_vis = self._is_gallery_visible()
+        if not self._image_list and (force is None or force):
+            if force is False:
+                return
+            self.show_toast("请先打开图片或文件夹")
+            return
+        target = (not cur_vis) if force is None else force
+        if not target and self._gallery is None:
+            return
+        gal = self.gallery
+        gal.setVisible(target)
+        self.toolbar.btn_gallery.set_active(target)
+        if target:
+            if self.canvas.is_cropping() or self._is_crop_visible():
+                self._cancel_crop(relayout=False)
+            self._set_chrome_visible(True, keep_titlebar=True, instant=True)
+            self._idle_timer.stop()
+            gal.set_images(self._image_list, self._current_path)
+            if self._filmstrip is not None:
+                self._filmstrip.hide()
+            if self._info_panel is not None:
+                self._info_panel.hide()
+            if self._anim_bar is not None:
+                self._anim_bar.hide()
+            if self._ocr_panel is not None:
+                self._ocr_panel.hide()
+        else:
+            if self._cfg.show_filmstrip:
+                self.filmstrip.show()
+            if self._cfg.show_info_panel:
+                self.info_panel.show()
+                self._refresh_info_panel()
+            if self.canvas.is_animated():
+                self.anim_bar.show()
+            if self._cfg.auto_hide_ui:
+                self._set_chrome_visible(False, instant=True)
+        self._layout_overlays()
+
+    def _on_gallery_image_selected(self, path: str) -> None:
+        self.toggle_gallery(False)
+        norm = os.path.normpath(path)
+        if norm in self._image_list:
+            self.goto_index(self._image_list.index(norm))
+        else:
+            self.open_path(norm)
+
+    def _on_sort_changed(self, mode: str, desc: bool) -> None:
+        self._cfg.sort_mode = mode
+        self._cfg.sort_descending = desc
+        self._cfg_mgr.save()
+        self._rescan_current_folder()
+
+    def _on_recursive_changed(self, recursive: bool) -> None:
+        self._cfg.recursive_scan = recursive
+        self._cfg_mgr.save()
+        self._rescan_current_folder()
+
+    def _on_gallery_thumb_size_changed(self, size: int) -> None:
+        self._cfg.gallery_thumb_size = size
+        self._cfg_mgr.save()
+
+    def _rescan_current_folder(self) -> None:
+        if not self._current_folder:
+            return
+        cur = self._current_path
+        self._image_list = scan_folder(
+            self._current_folder,
+            recursive=self._cfg.recursive_scan,
+            sort_mode=self._cfg.sort_mode,
+            descending=self._cfg.sort_descending,
+        )
+        if cur and cur in self._image_list:
+            self._current_index = self._image_list.index(cur)
+        elif self._image_list:
+            self._current_index = 0
+        else:
+            self._current_index = -1
+
+        if self._filmstrip is not None:
+            self._filmstrip.set_images(self._image_list, max(0, self._current_index))
+        if self._gallery is not None:
+            self._gallery.set_images(self._image_list, cur)
+        if self._current_index >= 0 and self._current_loaded:
+            self.titlebar.update_info(
+                os.path.basename(self._image_list[self._current_index]),
+                self._current_index,
+                len(self._image_list),
+                f"{self._current_loaded.original_width} × {self._current_loaded.original_height} · {self._current_loaded.format_label}",
+            )
+
+    def toggle_info_panel(self, force: bool | None = None) -> None:
+        cur_vis = self._is_info_visible()
+        target = (not cur_vis) if force is None else force
+        if target:
+            self.info_panel.show()
+        elif self._info_panel is not None:
+            self._info_panel.hide()
+        self._cfg.show_info_panel = target
+        self._cfg_mgr.save()
+        self.toolbar.btn_info.set_active(target)
+        if target:
+            self._refresh_info_panel()
+        self._layout_overlays()
+
+    def _refresh_info_panel(self) -> None:
+        if not self._is_info_visible():
+            return
+        from ..core.metadata import compute_histogram, extract_metadata
+
+        qimg = self.canvas.get_current_transformed_qimage()
+        fmt = self._current_loaded.format_label if self._current_loaded else ""
+        meta = extract_metadata(self._current_path, qimg, fmt)
+        hist = compute_histogram(qimg) if not qimg.isNull() else None
+        self.info_panel.update_metadata(meta, hist)
+
+    def toggle_slideshow(self) -> None:
+        if len(self._image_list) <= 1:
+            self.show_toast("当前目录仅有一张图片")
+            return
+        self._slideshow_active = not self._slideshow_active
+        self.toolbar.btn_slide.set_active(self._slideshow_active)
+        if self._slideshow_active:
+            self._slideshow_timer.start(int(self._cfg.slideshow_interval_sec * 1000))
+            self.show_toast(f"开始幻灯片播放（每 {self._cfg.slideshow_interval_sec:.1f} 秒）")
+        else:
+            self._slideshow_timer.stop()
+            self.show_toast("已停止幻灯片播放")
+
+    def copy_image_to_clipboard(self) -> None:
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            return
+        QGuiApplication.clipboard().setImage(qimg)
+        self.show_toast("已复制图片到剪贴板")
+
+    def _copy_current_path(self) -> None:
+        if self._current_path:
+            QGuiApplication.clipboard().setText(self._current_path)
+            self.show_toast("已复制文件路径")
+
+    def _reveal_current(self) -> None:
+        if self._current_path:
+            reveal_in_explorer(self._current_path)
+
+    def delete_current_image(self) -> None:
+        if self._current_path:
+            self._delete_image_path(self._current_path)
+
+    def _delete_image_path(self, path: str) -> None:
+        norm = os.path.normpath(path)
+        if not os.path.exists(norm):
+            return
+        is_current = bool(self._current_path and os.path.normpath(self._current_path) == norm)
+        if is_current and (self.canvas.is_cropping() or self._is_crop_visible()):
+            self._cancel_crop(relayout=False)
+        if self._cfg.confirm_delete:
+            ans = QMessageBox.question(
+                self,
+                "移至回收站",
+                f"确定要将「{os.path.basename(norm)}」移至回收站吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
+        ok, err = move_to_recycle_bin(norm)
+        if not ok:
+            self.show_toast(f"删除失败：{err}", 2000)
+            return
+
+        self._cache.invalidate(norm)
+        if norm in self._image_list:
+            idx = self._image_list.index(norm)
+            self._image_list.pop(idx)
+            if self._filmstrip is not None:
+                self._filmstrip.set_images(self._image_list, min(idx, len(self._image_list) - 1))
+            if self._gallery is not None:
+                self._gallery.set_images(self._image_list, None if is_current else self._current_path)
+            if is_current:
+                if self._image_list:
+                    self.goto_index(min(idx, len(self._image_list) - 1))
+                else:
+                    self._current_path = None
+                    self._current_index = -1
+                    self.canvas.clear_image()
+                    self._refresh_welcome_recent()
+                    self.titlebar.update_info("WhiteSee", -1, 0, "")
+                    self.titlebar.update_zoom(1.0, False)
+                    if self._anim_bar is not None:
+                        self._anim_bar.hide()
+                    self._set_chrome_visible(not self._cfg.auto_hide_ui, keep_titlebar=True, instant=True)
+                    self._layout_overlays()
+            elif self._current_path and os.path.normpath(self._current_path) in self._image_list:
+                self._current_index = self._image_list.index(os.path.normpath(self._current_path))
+                if self._filmstrip is not None:
+                    self._filmstrip.set_current_index(self._current_index)
+        self.show_toast("已移至回收站")
+
+    def _copy_image_from_path(self, path: str) -> None:
+        norm = os.path.normpath(path)
+        if self._current_path and os.path.normpath(self._current_path) == norm:
+            self.copy_image_to_clipboard()
+            return
+        loaded = load_image_sync(norm)
+        if loaded.error or loaded.qimage.isNull():
+            self.show_toast("读取图片失败")
+            return
+        QGuiApplication.clipboard().setImage(loaded.qimage)
+        self.show_toast("已复制图片到剪贴板")
+
+    def _rename_image_path(self, path: str) -> None:
+        norm = os.path.normpath(path)
+        if not os.path.exists(norm):
+            return
+        old_name = os.path.basename(norm)
+        new_name, ok = QInputDialog.getText(self, "重命名图片", "请输入新文件名：", text=old_name)
+        new_name = new_name.strip()
+        if not ok or not new_name or new_name == old_name:
+            return
+        if any(sep in new_name for sep in ("/", "\\", ":", "*", "?", '"', "<", ">", "|")):
+            self.show_toast("文件名包含非法字符")
+            return
+        dst = os.path.normpath(os.path.join(os.path.dirname(norm), new_name))
+        if os.path.exists(dst):
+            self.show_toast("目标文件已存在")
+            return
+        try:
+            os.rename(norm, dst)
+        except OSError as exc:
+            self.show_toast(f"重命名失败：{exc}", 2000)
+            return
+
+        self._cache.invalidate(norm)
+        is_current = bool(self._current_path and os.path.normpath(self._current_path) == norm)
+        if norm in self._image_list:
+            idx = self._image_list.index(norm)
+            self._image_list[idx] = dst
+        if is_current:
+            self._current_path = dst
+            self._pending_path = dst
+            self.setWindowTitle(f"{os.path.basename(dst)} - WhiteSee")
+            if self._current_loaded:
+                self._current_loaded.path = dst
+                meta_str = f"{self._current_loaded.original_width} × {self._current_loaded.original_height} · {self._current_loaded.format_label}"
+                self.titlebar.update_info(os.path.basename(dst), self._current_index, len(self._image_list), meta_str)
+            self._refresh_info_panel()
+        if self._filmstrip is not None:
+            self._filmstrip.set_images(self._image_list, max(0, self._current_index))
+        if self._gallery is not None:
+            self._gallery.set_images(self._image_list, self._current_path)
+        self.show_toast(f"已重命名为 {os.path.basename(dst)}")
+
+    def _show_thumb_context_menu(self, path: str, global_pos: QPoint) -> None:
+        norm = os.path.normpath(path)
+        menu = QMenu(self)
+        menu.addAction("查看此图", lambda: self._on_gallery_image_selected(norm))
+        menu.addAction("在新窗口打开", lambda: self.spawn_new_window.emit(norm))
+        menu.addSeparator()
+        menu.addAction("复制图片", lambda: self._copy_image_from_path(norm))
+        menu.addAction("复制文件路径", lambda: (QGuiApplication.clipboard().setText(norm), self.show_toast("已复制文件路径")))
+        menu.addAction("在资源管理器中显示", lambda: reveal_in_explorer(norm))
+        menu.addSeparator()
+        menu.addAction("重命名…", lambda: self._rename_image_path(norm))
+        menu.addAction("移至回收站", lambda: self._delete_image_path(norm))
+        menu.exec(global_pos)
+
+    def _set_strategy(self, strategy: str) -> None:
+        self._cfg.window_strategy = strategy
+        self._cfg_mgr.save()
+        self.canvas.set_strategy(strategy)
+        self.titlebar.set_strategy(strategy)
+        if self._current_loaded and not self._current_loaded.qimage.isNull():
+            self.canvas.apply_initial_zoom()
+            self._adapt_window_if_needed(
+                self._current_loaded.original_width, self._current_loaded.original_height
+            )
+        self.show_toast(f"窗口策略：{WindowStrategy.LABELS.get(strategy, strategy)}")
+
+    def _set_double_click_action(self, action: str) -> None:
+        self._cfg.double_click_action = action
+        self._cfg_mgr.save()
+        self.titlebar.set_double_click_action(action)
+        self.show_toast(f"双击图片：{DoubleClickAction.LABELS.get(action, action)}")
+
+    def _on_image_double_clicked(self, anchor: QPointF, mods) -> None:
+        action = self._cfg.double_click_action
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            action = (
+                DoubleClickAction.SMART_ZOOM
+                if action == DoubleClickAction.FULLSCREEN
+                else DoubleClickAction.FULLSCREEN
+            )
+
+        if action == DoubleClickAction.FULLSCREEN:
+            self.toggle_fullscreen()
+        elif action == DoubleClickAction.ACTUAL_SIZE:
+            z = self.canvas.toggle_fit_or_actual(anchor=anchor)
+            self.show_toast(f"缩放 {round(z * 100)}%", 750)
+        else:
+            z = self.canvas.smart_zoom_toggle(anchor=anchor)
+            self.show_toast(f"缩放 {round(z * 100)}%", 750)
+
+    def toggle_always_on_top(self) -> None:
+        self._cfg.always_on_top = not self._cfg.always_on_top
+        self._cfg_mgr.save()
+        flags = self.windowFlags()
+        if self._cfg.always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        geo = self.geometry()
+        self.setWindowFlags(flags)
+        self.setGeometry(geo)
+        self.show()
+        self.titlebar.set_always_on_top(self._cfg.always_on_top)
+        self.show_toast("窗口已置顶" if self._cfg.always_on_top else "已取消窗口置顶")
+
+    def toggle_maximize(self) -> None:
+        if self._is_fullscreen:
+            self.toggle_fullscreen()
+            return
+        if self.isMaximized():
+            self.showNormal()
+            self.titlebar.set_maximized_state(False)
+        else:
+            self.showMaximized()
+            self.titlebar.set_maximized_state(True)
+
+    def toggle_fullscreen(self) -> None:
+        if self._is_fullscreen:
+            self._is_fullscreen = False
+            self._cursor_hide_timer.stop()
+            self.canvas.unsetCursor()
+            self.showNormal()
+            if self._normal_geometry:
+                self.setGeometry(self._normal_geometry)
+            apply_windows_dwm_style(int(self.winId()), rounded=True)
+            self.toolbar.btn_full.set_icon_name("fullscreen")
+            self.toolbar.btn_full.set_active(False)
+        else:
+            self._normal_geometry = self.geometry()
+            self._is_fullscreen = True
+            self.showFullScreen()
+            apply_windows_dwm_style(int(self.winId()), rounded=False)
+            self.toolbar.btn_full.set_icon_name("exit_fullscreen")
+            self.toolbar.btn_full.set_active(True)
+            self._cursor_hide_timer.start(2200)
+        self._layout_overlays()
+
+    def open_association_dialog(self) -> None:
+        from .assoc_dialog import FileAssociationDialog
+
+        dlg = FileAssociationDialog(self._cfg, self)
+        dlg.associations_updated.connect(lambda _m: self._cfg_mgr.save())
+        dlg.exec()
+        self._cfg_mgr.save()
+
+    def open_settings(self) -> None:
+        from .settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(self._cfg, self)
+        dlg.settings_applied.connect(self._on_settings_saved)
+        dlg.exec()
+
+    def _on_settings_saved(self) -> None:
+        self._cfg_mgr.save()
+        self._apply_config_to_ui()
+        if self._cfg.auto_hide_ui and self.canvas.has_image() and not self._is_gallery_visible():
+            self._set_chrome_visible(False, instant=False)
+        self._rescan_current_folder()
+        if self._slideshow_active:
+            self._slideshow_timer.start(int(self._cfg.slideshow_interval_sec * 1000))
+        self.show_toast("设置已保存")
+
+    def _on_anim_frame(self, cur: int, total: int) -> None:
+        if self._anim_bar is not None:
+            self._anim_bar.update_frame(cur, total)
+
+    def _on_anim_state(self, playing: bool) -> None:
+        if self._anim_bar is not None:
+            self._anim_bar.set_playing(playing)
+
+    def show_toast(self, text: str, duration_ms: int = 1250) -> None:
+        self.toast.show_message(text, duration_ms)
+
+    def _show_canvas_context_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        menu.addAction("打开图片… (Ctrl+O)", self.open_file_dialog)
+        menu.addAction("打开文件夹… (Ctrl+Shift+O)", self.open_folder_dialog)
+        menu.addAction("粘贴剪贴板图片 (Ctrl+V)", self.paste_from_clipboard)
+        menu.addAction("新建独立看图窗口 (Ctrl+N)", lambda: self.spawn_new_window.emit(""))
+        menu.addSeparator()
+
+        if self.canvas.has_image():
+            menu.addAction(
+                "退出全屏 (F)" if self._is_fullscreen else "切换全屏 (F)",
+                self.toggle_fullscreen,
+            )
+            menu.addAction("定点智能放大 / 还原", lambda: self.canvas.smart_zoom_toggle())
+            dbl_menu = menu.addMenu("双击图片动作")
+            for k, lbl in DoubleClickAction.LABELS.items():
+                act = dbl_menu.addAction(
+                    ("✓  " if k == self._cfg.double_click_action else "    ") + lbl
+                )
+                act.triggered.connect(lambda _c=False, key=k: self._set_double_click_action(key))
+
+            tb_menu = menu.addMenu("底部工具栏")
+            act_tb_auto = tb_menu.addAction(
+                ("✓  " if self._cfg.auto_hide_ui else "    ") + "自动隐藏（鼠标在照片移动时显示）"
+            )
+            act_tb_auto.triggered.connect(lambda: self._set_toolbar_auto_hide(True))
+            act_tb_always = tb_menu.addAction(
+                ("✓  " if not self._cfg.auto_hide_ui else "    ") + "始终显示（一直在）"
+            )
+            act_tb_always.triggered.connect(lambda: self._set_toolbar_auto_hide(False))
+
+            menu.addSeparator()
+            menu.addAction("裁剪与去透明边 (C)", self.toggle_crop_mode)
+            act_undo = menu.addAction("撤销上一步编辑 (Ctrl+Z)", self.undo_edit)
+            act_undo.setEnabled(self.canvas.can_undo())
+            menu.addAction("导出图片副本… (Ctrl+S)", self.export_current_image)
+            menu.addAction("批量转换与缩放… (Ctrl+Shift+S)", self.open_batch_convert_dialog)
+            menu.addSeparator()
+            menu.addAction("贴图/钉图到桌面 (P)", self.pin_current_image)
+            menu.addAction("离线 OCR 文字提取 (O)", self.trigger_ocr)
+            menu.addSeparator()
+            menu.addAction("适应窗口 (0)", self.canvas.fit_to_window)
+            menu.addAction("实际大小 1:1 (1)", lambda: self.canvas.set_actual_size())
+            menu.addAction("向右旋转 90° (R)", self._rotate_cw)
+            menu.addAction("向左旋转 90° (L)", self._rotate_ccw)
+            menu.addAction("水平镜像 (H)", self._flip_h)
+            menu.addAction("垂直镜像 (V)", self._flip_v)
+            menu.addSeparator()
+            menu.addAction("复制图片 (Ctrl+C)", self.copy_image_to_clipboard)
+            if self._current_path:
+                menu.addAction("在资源管理器中显示", self._reveal_current)
+                menu.addAction("复制文件路径", self._copy_current_path)
+                menu.addAction("移至回收站 (Delete)", self.delete_current_image)
+            menu.addSeparator()
+
+        menu.addAction("网格画廊 (G)", self.toggle_gallery)
+        menu.addAction("底部胶片缩略图 (T)", self.toggle_filmstrip)
+        menu.addAction("EXIF 与直方图 (I)", self.toggle_info_panel)
+        menu.addAction("幻灯片播放 (S)", self.toggle_slideshow)
+        menu.addAction("剪贴板贴图 / 便签 (Ctrl+Alt+N)", self.pin_from_clipboard_global)
+        menu.addAction("新建桌面便签", lambda: self.new_sticky_note(""))
+        menu.addAction(
+            ("✓ " if self._cfg.enable_recent_files else "   ") + "开启「最近打开」记录",
+            self._toggle_recent_files_setting,
+        )
+        menu.addAction("关联图片格式 / 设为系统默认…", self.open_association_dialog)
+        menu.addAction("偏好设置 (,)", self.open_settings)
+        menu.exec(global_pos)
+
+    # ------------------------------------------------------------------
+    # Keyboard Shortcuts
+    # ------------------------------------------------------------------
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+
+        if self._is_gallery_visible() and self.gallery.edit_search.hasFocus():
+            if key == Qt.Key.Key_Escape:
+                self.gallery.edit_search.clearFocus()
+                self.toggle_gallery(False)
+            else:
+                super().keyPressEvent(event)
+            return
+
+        if self._is_crop_visible():
+            if isinstance(QApplication.focusWidget(), QLineEdit):
+                if key == Qt.Key.Key_Escape:
+                    QApplication.focusWidget().clearFocus()
+                    self._cancel_crop()
+                else:
+                    super().keyPressEvent(event)
+                return
+            if key in (Qt.Key.Key_Escape, Qt.Key.Key_C):
+                self._cancel_crop()
+                return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._apply_crop()
+                return
+            step = 10 if shift else 1
+            if key == Qt.Key.Key_Left:
+                self.canvas.nudge_crop(-step, 0)
+                return
+            if key == Qt.Key.Key_Right:
+                self.canvas.nudge_crop(step, 0)
+                return
+            if key == Qt.Key.Key_Up:
+                self.canvas.nudge_crop(0, -step)
+                return
+            if key == Qt.Key.Key_Down:
+                self.canvas.nudge_crop(0, step)
+                return
+
+        if key == Qt.Key.Key_Escape:
+            if self._is_fullscreen:
+                self.toggle_fullscreen()
+            elif self._is_ocr_visible():
+                self.ocr_panel._close()
+            elif self._is_gallery_visible():
+                self.toggle_gallery(False)
+            else:
+                self.close()
+            return
+
+        if ctrl and shift and key == Qt.Key.Key_O:
+            self.open_folder_dialog()
+        elif ctrl and key == Qt.Key.Key_O:
+            self.open_file_dialog()
+        elif ctrl and shift and key == Qt.Key.Key_S:
+            self.open_batch_convert_dialog()
+        elif ctrl and key == Qt.Key.Key_S:
+            self.export_current_image()
+        elif ctrl and key == Qt.Key.Key_Z:
+            self.undo_edit()
+        elif ctrl and key == Qt.Key.Key_C:
+            self.copy_image_to_clipboard()
+        elif ctrl and shift and key == Qt.Key.Key_V:
+            self.pin_from_clipboard_global()
+        elif ctrl and key == Qt.Key.Key_V:
+            self.paste_from_clipboard()
+        elif ctrl and key == Qt.Key.Key_T:
+            self.toggle_always_on_top()
+        elif ctrl and key == Qt.Key.Key_N:
+            self.spawn_new_window.emit("")
+        elif key == Qt.Key.Key_Tab:
+            self.toggle_temp_bar_pin()
+        elif key == Qt.Key.Key_C:
+            self.toggle_crop_mode()
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_PageUp):
+            self.prev_image()
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_D, Qt.Key.Key_PageDown):
+            self.next_image()
+        elif key == Qt.Key.Key_Home:
+            self.goto_index(0)
+        elif key == Qt.Key.Key_End and self._image_list:
+            self.goto_index(len(self._image_list) - 1)
+        elif key in (Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.canvas.zoom_by(1.22)
+        elif key in (Qt.Key.Key_Down, Qt.Key.Key_Minus):
+            self.canvas.zoom_by(1 / 1.22)
+        elif key == Qt.Key.Key_1:
+            self.canvas.set_actual_size()
+            self.show_toast("实际大小 100%", 800)
+        elif key == Qt.Key.Key_0:
+            self.canvas.fit_to_window()
+            self.show_toast("适应窗口", 800)
+        elif key == Qt.Key.Key_R:
+            self._rotate_cw()
+        elif key == Qt.Key.Key_L:
+            self._rotate_ccw()
+        elif key == Qt.Key.Key_H:
+            self._flip_h()
+        elif key == Qt.Key.Key_V:
+            self._flip_v()
+        elif key == Qt.Key.Key_P:
+            self.pin_current_image()
+        elif key == Qt.Key.Key_O:
+            self.trigger_ocr()
+        elif key == Qt.Key.Key_I:
+            self.toggle_info_panel()
+        elif key == Qt.Key.Key_T:
+            self.toggle_filmstrip()
+        elif key == Qt.Key.Key_G:
+            self.toggle_gallery()
+        elif key == Qt.Key.Key_S:
+            self.toggle_slideshow()
+        elif key in (Qt.Key.Key_F, Qt.Key.Key_F11, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.toggle_fullscreen()
+        elif key == Qt.Key.Key_Space:
+            if self.canvas.is_animated():
+                self.canvas.toggle_anim_play()
+            else:
+                self.next_image()
+        elif key == Qt.Key.Key_BracketLeft:
+            self.canvas.step_anim_frame(-1)
+        elif key == Qt.Key.Key_BracketRight:
+            self.canvas.step_anim_frame(1)
+        elif key == Qt.Key.Key_Delete:
+            self.delete_current_image()
+        elif key == Qt.Key.Key_Comma:
+            self.open_settings()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self._unregister_global_hotkey()
+        if not self._is_fullscreen and not self.isMaximized():
+            self._cfg.window_width = self.width()
+            self._cfg.window_height = self.height()
+            self._cfg_mgr.save()
+        super().closeEvent(event)

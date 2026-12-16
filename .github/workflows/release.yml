@@ -1,0 +1,99 @@
+name: Release WhiteSee
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS Universal (.dmg / .pkg)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build universal app and installers
+        working-directory: macos
+        run: |
+          zsh build.sh
+          python3 Tools/make_release.py dist
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: whitesee-macos
+          path: |
+            macos/dist/*.dmg
+            macos/dist/*.pkg
+            macos/dist/SHA256SUMS.txt
+            macos/dist/安装与授权说明.txt
+
+  build-windows:
+    name: Build Windows Portable (.zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: windows/requirements.txt
+
+      - name: Install dependencies
+        working-directory: windows
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Verify Python compilation
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $files = @('main.py', 'register_whitesee.py') + (Get-ChildItem -Path picview -Recurse -Filter '*.py' | ForEach-Object { $_.FullName })
+          python -m py_compile @files
+
+      - name: Build Windows portable package
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path 'picview/__init__.py' -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          python -m PyInstaller --noconfirm WhiteSee.spec --distpath dist
+          Copy-Item 'packaging/关联默认看图软件.bat' 'dist/WhiteSee/' -Force
+          Copy-Item 'packaging/使用说明.txt' 'dist/WhiteSee/' -Force
+          New-Item -ItemType Directory -Path 'release' -Force | Out-Null
+          $zipName = "WhiteSee-$ver-Windows-Portable.zip"
+          Compress-Archive -Path 'dist/WhiteSee/*' -DestinationPath "release/$zipName" -Force
+          $hash = (Get-FileHash "release/$zipName" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path 'release/SHA256SUMS-windows.txt' -Value "$hash  $zipName" -Encoding UTF8
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: whitesee-windows
+          path: windows/release/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
