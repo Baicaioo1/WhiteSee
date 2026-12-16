@@ -1,0 +1,900 @@
+import AppKit
+import SwiftUI
+
+enum InspectorTab: String { case info, text }
+enum ViewerWindowPurpose {
+    case standard, subject, imageReference
+    var badge: String? {
+        switch self { case .standard: return nil; case .subject: return "主体提取 · 副窗口"; case .imageReference: return "图片 · 副窗口" }
+    }
+}
+enum SortOrder: String, CaseIterable, Identifiable {
+    case name = "名称", kind = "文件类型", modified = "修改时间", created = "创建时间", capture = "拍摄时间", size = "文件大小", pixels = "图片像素", random = "随机"
+    var id: String { rawValue }
+    func sorted(_ urls: [URL], descending: Bool) -> [URL] {
+        if self == .random { return urls.shuffled() }
+        var sizes: [URL: Int] = [:], dates: [URL: Date] = [:], names: [URL: String] = [:]
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
+            switch self {
+            case .size: sizes[url] = values?.fileSize ?? 0
+            case .modified: dates[url] = values?.contentModificationDate ?? .distantPast
+            case .created: dates[url] = values?.creationDate ?? .distantPast
+            case .pixels: let d = ImageEngine.details(url); sizes[url] = d.width * d.height
+            case .capture: names[url] = ImageEngine.details(url).captureDate
+            case .kind: names[url] = url.pathExtension.lowercased()
+            default: break
+            }
+        }
+        return urls.sorted { a, b in
+            let comparison: ComparisonResult
+            switch self {
+            case .size, .pixels: comparison = (sizes[a] ?? 0).compare(sizes[b] ?? 0)
+            case .modified, .created: comparison = (dates[a] ?? .distantPast).compare(dates[b] ?? .distantPast)
+            case .kind, .capture: comparison = (names[a] ?? "").localizedStandardCompare(names[b] ?? "")
+            default: comparison = .orderedSame
+            }
+            let final = comparison == .orderedSame ? a.path.localizedStandardCompare(b.path) : comparison
+            return descending ? final == .orderedDescending : final == .orderedAscending
+        }
+    }
+}
+
+private extension Int {
+    func compare(_ other: Int) -> ComparisonResult { self == other ? .orderedSame : (self < other ? .orderedAscending : .orderedDescending) }
+}
+
+struct FolderAccessRequest: Identifiable {
+    enum Retry { case scan, image }
+    let id = UUID()
+    let folder: URL
+    let image: URL?
+    let retry: Retry
+    var afterConfirmation = false
+}
+
+final class IncomingFileAccess {
+    private let active: [URL]
+    init(_ urls: [URL]) { active = urls.filter { $0.isFileURL && $0.startAccessingSecurityScopedResource() } }
+    deinit { active.forEach { $0.stopAccessingSecurityScopedResource() } }
+}
+
+@MainActor
+final class ViewerModel: ObservableObject {
+    @Published var items: [URL] = []
+    @Published var index = 0
+    @Published var image: NSImage?
+    @Published var cgImage: CGImage?
+    @Published var details = ImageDetails()
+    @Published var title = "WhiteSee"
+    @Published var windowPurpose = ViewerWindowPurpose.standard
+    @Published var sourceTitle = ""
+    weak var sourceViewer: ViewerModel?
+    var windowTitle: String { ([title == "WhiteSee" ? nil : title, windowPurpose.badge, "WhiteSee"] as [String?]).compactMap { $0 }.joined(separator: " — ") }
+    func updateWindowTitle() { window?.title = windowTitle }
+    func returnToSource() {
+        guard let source = sourceViewer?.window, source.isVisible else { notify("原图窗口已关闭"); return }
+        source.makeKeyAndOrderFront(nil)
+    }
+    @Published var folder: URL?
+    @Published var busy = false
+    @Published var busyText = "正在打开…"
+    @Published private(set) var loadingImage = false
+    @Published private(set) var showImageLoadingIndicator = false
+    @Published var error: String?
+    @Published var toast: String?
+    @Published var zoom: CGFloat? = nil
+    @Published var fittedZoom: CGFloat = 1
+    var effectiveZoom: CGFloat { zoom ?? fittedZoom }
+    @Published var fitMode = "fit"
+    @Published var imageID = UUID()
+    @Published var showGallery = true
+    @Published var inspector: InspectorTab?
+    @Published var immersive = false
+    @Published var barsPinned = false
+    var canOverlayBars: Bool { hasImage && !cropping && accessRequest == nil }
+    var autoHidingBars: Bool { ViewerSettings.shared.autoHideBars && canOverlayBars }
+    @Published var cropping = false
+    @Published var cropRect: CGRect?
+    @Published private(set) var cropPixelSize = CGSize.zero
+    @Published private(set) var cropPreparing = false
+    @Published private(set) var cropAnalyzing = false
+    @Published private(set) var cropAspect = CropAspect.free
+    @Published private(set) var cropAspectFlipped = false
+    @Published private(set) var cropCustomRatio = CGSize(width: 1, height: 1)
+    @Published private(set) var cropPadding = 0
+    @Published var cropNotice: String?
+    @Published var edits: [ImageEdit] = []
+    @Published var playing = false
+    @Published var showSettings = false
+    @Published var showExport = false
+    @Published var showBatch = false
+    @Published var showHelp = false
+    @Published var recursive = false
+    @Published var extensionFilter = ""
+    @Published var sortOrder = SortOrder.name
+    @Published var descending = false
+    @Published private(set) var recognizedText = RecognizedText()
+    @Published private(set) var textSelectionEnabled = true
+    @Published private(set) var ocrFailure: String?
+    @Published var selectedTextIDs: Set<Int> = []
+    @Published var ocrText = ""
+    @Published var recognizing = false
+    @Published var page = 0
+    @Published var batchProgress = ""
+    @Published var exporting = false
+    @Published private(set) var presentingFileAction = false
+    private var trashConfirmation: TrashConfirmationPanel?
+    @Published private(set) var accessRequest: FolderAccessRequest?
+    private var incomingAccess: IncomingFileAccess?
+    private var pendingPin: URL?
+    weak var window: NSWindow?
+    var canvas: ImageCanvas?
+    private var memoryImage: CGImage?
+    private var generation = UUID()
+    private var ocrGeneration = UUID()
+    private var ocrImageID: UUID?
+    private var ocrTask: Task<Void, Never>?
+    private var ocrOperation: TextRecognitionOperation?
+    var selectedText: String { recognizedText.text(for: selectedTextIDs) }
+    private var scanGeneration = UUID()
+    private var slideshowTimer: Timer?
+    private var lastWindowMode: WindowMode?
+    private let imageLoader: ImageLoadService
+    private var imageTask: Task<Void, Never>?
+    private var indicatorTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+    private var displayedURL: URL?
+    private var displayedIndex: Int?
+    private var requestedPage = 0
+    private var navigationDirection = 1
+    private var cropSource: CGImage?
+    private var cropToken = UUID()
+    private var cropPreparation: Task<CGImage, Error>?
+    private var cropScan: Task<CGRect?, Error>?
+    init(imageLoader: ImageLoadService = .shared) { self.imageLoader = imageLoader }
+    var requestedURL: URL? { items.indices.contains(index) ? items[index] : nil }
+    var currentURL: URL? { displayedURL }
+    var hasImage: Bool { image != nil }
+    var countLabel: String {
+        if let displayedIndex, items.indices.contains(displayedIndex), items[displayedIndex] == displayedURL { return "\(displayedIndex + 1) / \(items.count)" }
+        return loadingImage ? "载入中…" : (hasImage ? "剪贴板图片" : "尚未打开图片")
+    }
+    var pixelLabel: String { guard let cgImage else { return "" }; return "\(cgImage.width) × \(cgImage.height)" }
+
+    func openPanel(folderOnly: Bool = false) {
+        let panel = NSOpenPanel()
+        panel.title = folderOnly ? "打开图片文件夹" : "打开图片或文件夹"
+        panel.canChooseDirectories = true; panel.canChooseFiles = !folderOnly; panel.allowsMultipleSelection = !folderOnly
+        if panel.runModal() == .OK { open(panel.urls, rememberChosenDirectory: true) }
+    }
+
+    func open(_ urls: [URL], pinWhenReady: Bool = false, rememberChosenDirectory: Bool = false) {
+        guard let first = urls.first else { return }
+        clearAccessRequest()
+        incomingAccess = IncomingFileAccess(urls)
+        error = nil
+        pendingPin = pinWhenReady ? first : nil
+        scanGeneration = UUID(); cancelImageLoading(); busy = false
+        stopSlideshow()
+        guard urls.allSatisfy(\.isFileURL) else { error = "来源应用没有提供本地文件路径。请先将图片存储到文件夹，再用 WhiteSee 打开。"; return }
+        for url in urls { FolderAccessStore.shared.activateRememberedAccess(to: url) }
+        if urls.count == 1 {
+            var isDirectory: ObjCBool = false
+            if first.hasDirectoryPath || (FileManager.default.fileExists(atPath: first.path, isDirectory: &isDirectory) && isDirectory.boolValue) {
+                if rememberChosenDirectory { try? FolderAccessStore.shared.rememberSelectedFolder(first) }
+                scan(first, selected: nil)
+            }
+            else {
+                if pinWhenReady { folder = nil; items = [first]; index = 0; loadCurrent(resetEdits: true) }
+                else { scan(first.deletingLastPathComponent(), selected: first, includeSelected: true) }
+            }
+        } else {
+            let supported = urls.filter(ImageEngine.isSupported)
+            guard !supported.isEmpty else { error = "所选文件中没有可读取的图片。"; return }
+            folder = nil; items = sortOrder.sorted(supported, descending: descending); index = 0; loadCurrent(resetEdits: true)
+        }
+    }
+
+    func scan(_ folderURL: URL, selected: URL?, includeSelected: Bool = false, afterConfirmation: Bool = false) {
+        clearAccessRequest()
+        cancelImageLoading()
+        let token = UUID(); scanGeneration = token
+        let recursive = self.recursive, filter = extensionFilter, order = sortOrder, descending = self.descending
+        FolderAccessStore.shared.activateRememberedAccess(to: folderURL)
+        busy = true; busyText = "正在读取图片文件夹…"
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) { Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: recursive, filter: filter), descending: descending) } }.value
+            guard token == scanGeneration else { return }
+            guard case .success(var files) = outcome else {
+                if case .failure(let problem) = outcome {
+                    FolderAccessStore.shared.reportFailure(for: folderURL, error: problem)
+                    if FolderAccessStore.isPermissionError(problem) {
+                        stopSlideshow()
+                        accessRequest = FolderAccessRequest(folder: folderURL, image: selected, retry: .scan, afterConfirmation: afterConfirmation)
+                        if let selected {
+                            folder = nil; items = [selected]; index = 0
+                            loadCurrent(resetEdits: true)
+                        }
+                    } else { error = "无法读取文件夹：\(problem.localizedDescription)\n\n\(folderURL.path)" }
+                }
+                busy = false
+                return
+            }
+            if let selected, !files.contains(selected), includeSelected || (filter.isEmpty && ImageEngine.isSupported(selected)) {
+                // Enumeration can return /private/var for a /var URL supplied by the source app.
+                let target = selected.resolvingSymlinksInPath().standardizedFileURL
+                if let match = files.firstIndex(where: {
+                    $0.lastPathComponent == selected.lastPathComponent && $0.resolvingSymlinksInPath().standardizedFileURL == target
+                }) { files[match] = selected }
+                else { files.append(selected); files = order.sorted(files, descending: descending) }
+            }
+            self.folder = folderURL; self.items = files; self.index = selected.flatMap { files.firstIndex(of: $0) } ?? 0
+            if files.isEmpty {
+                image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); title = folderURL.lastPathComponent; imageID = UUID()
+                busy = false; notify("文件夹里没有符合筛选条件的图片")
+            } else {
+                busy = false
+                if let url = requestedURL { requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation) }
+            }
+            ViewerSettings.shared.rememberBrowsingFolder(folderURL)
+        }
+    }
+
+    func clearAccessRequest() { accessRequest = nil }
+
+    func authorize(_ request: FolderAccessRequest) {
+        guard accessRequest?.id == request.id, let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = "授权图片所在文件夹"
+        panel.message = "请选择此文件夹：\n\(request.folder.path)"
+        panel.prompt = "允许访问"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = request.folder
+        panel.showsHiddenFiles = request.folder.pathComponents.contains { $0.hasPrefix(".") }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let chosen = panel.url else { return }
+            self?.completeAuthorization(request, chosen: chosen)
+        }
+    }
+
+    func completeAuthorization(_ request: FolderAccessRequest, chosen: URL) {
+        guard accessRequest?.id == request.id else { return }
+        do {
+            let expected = request.folder.standardizedFileURL.resolvingSymlinksInPath().path
+            guard chosen.standardizedFileURL.resolvingSymlinksInPath().path == expected else {
+                error = "所选位置与图片所在文件夹不同。请选择：\n\(request.folder.path)"
+                return
+            }
+            try FolderAccessStore.shared.rememberSelectedFolder(chosen)
+            clearAccessRequest()
+            switch request.retry {
+            case .scan: scan(chosen, selected: request.image, includeSelected: true, afterConfirmation: true)
+            case .image:
+                guard let url = requestedURL, url == request.image else { return }
+                requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: true)
+            }
+        } catch { self.error = "无法保存这个文件夹的访问授权。\n\(chosen.path)\n\(error.localizedDescription)" }
+    }
+
+    func rescan() { if let folder { scan(folder, selected: currentURL) } }
+    func resort() {
+        cancelImageLoading()
+        let existing = items, selected = currentURL, order = sortOrder, descending = self.descending
+        let token = UUID(); scanGeneration = token; busy = true; busyText = "正在排序…"
+        Task {
+            let sorted = await Task.detached { order.sorted(existing, descending: descending) }.value
+            guard token == scanGeneration else { return }
+            items = sorted; index = selected.flatMap { sorted.firstIndex(of: $0) } ?? 0
+            displayedIndex = displayedURL.flatMap { sorted.firstIndex(of: $0) }; busy = false
+            if !hasImage && !sorted.isEmpty { loadCurrent(resetEdits: true) }
+        }
+    }
+
+    func select(_ i: Int) { guard items.indices.contains(i) else { return }; navigationDirection = i >= index ? 1 : -1; index = i; loadCurrent(resetEdits: true) }
+
+    func loadCurrent(resetEdits: Bool = false) {
+        guard let url = requestedURL else { return }
+        requestImage(url, page: resetEdits ? 0 : page, edits: resetEdits ? [] : edits, resetView: resetEdits)
+    }
+
+    private func requestImage(_ url: URL, page targetPage: Int, edits targetEdits: [ImageEdit], resetView: Bool, afterConfirmation: Bool = false) {
+        if accessRequest?.image != url { clearAccessRequest() }
+        if pendingPin != url { pendingPin = nil }
+        cancelCrop()
+        let folderPromptWasShown = accessRequest != nil
+        imageTask?.cancel(); indicatorTask?.cancel()
+        let token = UUID(); generation = token
+        requestedPage = targetPage; loadingImage = true; showImageLoadingIndicator = false
+        cancelTextRecognition()
+        let loader = imageLoader
+        indicatorTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            guard let self, token == self.generation, self.loadingImage else { return }
+            self.showImageLoadingIndicator = true
+        }
+        imageTask = Task { [weak self] in
+            do {
+                let base = try await loader.load(url, page: targetPage)
+                try Task.checkCancellation()
+                let result: RenderedImage
+                if targetEdits.isEmpty { result = base }
+                else {
+                    result = try await Task.detached(priority: .userInitiated) {
+                        let cg = try ImageEngine.apply(targetEdits, to: base.cgImage)
+                        return RenderedImage(cgImage: cg, displayImage: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)), details: base.details)
+                    }.value
+                }
+                try Task.checkCancellation()
+                guard let self, token == self.generation else { return }
+                // Commit image identity, metadata and view reset together; keep the old canvas stable until now.
+                self.image = result.displayImage; self.cgImage = result.cgImage; self.details = result.details; self.memoryImage = nil
+                self.displayedURL = url; self.displayedIndex = self.items.firstIndex(of: url); self.page = targetPage; self.edits = targetEdits
+                self.title = url.lastPathComponent; self.cancelTextRecognition()
+                if resetView { self.zoom = nil; self.cropping = false; self.cropRect = nil }
+                self.imageID = UUID(); self.finishImageLoading()
+                self.updateWindowTitle(); self.window?.representedURL = url
+                if resetView { self.applyDefaultViewMode() }
+                if self.pendingPin == url {
+                    self.pendingPin = nil
+                    self.pin()
+                    self.window?.close()
+                    return
+                }
+                self.prepareImageText()
+                self.preloadNeighbors()
+            } catch {
+                guard let self, token == self.generation, !Task.isCancelled else { return }
+                self.finishImageLoading()
+                if error is CancellationError { return }
+                self.image = nil; self.cgImage = nil; self.memoryImage = nil
+                self.displayedURL = url; self.displayedIndex = self.items.firstIndex(of: url); self.page = targetPage; self.edits = []
+                self.cancelTextRecognition(); self.title = url.lastPathComponent; self.details = ImageDetails(); self.imageID = UUID()
+                self.updateWindowTitle(); self.window?.representedURL = url
+                if FolderAccessStore.isPermissionError(error) {
+                    self.stopSlideshow()
+                    let folder = url.deletingLastPathComponent()
+                    FolderAccessStore.shared.reportFailure(for: folder, error: error)
+                    if self.accessRequest == nil && !folderPromptWasShown {
+                        self.accessRequest = FolderAccessRequest(folder: folder, image: url, retry: .image, afterConfirmation: afterConfirmation)
+                    }
+                } else { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func finishImageLoading() {
+        indicatorTask?.cancel(); indicatorTask = nil
+        loadingImage = false; showImageLoadingIndicator = false
+    }
+
+    func cancelImageLoading() {
+        cancelCrop()
+        cancelTextRecognition()
+        generation = UUID(); imageTask?.cancel(); imageTask = nil
+        prefetchTask?.cancel(); prefetchTask = nil
+        finishImageLoading()
+    }
+
+    private func preloadNeighbors() {
+        prefetchTask?.cancel()
+        let candidates = [index + navigationDirection, index - navigationDirection]
+        var neighbors: [URL] = []
+        for candidate in candidates {
+            let position = ViewerSettings.shared.loop && !items.isEmpty ? (candidate % items.count + items.count) % items.count : candidate
+            if items.indices.contains(position), position != index, !neighbors.contains(items[position]) { neighbors.append(items[position]) }
+        }
+        let loader = imageLoader
+        prefetchTask = Task {
+            for url in neighbors {
+                guard !Task.isCancelled else { return }
+                _ = try? await loader.load(url, priority: .prefetch)
+            }
+        }
+    }
+
+    func loadMemory(_ cg: CGImage, name: String) {
+        clearAccessRequest(); incomingAccess = nil; pendingPin = nil
+        cancelImageLoading(); displayedURL = nil; displayedIndex = nil; requestedPage = 0
+        generation = UUID(); scanGeneration = UUID(); ocrGeneration = UUID(); stopSlideshow()
+        items = []; index = 0; folder = nil; edits = []; page = 0; details = ImageDetails(); memoryImage = cg
+        cgImage = cg; image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)); title = name; imageID = UUID(); zoom = nil
+        cancelTextRecognition(); busy = false; window?.representedURL = nil; updateWindowTitle()
+        prepareImageText()
+    }
+
+    func navigate(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        let startingPage = loadingImage ? requestedPage : page
+        if requestedURL == currentURL, details.pages > 1, (0..<details.pages).contains(startingPage + delta), let url = requestedURL {
+            requestImage(url, page: startingPage + delta, edits: [], resetView: true); return
+        }
+        let target = index + delta
+        if items.indices.contains(target) { select(target) }
+        else if ViewerSettings.shared.loop { select((target % items.count + items.count) % items.count) }
+        else if playing { stopSlideshow() }
+    }
+
+    func perform(_ action: ViewerAction) {
+        switch action {
+        case .next: navigate(1)
+        case .previous: navigate(-1)
+        case .zoomIn: stepZoom(by: 1.25)
+        case .zoomOut: stepZoom(by: 1 / 1.25)
+        case .fit: fitMode = "fit"; zoom = nil
+        case .actual: setZoom(1)
+        case .fullscreen: window?.toggleFullScreen(nil)
+        case .immersive:
+            if autoHidingBars { barsPinned.toggle() } else { immersive.toggle() }
+        case .gallery: showGallery.toggle()
+        case .info: inspector = inspector == .info ? nil : .info
+        case .ocr: toggleTextSelection()
+        case .pin: pin()
+        case .crop: cropping ? cancelCrop() : beginCrop()
+        case .rotate: addEdit(.rotate)
+        case .flip: addEdit(.flipHorizontal)
+        case .slideshow: playing ? stopSlideshow() : startSlideshow()
+        }
+    }
+
+    private func stepZoom(by factor: CGFloat) {
+        if let canvas, canvas.currentPixelZoom != nil {
+            canvas.zoom(by: factor, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+        } else { zoom = min(40, max(0.01, effectiveZoom * factor)) }
+    }
+    func setZoom(_ value: CGFloat) {
+        if let canvas, let current = canvas.currentPixelZoom {
+            canvas.zoom(by: value / current, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+            if zoom == nil { zoom = min(40, max(0.01, value)) }
+        } else { zoom = min(40, max(0.01, value)) }
+    }
+    func applyDefaultViewMode() {
+        guard let image, let window, let screen = window.screen ?? NSScreen.main else { return }
+        let mode = WindowMode(rawValue: ViewerSettings.shared.windowMode) ?? .fixedStretch
+        let changed = lastWindowMode != mode
+        lastWindowMode = mode
+        if [.fixedFit, .fixedStretch, .fixedActual, .fixedCover].contains(mode) {
+            if changed, window.minSize.width < 800 { immersive = false; showGallery = true }
+            window.minSize = NSSize(width: 800, height: 530)
+            if window.frame.width < 800 || window.frame.height < 530 { window.setContentSize(NSSize(width: max(800, window.frame.width), height: max(530, window.frame.height))) }
+            if changed, window.styleMask.contains(.fullScreen) { immersive = false; window.toggleFullScreen(nil) }
+        }
+        let retina = window.backingScaleFactor
+        switch mode {
+        case .fixedFit: fitMode = "small"; zoom = nil
+        case .fixedStretch: fitMode = "fit"; zoom = nil
+        case .fixedActual: zoom = 1
+        case .fixedCover: fitMode = "fill"; zoom = nil
+        case .fullCover, .fullFit:
+            fitMode = mode == .fullCover ? "fill" : "fit"; zoom = nil; immersive = true
+            if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            NSCursor.setHiddenUntilMouseMoves(true)
+        case .windowFit, .windowStretch, .windowActual, .fixedArea:
+            immersive = true; showGallery = false; window.minSize = NSSize(width: 220, height: 180)
+            let available = screen.visibleFrame.insetBy(dx: 45, dy: 45)
+            let limit = mode == .fixedArea ? CGSize(width: min(900, available.width), height: min(650, available.height)) : available.size
+            var scale = min(limit.width / image.size.width, limit.height / image.size.height)
+            if mode == .windowFit || mode == .windowActual { scale = min(scale, 1 / retina) }
+            let size = NSSize(width: max(220, image.size.width * scale + 36), height: max(180, image.size.height * scale + 36))
+            window.setContentSize(size); window.center(); fitMode = "fit"; zoom = mode == .windowActual ? 1 : nil
+        }
+    }
+    func addEdit(_ edit: ImageEdit) {
+        guard cgImage != nil, !loadingImage else { return }
+        edits.append(edit); cancelCrop(); cancelTextRecognition()
+        rerender()
+    }
+    func rerender() {
+        cancelTextRecognition()
+        if currentURL != nil { loadCurrent() }
+        else if let original = memoryImage {
+            do { let cg = try ImageEngine.apply(edits, to: original); cgImage = cg; image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)); imageID = UUID(); prepareImageText() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+    func undo() { guard !edits.isEmpty, !loadingImage else { return }; cancelCrop(); edits.removeLast(); rerender() }
+    func resetEdits() { guard !loadingImage else { return }; cancelCrop(); edits = []; rerender() }
+
+    var cropPixels: CGRect { CropGeometry.pixels(cropRect ?? CropGeometry.unit, size: cropPixelSize) }
+    var cropRatio: CGFloat? {
+        let value: CGFloat
+        switch cropAspect {
+        case .free: return nil
+        case .original: value = cropPixelSize.width / max(1, cropPixelSize.height)
+        case .square: value = 1
+        case .fourThree: value = 4.0 / 3
+        case .threeTwo: value = 3.0 / 2
+        case .wide: value = 16.0 / 9
+        case .portrait: value = 9.0 / 16
+        case .custom: value = cropCustomRatio.width / cropCustomRatio.height
+        }
+        return cropAspectFlipped ? 1 / value : value
+    }
+    func beginCrop() {
+        guard let cg = cgImage, !loadingImage, !busy, !exporting else { return }
+        cancelCrop(); stopSlideshow()
+        cropping = true; cropRect = CropGeometry.unit; cropPixelSize = CGSize(width: cg.width, height: cg.height)
+        cropAspect = .free; cropAspectFlipped = false; cropCustomRatio = CGSize(width: 1, height: 1); cropPadding = 0; cropNotice = nil
+        fitMode = "fit"; zoom = nil; canvas?.centerForCrop()
+        guard let url = currentURL else { cropSource = cg; return }
+        cropPreparing = true
+        let token = UUID(); cropToken = token
+        let edits = self.edits, page = self.page
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let base = try ImageEngine.baseImage(url, page: page)
+            try Task.checkCancellation()
+            let result = try ImageEngine.apply(edits, to: base)
+            try Task.checkCancellation()
+            return result
+        }
+        cropPreparation = worker
+        Task { [weak self] in
+            do {
+                let source = try await worker.value
+                guard let self, self.cropping, self.cropToken == token else { return }
+                self.cropSource = source; self.cropPixelSize = CGSize(width: source.width, height: source.height)
+                self.cropPreparing = false; self.cropPreparation = nil
+            } catch {
+                guard let self, self.cropToken == token else { return }
+                self.cancelCrop()
+                if !(error is CancellationError) { self.error = "无法准备原尺寸裁剪：\(error.localizedDescription)" }
+            }
+        }
+    }
+    func cancelCrop() {
+        cropToken = UUID(); cropPreparation?.cancel(); cropScan?.cancel()
+        cropPreparation = nil; cropScan = nil; cropSource = nil
+        if cropping || cropPreparing || cropAnalyzing || cropRect != nil {
+            cropping = false; cropRect = nil; cropPreparing = false; cropAnalyzing = false; cropNotice = nil
+        }
+    }
+    func setCropSelection(_ normalized: CGRect) {
+        guard cropping, !cropPreparing, !cropAnalyzing else { return }
+        let pixels = CropGeometry.pixels(normalized, size: cropPixelSize)
+        guard !pixels.isEmpty else { return }
+        cropRect = CropGeometry.normalized(pixels, size: cropPixelSize); cropNotice = nil
+    }
+    func setCropAspect(_ aspect: CropAspect) {
+        guard cropping, !cropPreparing, !cropAnalyzing else { return }
+        cropAspect = aspect; cropAspectFlipped = false
+        fitCropAspect()
+    }
+    private func fitCropAspect() {
+        setCropSelection(CropGeometry.normalized(CropGeometry.fit(cropPixels, ratio: cropRatio, size: cropPixelSize), size: cropPixelSize))
+    }
+    func flipCropAspect() {
+        guard cropRatio != nil, !cropPreparing, !cropAnalyzing else { return }
+        cropAspectFlipped.toggle()
+        let rect = cropPixels
+        let swapped = CropGeometry.positioned(width: min(rect.height, cropPixelSize.width), height: min(rect.width, cropPixelSize.height), center: CGPoint(x: rect.midX, y: rect.midY), size: cropPixelSize)
+        setCropSelection(CropGeometry.normalized(CropGeometry.fit(swapped, ratio: cropRatio, size: cropPixelSize), size: cropPixelSize))
+    }
+    @discardableResult func setCustomCropRatio(width: String, height: String) -> Bool {
+        guard cropping, !cropPreparing, !cropAnalyzing else { return false }
+        guard let w = Double(width), let h = Double(height), w.isFinite, h.isFinite, w > 0, h > 0, w <= 10000, h <= 10000, (w / h).isFinite, (h / w).isFinite else { cropNotice = "比例需为大于 0、且不超过 10000 的有效数字。"; return false }
+        cropCustomRatio = CGSize(width: w, height: h); setCropAspect(.custom)
+        return true
+    }
+    @discardableResult func setCropDimensions(width: String, height: String, drivingWidth: Bool) -> Bool {
+        guard cropping, !cropPreparing, !cropAnalyzing else { return false }
+        guard let w = Int(width), let h = Int(height), w > 0, h > 0 else { cropNotice = "裁剪宽高需为大于 0 的整数像素。"; return false }
+        var size = CGSize(width: w, height: h)
+        if let ratio = cropRatio {
+            if drivingWidth { size.height = max(1, (size.width / ratio).rounded()) }
+            else { size.width = max(1, (size.height * ratio).rounded()) }
+        }
+        guard size.width <= cropPixelSize.width, size.height <= cropPixelSize.height else { cropNotice = "裁剪区域不能超过图片尺寸 \(Int(cropPixelSize.width)) × \(Int(cropPixelSize.height)) px。"; return false }
+        let rect = cropPixels
+        setCropSelection(CropGeometry.normalized(CropGeometry.positioned(width: size.width, height: size.height, center: CGPoint(x: rect.midX, y: rect.midY), size: cropPixelSize), size: cropPixelSize))
+        return true
+    }
+    func resetCropSelection() { setCropSelection(CropGeometry.unit); fitCropAspect() }
+    func nudgeCrop(x: CGFloat, y: CGFloat) {
+        setCropSelection(CropGeometry.normalized(CropGeometry.moved(cropPixels, delta: CGPoint(x: x, y: y), size: cropPixelSize), size: cropPixelSize))
+    }
+    func trimTransparent(padding: String) {
+        guard cropping, !cropPreparing, !cropAnalyzing, let source = cropSource else { return }
+        guard let padding = Int(padding), padding >= 0, padding <= 100000 else { cropNotice = "留边需为 0–100000 的整数像素。"; return }
+        cropPadding = padding
+        cropAnalyzing = true; cropNotice = nil
+        let token = cropToken
+        let worker = Task.detached(priority: .userInitiated) { try CropGeometry.alphaBounds(source, isCancelled: { Task.isCancelled }) }
+        cropScan = worker
+        Task { [weak self] in
+            do {
+                let bounds = try await worker.value
+                guard let self, self.cropping, self.cropToken == token else { return }
+                self.cropAnalyzing = false; self.cropScan = nil
+                guard let bounds else { self.cropNotice = "这张图片完全透明，选区保持不变。"; return }
+                let full = CGRect(origin: .zero, size: self.cropPixelSize)
+                guard bounds != full else { self.cropNotice = "没有可去除的外围透明空白，选区保持不变。"; return }
+                let expanded = bounds.insetBy(dx: -CGFloat(padding), dy: -CGFloat(padding)).intersection(full)
+                self.cropAspect = .free; self.cropAspectFlipped = false
+                self.setCropSelection(CropGeometry.normalized(expanded, size: self.cropPixelSize))
+                self.cropNotice = "已框选内容并切换为自由比例；保留半透明像素，留边限制在原图内。"
+            } catch {
+                guard let self, self.cropToken == token else { return }
+                self.cropAnalyzing = false; self.cropScan = nil
+                if !(error is CancellationError) { self.cropNotice = "透明边缘识别失败：\(error.localizedDescription)" }
+            }
+        }
+    }
+    func commitCrop() {
+        guard cropping, !cropPreparing, !cropAnalyzing, let cropRect, !cropPixels.isEmpty else { return }
+        if cropPixels == CGRect(origin: .zero, size: cropPixelSize) { cancelCrop(); return }
+        addEdit(.crop(cropRect))
+    }
+
+    func beginTextSelection() {
+        guard hasImage, !loadingImage else { return }
+        cancelCrop(); stopSlideshow(); textSelectionEnabled = true
+        if ocrImageID != imageID && !recognizing { recognize() }
+    }
+    func showTextPanel() { beginTextSelection(); inspector = .text }
+    func toggleTextSelection() {
+        if textSelectionEnabled { textSelectionEnabled = false; cancelTextRecognition() }
+        else { beginTextSelection() }
+    }
+    func prepareImageText() {
+        guard textSelectionEnabled, canvas?.window != nil, !loadingImage, !cropping, !recognizing, ocrImageID != imageID else { return }
+        recognize(automatically: true)
+    }
+
+    func cancelTextRecognition() {
+        ocrGeneration = UUID(); ocrTask?.cancel(); ocrTask = nil
+        ocrOperation?.cancel(); ocrOperation = nil
+        recognizing = false; ocrImageID = nil; recognizedText = RecognizedText(); selectedTextIDs = []; ocrText = ""; ocrFailure = nil
+    }
+
+    func recognize(automatically: Bool = false) {
+        guard let cg = cgImage, !loadingImage else { return }
+        cancelTextRecognition()
+        let token = UUID(), identity = imageID; ocrGeneration = token; recognizing = true
+        let operation = TextRecognitionOperation(); ocrOperation = operation
+        ocrTask = Task { [weak self] in
+            do {
+                // Let fast repeated navigation settle before starting expensive recognition.
+                try await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, self?.ocrGeneration == token else { return }
+                if automatically, self?.canvas?.window == nil { self?.cancelTextRecognition(); return }
+                let result = try await Task.detached(priority: .utility) { try operation.run(cg) }.value
+                guard let self, !Task.isCancelled, token == self.ocrGeneration, identity == self.imageID else { return }
+                self.recognizedText = result; self.ocrText = result.transcript; self.ocrImageID = identity
+                self.recognizing = false; self.ocrOperation = nil; self.ocrTask = nil
+            } catch {
+                guard let self, !Task.isCancelled, token == self.ocrGeneration else { return }
+                self.recognizing = false; self.ocrOperation = nil; self.ocrTask = nil
+                self.ocrImageID = identity
+                if !(error is CancellationError) { self.ocrFailure = "文字识别未完成，可在全文面板重试。" }
+            }
+        }
+    }
+
+    func selectAllText() { if textSelectionEnabled && !cropping && !loadingImage && !recognizing { selectedTextIDs = recognizedText.allIDs } }
+    @discardableResult func copySelectedText(to pasteboard: NSPasteboard = .general) -> Bool {
+        guard !loadingImage, !recognizing, !selectedText.isEmpty else { return false }
+        pasteboard.clearContents(); let copied = pasteboard.setString(selectedText, forType: .string)
+        if copied { notify("已复制选中文字") }; return copied
+    }
+
+    func extractSubject() {
+        guard let cg = cgImage, !loadingImage else { return }; busy = true; busyText = "正在提取主体…"
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { try ImageEngine.extractSubject(cg) }.value
+                let ns = NSImage(cgImage: result, size: NSSize(width: result.width, height: result.height))
+                NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([ns])
+                AppCoordinator.shared.newViewer(image: result, title: title, purpose: .subject, source: self)
+                notify("主体已提取，也已复制到剪贴板")
+            } catch { self.error = error.localizedDescription }
+            busy = false
+        }
+    }
+
+    func copyText() { guard !ocrText.isEmpty, !loadingImage, !recognizing else { return }; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(ocrText, forType: .string); notify("已复制文字") }
+    func copyImage() { guard let image else { return }; NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([image]); notify("已复制图片") }
+    func paste() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL], !urls.isEmpty { open(urls); return }
+        if let image = NSImage(pasteboard: pb), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) { loadMemory(cg, name: "剪贴板图片"); return }
+        if let text = pb.string(forType: .string), !text.isEmpty { AppCoordinator.shared.pinText(text); return }
+        notify("剪贴板中没有图片、文件或文字")
+    }
+
+    func pin() { if let image { AppCoordinator.shared.pinImage(image, title: title) } }
+    func reveal(_ target: URL? = nil) { if let url = target ?? currentURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+    func viewFile(_ url: URL) { if let position = items.firstIndex(of: url) { stopSlideshow(); select(position) } }
+    func copyFile(_ url: URL, pathOnly: Bool = false, pasteboard: NSPasteboard = .general) {
+        guard items.contains(url) else { return }
+        pasteboard.clearContents()
+        let copied = pathOnly ? pasteboard.setString(url.path, forType: .string) : pasteboard.writeObjects([url as NSURL])
+        if copied { notify(pathOnly ? "已复制文件路径" : "已复制文件，可粘贴到访达") }
+        else { error = "无法复制文件，请重试。" }
+    }
+    func openInPreview(_ target: URL? = nil) {
+        guard let url = target ?? currentURL else { return }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else { error = "未找到系统预览。"; return }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
+            if let error { Task { @MainActor in self?.error = "无法用系统预览打开：\(error.localizedDescription)" } }
+        }
+    }
+    func canManageFile(_ url: URL) -> Bool { !busy && !exporting && !presentingFileAction && items.contains(url) }
+
+    func rename(_ target: URL? = nil) {
+        guard let url = target ?? currentURL, canManageFile(url) else { return }
+        stopSlideshow(); presentingFileAction = true
+        defer { presentingFileAction = false }
+        let alert = NSAlert(); alert.messageText = "重命名图片"; alert.informativeText = "\(url.lastPathComponent)\n\n修改名称会同步修改磁盘中的文件。格式转换请使用“导出”。"
+        let input = NSTextField(string: url.lastPathComponent); input.frame = NSRect(x: 0, y: 0, width: 350, height: 24); alert.accessoryView = input
+        alert.addButton(withTitle: "重命名"); alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = input
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do { try renameFile(at: url, to: input.stringValue); notify("已重命名") }
+        catch { self.error = error.localizedDescription }
+    }
+
+    @discardableResult func renameFile(at url: URL, to proposedName: String) throws -> URL {
+        guard !busy, !exporting, let position = items.firstIndex(of: url) else { throw ViewerError.message("图片列表已变化，请重新选择文件。") }
+        let name = proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/"), !name.contains(":"), !name.contains("\0"), name != ".", name != ".." else { throw ViewerError.message("请输入有效的文件名。") }
+        let destination = url.deletingLastPathComponent().appendingPathComponent(name)
+        guard destination.pathExtension.lowercased() == url.pathExtension.lowercased() else { throw ViewerError.message("请保留原扩展名。更改图片格式可以使用“导出”。") }
+        if destination == url { return url }
+        try FileManager.default.moveItem(at: url, to: destination)
+        stopSlideshow()
+        let restartLoad = loadingImage && requestedURL == url, pendingPage = requestedPage
+        if restartLoad { cancelImageLoading() }
+        items[position] = destination
+        ImageEngine.thumbnails.removeObject(forKey: url as NSURL)
+        if displayedURL == url {
+            displayedURL = destination; displayedIndex = position; title = name
+            details.rows = details.rows.map { $0.0 == "文件" ? ($0.0, name) : $0 }
+            updateWindowTitle(); window?.representedURL = destination
+        }
+        if restartLoad { requestImage(destination, page: pendingPage, edits: displayedURL == destination ? edits : [], resetView: displayedURL != destination) }
+        else if !loadingImage { preloadNeighbors() }
+        return destination
+    }
+
+    func trash(_ target: URL? = nil) {
+        guard let url = target ?? currentURL, canManageFile(url), let window, window.attachedSheet == nil else { return }
+        stopSlideshow(); presentingFileAction = true
+        let panel = TrashConfirmationPanel(url: url)
+        panel.appearance = window.contentView?.effectiveAppearance ?? window.effectiveAppearance
+        trashConfirmation = panel
+        window.beginSheet(panel) { [weak self, weak panel, weak window] response in
+            panel?.orderOut(nil)
+            guard let self, let panel, self.trashConfirmation === panel else { return }
+            self.trashConfirmation = nil; self.presentingFileAction = false
+            guard response == .alertFirstButtonReturn, let window, self.window === window else { return }
+            do {
+                try self.moveFileToTrash(at: url)
+                self.notify("已移到废纸篓：\(url.lastPathComponent)")
+            } catch { self.error = "无法移到废纸篓，文件未被删除。\n\n\(error.localizedDescription)" }
+        }
+    }
+
+    func cancelTrashConfirmation() {
+        guard let panel = trashConfirmation else { return }
+        // Invalidate first so a delayed completion cannot delete after its viewer closes.
+        trashConfirmation = nil; presentingFileAction = false
+        if let parent = panel.sheetParent { parent.endSheet(panel, returnCode: .cancel) }
+        panel.orderOut(nil)
+    }
+
+    // The UI confirms the captured file URL before calling this operation.
+    @discardableResult func moveFileToTrash(at url: URL) throws -> URL? {
+        guard !busy, !exporting, let position = items.firstIndex(of: url) else { throw ViewerError.message("图片列表已变化，请重新选择文件。") }
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        stopSlideshow()
+        let selected = requestedURL, removesDisplayed = displayedURL == url, removesRequested = selected == url
+        if removesRequested { cancelImageLoading() }
+        else { prefetchTask?.cancel(); prefetchTask = nil }
+        items.remove(at: position)
+        ImageEngine.thumbnails.removeObject(forKey: url as NSURL)
+        displayedIndex = displayedURL.flatMap { items.firstIndex(of: $0) }
+        if items.isEmpty {
+            cancelImageLoading(); index = 0; clearDisplayedFile()
+        } else if removesDisplayed {
+            clearDisplayedFile()
+            index = selected.flatMap { items.firstIndex(of: $0) } ?? min(position, items.count - 1)
+            if !loadingImage { loadCurrent(resetEdits: true) }
+        } else {
+            index = selected.flatMap { items.firstIndex(of: $0) } ?? displayedIndex ?? min(position, items.count - 1)
+            if !loadingImage {
+                if displayedURL == nil { loadCurrent(resetEdits: true) }
+                else { preloadNeighbors() }
+            }
+        }
+        return trashed as URL?
+    }
+
+    private func clearDisplayedFile() {
+        cancelCrop()
+        displayedURL = nil; displayedIndex = nil; image = nil; cgImage = nil; memoryImage = nil
+        details = ImageDetails(); title = "WhiteSee"; edits = []; page = 0; zoom = nil; cropping = false; cropRect = nil
+        cancelTextRecognition(); error = nil
+        showExport = false; imageID = UUID(); window?.representedURL = nil; updateWindowTitle()
+    }
+
+    func export(kind: ExportKind, quality: Double, maxLength: Int) {
+        guard let preview = cgImage, !loadingImage else { return }
+        let panel = NSSavePanel(); panel.title = "导出图片副本"; panel.allowedContentTypes = [kind.type]
+        let stem = currentURL?.deletingPathExtension().lastPathComponent ?? title
+        panel.nameFieldStringValue = "\(stem)-导出.\(kind.ext)"
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        if output.standardizedFileURL == currentURL?.standardizedFileURL { error = "请选择新的文件名，保留原图。"; return }
+        let url = currentURL, edits = self.edits, page = self.page, memory = memoryImage
+        exporting = true
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let base = try url.map { try ImageEngine.baseImage($0, page: page) } ?? memory ?? preview
+                    let rendered = try ImageEngine.apply(edits, to: base)
+                    try ImageEngine.export(rendered, to: output, kind: kind, quality: quality, maxLength: maxLength)
+                }.value
+                showExport = false; notify("已导出：\(output.lastPathComponent)")
+            } catch { self.error = error.localizedDescription }
+            exporting = false
+        }
+    }
+
+    func batchExport(kind: ExportKind, quality: Double, maxLength: Int) {
+        let panel = NSOpenPanel(); panel.title = "选择批量导出的目标文件夹"; panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        let urls = items
+        guard !urls.isEmpty else { return }
+        exporting = true; batchProgress = "准备处理 \(urls.count) 张图片…"
+        Task {
+            var failures: [String] = []
+            for (i, url) in urls.enumerated() {
+                batchProgress = "\(i + 1) / \(urls.count) · \(url.lastPathComponent)"
+                do {
+                    try await Task.detached(priority: .utility) {
+                        let cg = try ImageEngine.baseImage(url)
+                        let dest = ImageEngine.uniqueURL(in: output, stem: url.deletingPathExtension().lastPathComponent + "-WhiteSee", ext: kind.ext)
+                        try ImageEngine.export(cg, to: dest, kind: kind, quality: quality, maxLength: maxLength)
+                    }.value
+                } catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
+            }
+            exporting = false; showBatch = false; batchProgress = ""
+            if failures.isEmpty { notify("已导出 \(urls.count) 张图片") }
+            else { error = "成功 \(urls.count - failures.count) 张，失败 \(failures.count) 张。\n\n" + failures.prefix(8).joined(separator: "\n") }
+        }
+    }
+
+    func startSlideshow() {
+        guard items.count > 1 || details.pages > 1 else { notify("打开多张图片后即可播放幻灯片"); return }
+        playing = true
+        slideshowTimer?.invalidate()
+        slideshowTimer = Timer.scheduledTimer(withTimeInterval: max(1, ViewerSettings.shared.interval), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if ViewerSettings.shared.shuffle, self.items.count > 1 {
+                    var next = Int.random(in: 0..<self.items.count)
+                    if next == self.index { next = (next + 1) % self.items.count }; self.select(next)
+                } else { self.navigate(1) }
+            }
+        }
+    }
+    func stopSlideshow() { playing = false; slideshowTimer?.invalidate(); slideshowTimer = nil }
+    func notify(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in if self?.toast == text { self?.toast = nil } }
+    }
+    func escape() {
+        if cropping { cancelCrop() }
+        else if !selectedTextIDs.isEmpty { selectedTextIDs = [] }
+        else if inspector == .text { inspector = nil }
+        else if playing { stopSlideshow() }
+        else if autoHidingBars && barsPinned { barsPinned = false }
+        else if immersive && !autoHidingBars { immersive = false }
+        else if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
+        else { window?.performClose(nil) }
+    }
+}

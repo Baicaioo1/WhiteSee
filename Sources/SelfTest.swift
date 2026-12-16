@@ -1,0 +1,109 @@
+import AppKit
+import ImageIO
+import PDFKit
+
+enum SelfTest {
+    static func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        guard condition() else { throw ViewerError.message(message) }; print("PASS \(message)")
+    }
+    static func fixture(width: Int = 960, height: Int = 640, label: String = "YINGLAN 2026") -> CGImage {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSColor(red: 0.17, green: 0.3, blue: 0.68, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: width / 2, height: height / 2).fill()
+        NSColor(red: 0.93, green: 0.46, blue: 0.27, alpha: 1).setFill(); NSRect(x: width / 2, y: 0, width: width / 2, height: height / 2).fill()
+        (label as NSString).draw(at: CGPoint(x: 45, y: CGFloat(height) - 110), withAttributes: [.font: NSFont.systemFont(ofSize: 54, weight: .bold), .foregroundColor: NSColor.black])
+        ("Image viewer · 文字识别测试" as NSString).draw(at: CGPoint(x: 45, y: CGFloat(height) - 175), withAttributes: [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.darkGray])
+        NSGraphicsContext.restoreGraphicsState(); return rep.cgImage!
+    }
+
+    @MainActor static func run() throws {
+        let dir = URL(fileURLWithPath: "/private/tmp/yinglan-selftest-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        print("FIXTURES \(dir.path)")
+        let base = fixture()
+        try ZoomStabilityTest.run(base)
+        let png = dir.appendingPathComponent("图片2.png"), ten = dir.appendingPathComponent("图片10.png")
+        try ImageEngine.export(base, to: png, kind: .png); try ImageEngine.export(base, to: ten, kind: .png)
+        let loaded = try ImageEngine.baseImage(png)
+        try check(loaded.width == 960 && loaded.height == 640, "PNG round trip preserves dimensions")
+        let rotate = try ImageEngine.apply([.rotate], to: loaded)
+        try check(rotate.width == 640 && rotate.height == 960, "90 degree rotation")
+        let crop = try ImageEngine.apply([.crop(CGRect(x: 0, y: 0, width: 0.5, height: 0.5))], to: loaded)
+        try check(crop.width == 480 && crop.height == 320, "Normalized crop dimensions")
+        let flip = try ImageEngine.apply([.flipHorizontal], to: loaded)
+        let a = NSBitmapImageRep(cgImage: loaded).colorAt(x: 20, y: 620)!.usingColorSpace(.sRGB)!
+        let b = NSBitmapImageRep(cgImage: flip).colorAt(x: 939, y: 620)!.usingColorSpace(.sRGB)!
+        try check(abs(a.redComponent - b.redComponent) < 0.02 && abs(a.blueComponent - b.blueComponent) < 0.02, "Horizontal flip moves pixels correctly")
+        let vertical = try ImageEngine.apply([.flipVertical], to: loaded)
+        let v = NSBitmapImageRep(cgImage: vertical).colorAt(x: 20, y: 19)!.usingColorSpace(.sRGB)!
+        try check(abs(a.redComponent - v.redComponent) < 0.02, "Vertical flip moves pixels correctly")
+        let resized = try ImageEngine.resized(loaded, maxLength: 240)
+        try check(resized.width == 240 && resized.height == 160, "Resize preserves aspect ratio")
+        let list = SortOrder.name.sorted(ImageEngine.files(in: dir, recursive: false), descending: false)
+        try check(list.first?.lastPathComponent == "图片2.png", "Natural numeric filename sorting")
+        let nested = dir.appendingPathComponent("子目录"); try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try ImageEngine.export(base, to: nested.appendingPathComponent("子图.png"), kind: .png)
+        try check(ImageEngine.files(in: dir, recursive: true).count == 3 && ImageEngine.files(in: dir, recursive: false).count == 2, "Recursive folder scan")
+        try check(ImageEngine.files(in: dir, recursive: true, filter: "jpeg").isEmpty, "Extension filter")
+        try check(ImageEngine.uniqueURL(in: dir, stem: "图片2", ext: "png").lastPathComponent == "图片2-2.png", "Export avoids filename collisions")
+        for kind in [ExportKind.jpeg, .heic, .tiff, .bmp, .pdf] {
+            let url = dir.appendingPathComponent("转换.\(kind.ext)")
+            try ImageEngine.export(loaded, to: url, kind: kind, maxLength: 320)
+            let decoded = try ImageEngine.baseImage(url, maxDimension: 320)
+            try check(max(decoded.width, decoded.height) == 320, "\(kind.rawValue) export / decode")
+        }
+        let ai = dir.appendingPathComponent("矢量.ai")
+        try FileManager.default.copyItem(at: dir.appendingPathComponent("转换.pdf"), to: ai)
+        let aiImage = try ImageEngine.baseImage(ai, maxDimension: 320)
+        try check(aiImage.width == 320, "PDF-compatible Illustrator content")
+        let sketchFolder = dir.appendingPathComponent("sketch-source")
+        try FileManager.default.createDirectory(at: sketchFolder.appendingPathComponent("previews"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: png, to: sketchFolder.appendingPathComponent("previews/preview.png"))
+        let sketch = dir.appendingPathComponent("设计.sketch")
+        let zip = Process(); zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip"); zip.currentDirectoryURL = sketchFolder; zip.arguments = ["-q", "-r", sketch.path, "previews"]; try zip.run(); zip.waitUntilExit()
+        let sketchImage = try ImageEngine.baseImage(sketch)
+        try check(sketchImage.width == 960 && sketchImage.height == 640, "Sketch embedded preview")
+        let multi = dir.appendingPathComponent("多页.tiff")
+        let destination = CGImageDestinationCreateWithURL(multi as CFURL, "public.tiff" as CFString, 2, nil)!
+        CGImageDestinationAddImage(destination, loaded, nil); CGImageDestinationAddImage(destination, rotate, nil); _ = CGImageDestinationFinalize(destination)
+        try check(ImageEngine.details(multi).pages == 2 && ImageEngine.details(multi, page: 1).width == 640, "Multi-page TIFF")
+        let oriented = dir.appendingPathComponent("方向.jpeg")
+        let jpeg = CGImageDestinationCreateWithURL(oriented as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(jpeg, loaded, [kCGImagePropertyOrientation: 6] as CFDictionary); _ = CGImageDestinationFinalize(jpeg)
+        let normalized = try ImageEngine.baseImage(oriented)
+        try check(normalized.width == 640 && normalized.height == 960, "EXIF orientation is applied")
+        let gifURL = dir.appendingPathComponent("动画.gif")
+        let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, "com.compuserve.gif" as CFString, 2, nil)!
+        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]] as CFDictionary
+        CGImageDestinationAddImage(gif, loaded, frameProperties); CGImageDestinationAddImage(gif, try ImageEngine.apply([.flipHorizontal], to: loaded), frameProperties); _ = CGImageDestinationFinalize(gif)
+        let animated = try ImageEngine.load(gifURL)
+        try check(animated.displayImage.representations.contains { ($0 as? NSBitmapImageRep)?.value(forProperty: .frameCount) as? Int == 2 }, "Animated GIF retains frames")
+        let invalid = dir.appendingPathComponent("损坏.jpg"); try Data("invalid image".utf8).write(to: invalid)
+        var rejected = false
+        do { _ = try ImageEngine.baseImage(invalid) } catch { rejected = true }
+        try check(rejected, "Corrupt image is rejected")
+        let text = try ImageEngine.recognize(loaded)
+        try check(text.localizedCaseInsensitiveContains("YINGLAN") && text.contains("2026"), "OCR recognizes known fixture text")
+        let grayContext = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        grayContext.setFillColor(gray: 0.5, alpha: 1); grayContext.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+        let gray = try ImageEngine.apply([.rotate], to: grayContext.makeImage()!)
+        try check(gray.width == 100 && gray.height == 200, "Grayscale image editing")
+        let model = ViewerModel(); model.loadMemory(loaded, name: "test"); model.addEdit(.rotate)
+        try check(model.cgImage?.width == 640 && model.edits.count == 1, "Viewer preview edit uses production pipeline")
+        model.undo()
+        try check(model.cgImage?.width == 960 && model.edits.isEmpty, "Viewer undo restores original preview")
+        let unchanged = try ImageEngine.baseImage(png)
+        try check(unchanged.width == 960 && unchanged.height == 640, "Original file is unchanged")
+        try CanvasAppearanceTest.run(directory: dir)
+        try ContinueBrowsingTest.run(directory: dir)
+        try FolderAccessTest.run(directory: dir)
+        try NavigationPerformanceTest.run(directory: dir)
+        try FileActionTest.run(directory: dir)
+        try CropTest.run(directory: dir)
+        try TextRecognitionTest.run(directory: dir)
+        try ViewerInteractionTest.run(directory: dir, image: base, file: png)
+        print("OCR \(text)")
+        print("ALL TESTS PASSED")
+    }
+}
