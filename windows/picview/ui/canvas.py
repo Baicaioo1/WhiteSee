@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
+import math
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -286,6 +288,13 @@ class ImageCanvas(QWidget):
         self._zoom: float = 1.0
         self._offset: QPointF = QPointF(0.0, 0.0)  # Pan offset from canvas center
         self._fit_mode: bool = True
+        self._smooth_zoom_enabled: bool = True
+        self._target_zoom: float | None = None
+        self._zoom_anchor: QPointF | None = None
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setInterval(14)
+        self._zoom_timer.timeout.connect(self._on_zoom_tick)
+        self._is_video_mode: bool = False
         self._strategy: str = WindowStrategy.SMART_FIT
         self._show_checkerboard: bool = True
         self._checker_tone: str = "soft"
@@ -357,6 +366,35 @@ class ImageCanvas(QWidget):
     def set_pan_button(self, mode: str) -> None:
         self._pan_button = mode if mode in ("left", "middle", "both") else "both"
 
+    def set_smooth_zoom(self, enabled: bool) -> None:
+        self._smooth_zoom_enabled = bool(enabled)
+        if not self._smooth_zoom_enabled:
+            self._stop_zoom_anim()
+
+    def set_video_mode(self, enabled: bool) -> None:
+        self._is_video_mode = bool(enabled)
+
+    def _stop_zoom_anim(self) -> None:
+        self._zoom_timer.stop()
+        self._target_zoom = None
+        self._zoom_anchor = None
+
+    def _on_zoom_tick(self) -> None:
+        if not self.has_image() or self._target_zoom is None:
+            self._stop_zoom_anim()
+            return
+        cur_z = max(self.MIN_ZOOM, self._zoom)
+        tgt_z = max(self.MIN_ZOOM, min(self.MAX_ZOOM, self._target_zoom))
+        cur_log = math.log(cur_z)
+        tgt_log = math.log(tgt_z)
+        anchor = self._zoom_anchor
+        if abs(tgt_log - cur_log) < 0.0025:
+            self.set_zoom(tgt_z, anchor=anchor)
+            self._stop_zoom_anim()
+        else:
+            next_z = math.exp(cur_log + (tgt_log - cur_log) * 0.34)
+            self.set_zoom(next_z, anchor=anchor)
+
     def set_canvas_background(self, mode: str, custom_hex: str = "#202124") -> None:
         if mode == "light":
             self._bg_color = QColor("#EAECEF")
@@ -392,7 +430,9 @@ class ImageCanvas(QWidget):
         self.update()
 
     def set_error(self, message: str) -> None:
+        self._stop_zoom_anim()
         self._stop_movie()
+        self._is_video_mode = False
         self._cropping = False
         self._undo_stack.clear()
         self._base_qimage = QImage()
@@ -403,7 +443,9 @@ class ImageCanvas(QWidget):
         self.update()
 
     def clear_image(self) -> None:
+        self._stop_zoom_anim()
         self._stop_movie()
+        self._is_video_mode = False
         self._cropping = False
         self._undo_stack.clear()
         self._base_qimage = QImage()
@@ -422,7 +464,9 @@ class ImageCanvas(QWidget):
         is_animated: bool = False,
         apply_strategy: bool = True,
     ) -> None:
+        self._stop_zoom_anim()
         self._stop_movie()
+        self._is_video_mode = False
         self._cropping = False
         self._crop_drag_mode = ""
         self._undo_stack.clear()
@@ -591,10 +635,29 @@ class ImageCanvas(QWidget):
         self.image_edited.emit()
         self.update()
 
+    def set_video_frame(self, qimg: QImage, reset_view: bool = False) -> None:
+        """Update canvas with a decoded video / Live Photo frame while preserving zoom & pan."""
+        if qimg.isNull():
+            return
+        had_img = self.has_image()
+        prev_sz = self.image_size()
+        self._is_video_mode = True
+        self._loading = False
+        self._error_message = ""
+        self._base_qimage = qimg
+        self.welcome.setVisible(False)
+        self._rebuild_transformed_pixmap()
+        new_sz = self.image_size()
+        if reset_view or not had_img or (self._fit_mode and new_sz != prev_sz):
+            self.apply_initial_zoom()
+        else:
+            self._clamp_offset()
+            self.update()
+
     def rotate_cw(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated():
+        if self.is_animated() or self._is_video_mode:
             self._rotation = (self._rotation + 90) % 360
             self._rebuild_transformed_pixmap()
             if self._fit_mode:
@@ -606,7 +669,7 @@ class ImageCanvas(QWidget):
     def rotate_ccw(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated():
+        if self.is_animated() or self._is_video_mode:
             self._rotation = (self._rotation - 90) % 360
             self._rebuild_transformed_pixmap()
             if self._fit_mode:
@@ -618,7 +681,7 @@ class ImageCanvas(QWidget):
     def flip_horizontal(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated():
+        if self.is_animated() or self._is_video_mode:
             self._flip_h = not self._flip_h
             self._rebuild_transformed_pixmap()
             self.update()
@@ -628,7 +691,7 @@ class ImageCanvas(QWidget):
     def flip_vertical(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated():
+        if self.is_animated() or self._is_video_mode:
             self._flip_v = not self._flip_v
             self._rebuild_transformed_pixmap()
             self.update()
@@ -644,6 +707,7 @@ class ImageCanvas(QWidget):
     def start_crop(self) -> bool:
         if not self.has_image():
             return False
+        self._stop_zoom_anim()
         sz = self.image_size()
         if sz.isEmpty():
             return False
@@ -891,6 +955,7 @@ class ImageCanvas(QWidget):
     def apply_initial_zoom(self) -> None:
         if not self.has_image():
             return
+        self._stop_zoom_anim()
         self._offset = QPointF(0.0, 0.0)
         fit_z = self._compute_fit_zoom()
         if self._strategy == WindowStrategy.ACTUAL_SIZE:
@@ -912,6 +977,7 @@ class ImageCanvas(QWidget):
     def fit_to_window(self) -> None:
         if not self.has_image():
             return
+        self._stop_zoom_anim()
         self._zoom = self._compute_fit_zoom()
         self._offset = QPointF(0.0, 0.0)
         self._fit_mode = True
@@ -921,6 +987,7 @@ class ImageCanvas(QWidget):
     def set_actual_size(self, anchor: QPointF | None = None) -> None:
         if not self.has_image():
             return
+        self._stop_zoom_anim()
         self.set_zoom(1.0, anchor=anchor)
 
     def toggle_fit_or_actual(self, anchor: QPointF | None = None) -> float:
@@ -994,16 +1061,11 @@ class ImageCanvas(QWidget):
             return
         w = sz.width() * self._zoom
         h = sz.height() * self._zoom
-        if w <= self.width():
-            self._offset.setX(0.0)
-        else:
-            max_x = (w - self.width()) / 2.0 + 40.0
-            self._offset.setX(max(-max_x, min(max_x, self._offset.x())))
-        if h <= self.height():
-            self._offset.setY(0.0)
-        else:
-            max_y = (h - self.height()) / 2.0 + 40.0
-            self._offset.setY(max(-max_y, min(max_y, self._offset.y())))
+        # Strictly continuous boundary clamp (eliminates the +/-40px viewport-crossing jump)
+        max_x = max(0.0, (w - self.width()) / 2.0)
+        max_y = max(0.0, (h - self.height()) / 2.0)
+        self._offset.setX(max(-max_x, min(max_x, self._offset.x())))
+        self._offset.setY(max(-max_y, min(max_y, self._offset.y())))
 
     def _can_pan(self) -> bool:
         sz = self.image_size()
@@ -1015,6 +1077,7 @@ class ImageCanvas(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._stop_zoom_anim()
         if self.has_image():
             if self._fit_mode:
                 fit_z = self._compute_fit_zoom()
@@ -1164,8 +1227,20 @@ class ImageCanvas(QWidget):
 
         if do_zoom:
             steps = delta / 120.0
-            factor = 1.18 ** steps
-            self.zoom_by(factor, anchor=event.position())
+            factor = 1.15 ** steps
+            if self._smooth_zoom_enabled:
+                base = (
+                    self._target_zoom
+                    if (self._zoom_timer.isActive() and self._target_zoom is not None)
+                    else self._zoom
+                )
+                self._target_zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, base * factor))
+                self._zoom_anchor = event.position()
+                if not self._zoom_timer.isActive():
+                    self._zoom_timer.start()
+                    self._on_zoom_tick()
+            else:
+                self.zoom_by(factor, anchor=event.position())
         else:
             self.wheel_navigate.emit(-1 if delta > 0 else 1)
         event.accept()
@@ -1177,6 +1252,7 @@ class ImageCanvas(QWidget):
         # Middle mouse button (wheel press) pans zoomed image anytime — including during crop mode!
         if btn == Qt.MouseButton.MiddleButton:
             if self.has_image() and self._can_pan() and self._pan_button in ("middle", "both"):
+                self._stop_zoom_anim()
                 self._dragging = True
                 self._drag_button = Qt.MouseButton.MiddleButton
                 self._drag_last_pos = pos
@@ -1223,6 +1299,7 @@ class ImageCanvas(QWidget):
             on_image = self.has_image() and self._image_rect().contains(pos)
             can_left_pan = self._pan_button in ("left", "both")
             if self.has_image() and can_left_pan and self._can_pan() and on_image and not alt_held:
+                self._stop_zoom_anim()
                 self._dragging = True
                 self._drag_button = Qt.MouseButton.LeftButton
                 self._drag_last_pos = pos

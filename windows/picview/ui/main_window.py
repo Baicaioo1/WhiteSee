@@ -17,6 +17,7 @@ from PySide6.QtCore import (
     QRect,
     Qt,
     QTimer,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
@@ -40,10 +41,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.config import ConfigManager, DoubleClickAction, SortMode, WindowStrategy
 from ..core.folder_scanner import (
     build_file_dialog_filter,
     is_supported_image,
+    is_video_file,
     scan_folder,
 )
 from ..core.image_loader import ImageCacheManager, LoadedImage, load_image_sync
@@ -63,6 +66,7 @@ from .overlays import (
 from .theme import get_app_icon
 
 if TYPE_CHECKING:
+    from ..core.media_engine import VideoMeta
     from ..core.ocr_engine import AsyncOcrRunner, OcrResult
     from .crop_bar import CropControlBar
     from .filmstrip import FilmstripBar
@@ -70,6 +74,8 @@ if TYPE_CHECKING:
     from .info_panel import InfoPanel
     from .ocr_dialog import OcrFloatingPanel
     from .pin_window import PinImageWindow, PinNoteWindow
+    from .update_dialog import UpdateCheckThread
+    from .video_bar import VideoControlBar
 
 
 class PicViewMainWindow(QWidget):
@@ -93,7 +99,18 @@ class PicViewMainWindow(QWidget):
         self._ocr_panel: OcrFloatingPanel | None = None
         self._ocr_runner: AsyncOcrRunner | None = None
         self._anim_bar: AnimControlBar | None = None
+        self._video_bar: VideoControlBar | None = None
         self._crop_bar: CropControlBar | None = None
+
+        self._media_player = None
+        self._audio_output = None
+        self._video_sink = None
+        self._active_video_path: str | None = None
+        self._live_video_path: str | None = None
+        self._live_playing: bool = False
+        self._active_video_meta: VideoMeta | None = None
+        self._update_thread: UpdateCheckThread | None = None
+        self._startup_update_scheduled: bool = False
 
         self._image_list: list[str] = []
         self._current_index: int = -1
@@ -151,11 +168,18 @@ class PicViewMainWindow(QWidget):
         if self._info_panel is None:
             from .info_panel import InfoPanel
 
-            self._info_panel = InfoPanel(self)
+            self._info_panel = InfoPanel(
+                preferred_width=self._cfg.info_panel_width,
+                histogram_expanded=self._cfg.info_histogram_expanded,
+                parent=self,
+            )
             self._info_panel.hide()
             self._info_panel.close_requested.connect(lambda: self.toggle_info_panel(False))
             self._info_panel.reveal_requested.connect(self._reveal_current)
             self._info_panel.copy_path_requested.connect(self._copy_current_path)
+            self._info_panel.width_changed.connect(lambda _w: self._layout_overlays())
+            self._info_panel.width_committed.connect(self._on_info_width_committed)
+            self._info_panel.histogram_toggled.connect(self._on_info_hist_toggled)
         return self._info_panel
 
     @property
@@ -163,10 +187,12 @@ class PicViewMainWindow(QWidget):
         if self._filmstrip is None:
             from .filmstrip import FilmstripBar
 
-            self._filmstrip = FilmstripBar(self._cache, self)
+            self._filmstrip = FilmstripBar(self._cache, self._cfg.filmstrip_thumb_size, self)
             self._filmstrip.hide()
             self._filmstrip.index_selected.connect(self.goto_index)
             self._filmstrip.thumb_context_requested.connect(self._show_thumb_context_menu)
+            self._filmstrip.size_changed.connect(lambda _s: self._layout_overlays())
+            self._filmstrip.size_committed.connect(self._on_filmstrip_size_committed)
         return self._filmstrip
 
     @property
@@ -196,6 +222,25 @@ class PicViewMainWindow(QWidget):
         return self._anim_bar
 
     @property
+    def video_bar(self) -> "VideoControlBar":
+        if self._video_bar is None:
+            from .video_bar import VideoControlBar
+
+            self._video_bar = VideoControlBar(self)
+            self._video_bar.hide()
+            self._video_bar.live_toggled.connect(self.toggle_live_playback)
+            self._video_bar.play_pause_clicked.connect(self.toggle_video_play)
+            self._video_bar.step_seconds_requested.connect(self.step_video_seconds)
+            self._video_bar.step_frames_requested.connect(self.step_video_frames)
+            self._video_bar.seek_requested.connect(self.seek_video_ms)
+            self._video_bar.rate_changed.connect(self.set_video_rate)
+            self._video_bar.mute_toggled.connect(self.toggle_video_mute)
+            self._video_bar.capture_frame_requested.connect(self.capture_video_frame)
+            self._video_bar.convert_requested.connect(self.export_current_image)
+            self._attach_fade_widget(self._video_bar)
+        return self._video_bar
+
+    @property
     def crop_bar(self) -> "CropControlBar":
         if self._crop_bar is None:
             from .crop_bar import CropControlBar
@@ -213,22 +258,25 @@ class PicViewMainWindow(QWidget):
         return self._crop_bar
 
     def _is_gallery_visible(self) -> bool:
-        return self._gallery is not None and self._gallery.isVisible()
+        return self._gallery is not None and self._gallery.isVisibleTo(self)
 
     def _is_info_visible(self) -> bool:
-        return self._info_panel is not None and self._info_panel.isVisible()
+        return self._info_panel is not None and self._info_panel.isVisibleTo(self)
 
     def _is_filmstrip_visible(self) -> bool:
-        return self._filmstrip is not None and self._filmstrip.isVisible()
+        return self._filmstrip is not None and self._filmstrip.isVisibleTo(self)
 
     def _is_ocr_visible(self) -> bool:
-        return self._ocr_panel is not None and self._ocr_panel.isVisible()
+        return self._ocr_panel is not None and self._ocr_panel.isVisibleTo(self)
 
     def _is_anim_visible(self) -> bool:
-        return self._anim_bar is not None and self._anim_bar.isVisible()
+        return self._anim_bar is not None and self._anim_bar.isVisibleTo(self)
+
+    def _is_video_visible(self) -> bool:
+        return self._video_bar is not None and self._video_bar.isVisibleTo(self)
 
     def _is_crop_visible(self) -> bool:
-        return self._crop_bar is not None and self._crop_bar.isVisible()
+        return self._crop_bar is not None and self._crop_bar.isVisibleTo(self)
 
     # ------------------------------------------------------------------
     # Core Window & Essential Widgets Setup
@@ -347,6 +395,7 @@ class PicViewMainWindow(QWidget):
         self.canvas.set_strategy(self._cfg.window_strategy)
         self.canvas.set_wheel_action(self._cfg.wheel_action)
         self.canvas.set_pan_button(self._cfg.pan_button)
+        self.canvas.set_smooth_zoom(self._cfg.smooth_zoom)
         self.canvas.set_canvas_background(self._cfg.canvas_bg_mode, self._cfg.custom_canvas_color)
         self.canvas.set_checkerboard_style(
             self._cfg.show_checkerboard,
@@ -401,6 +450,9 @@ class PicViewMainWindow(QWidget):
         apply_windows_dwm_style(int(self.winId()), rounded=not self._is_fullscreen)
         self._sync_global_hotkey()
         self._layout_overlays()
+        if not self._startup_update_scheduled and self._cfg.auto_check_updates:
+            self._startup_update_scheduled = True
+            QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -416,26 +468,27 @@ class PicViewMainWindow(QWidget):
 
     def _layout_overlays(self) -> None:
         w, h = self.width(), self.height()
-        info_w = self._info_panel.width() if self._is_info_visible() else 0
-        canvas_w = max(100, w - info_w)
+        title_h = self.titlebar.height()
+        film_h = (self._filmstrip.height() + 8) if (self._is_filmstrip_visible() and not self._is_gallery_visible()) else 0
+        info_w = min(self._info_panel.preferred_width(), max(200, int(w * 0.36))) if self._is_info_visible() else 0
+        canvas_w = max(120, w - info_w)
+        canvas_h = max(120, h - film_h)
 
-        self.canvas.setGeometry(0, 0, canvas_w, h)
+        self.canvas.setGeometry(0, 0, canvas_w, canvas_h)
         if self._gallery is not None:
             self._gallery.setGeometry(0, 0, w, h)
-        self.titlebar.setGeometry(0, 0, w, self.titlebar.height())
+        self.titlebar.setGeometry(0, 0, w, title_h)
 
         if self._is_info_visible():
-            self._info_panel.setGeometry(w - info_w, 0, info_w, h)
+            self._info_panel.setGeometry(w - info_w, title_h, info_w, max(160, h - title_h - film_h))
 
-        film_h = 0
         if self._is_filmstrip_visible() and not self._is_gallery_visible():
-            film_h = self._filmstrip.height() + 10
-            fw = min(canvas_w - 28, max(320, canvas_w - 28))
-            self._filmstrip.setGeometry((canvas_w - fw) // 2, h - film_h, fw, self._filmstrip.height())
+            fw = max(240, w - 16)
+            self._filmstrip.setGeometry(8, h - self._filmstrip.height() - 4, fw, self._filmstrip.height())
 
         tb_w = min(self.toolbar.sizeHint().width(), canvas_w - 20)
         tb_h = self.toolbar.height()
-        tb_y = h - tb_h - 14 - film_h
+        tb_y = h - tb_h - 12 - film_h
         self.toolbar.setGeometry((canvas_w - tb_w) // 2, max(54, tb_y), tb_w, tb_h)
 
         if self._is_anim_visible() and not self._is_gallery_visible():
@@ -443,12 +496,18 @@ class PicViewMainWindow(QWidget):
             ab_h = self._anim_bar.height()
             self._anim_bar.setGeometry((canvas_w - ab_w) // 2, max(52, tb_y - ab_h - 8), ab_w, ab_h)
 
+        if self._is_video_visible() and not self._is_gallery_visible():
+            vb_w = min(max(self._video_bar.sizeHint().width(), 650), max(360, canvas_w - 24))
+            vb_h = self._video_bar.height()
+            base_top = tb_y if self.toolbar.isVisible() else (h - film_h)
+            self._video_bar.setGeometry((canvas_w - vb_w) // 2, max(52, base_top - vb_h - 8), vb_w, vb_h)
+
         if self._is_crop_visible():
             cw = min(max(self._crop_bar.sizeHint().width(), 640), max(360, canvas_w - 24))
             ch = self._crop_bar.sizeHint().height()
-            self._crop_bar.setGeometry((canvas_w - cw) // 2, max(54, h - ch - 14), cw, ch)
+            self._crop_bar.setGeometry((canvas_w - cw) // 2, max(54, canvas_h - ch - 14), cw, ch)
 
-        nav_y = (h - self.btn_edge_prev.height()) // 2
+        nav_y = (canvas_h - self.btn_edge_prev.height()) // 2
         self.btn_edge_prev.move(14, nav_y)
         self.btn_edge_next.move(canvas_w - self.btn_edge_next.width() - 14, nav_y)
 
@@ -469,6 +528,8 @@ class PicViewMainWindow(QWidget):
         self.btn_edge_next.raise_()
         if self._anim_bar is not None:
             self._anim_bar.raise_()
+        if self._video_bar is not None:
+            self._video_bar.raise_()
         self.toolbar.raise_()
         if self._is_crop_visible():
             self._crop_bar.raise_()
@@ -543,6 +604,7 @@ class PicViewMainWindow(QWidget):
             self.toolbar,
             self._crop_bar,
             self._anim_bar,
+            self._video_bar,
             self._filmstrip,
             self._info_panel,
             self._ocr_panel,
@@ -762,6 +824,7 @@ class PicViewMainWindow(QWidget):
             return
 
         if os.path.isdir(norm):
+            self._stop_video()
             self._current_folder = norm
             self._image_list = scan_folder(
                 norm,
@@ -867,6 +930,7 @@ class PicViewMainWindow(QWidget):
             return
 
         if os.path.isdir(norm):
+            self._stop_video()
             self._current_folder = norm
             self._image_list = scan_folder(
                 norm,
@@ -935,6 +999,7 @@ class PicViewMainWindow(QWidget):
 
         qimg = cb.image()
         if not qimg.isNull():
+            self._stop_video()
             self._current_path = None
             self._pending_path = None
             self._current_loaded = LoadedImage(
@@ -994,6 +1059,7 @@ class PicViewMainWindow(QWidget):
                 self.show_toast("已经是最后一张")
                 return
 
+        self._stop_video()
         self._current_index = index
         path = self._image_list[index]
         self._current_path = path
@@ -1018,12 +1084,15 @@ class PicViewMainWindow(QWidget):
             self._display_loaded(loaded)
 
     def _display_loaded(self, loaded: LoadedImage, initial_open: bool = False) -> None:
+        self._stop_video()
         self._current_loaded = loaded
         name = os.path.basename(loaded.path) if loaded.path else "WhiteSee"
         if loaded.error or loaded.qimage.isNull():
             self.canvas.set_error(loaded.error or "无法显示此图片")
             if self._anim_bar is not None:
                 self._anim_bar.hide()
+            if self._video_bar is not None:
+                self._video_bar.hide()
             self.titlebar.update_info(name, self._current_index, len(self._image_list), "解码失败")
             return
 
@@ -1043,10 +1112,25 @@ class PicViewMainWindow(QWidget):
         elif self._anim_bar is not None:
             self._anim_bar.hide()
 
+        is_vid = bool(loaded.path and is_video_file(loaded.path))
+        live_vid = None
+        if not is_vid and loaded.path and not loaded.is_animated:
+            from ..core.media_engine import find_live_photo_video
+
+            live_vid = find_live_photo_video(loaded.path)
+
         meta_str = f"{loaded.original_width} × {loaded.original_height} · {loaded.format_label}"
         if loaded.is_animated:
             meta_str += f" · {loaded.frame_count} 帧"
+        elif live_vid:
+            meta_str += " · LIVE 实况"
+
         self.titlebar.update_info(name, self._current_index, len(self._image_list), meta_str)
+
+        if is_vid and loaded.path:
+            self._start_video(loaded.path, is_live=False, autoplay=True)
+        elif live_vid:
+            self._prepare_live_photo(live_vid)
 
         self._adapt_window_if_needed(loaded.original_width, loaded.original_height)
         self._refresh_info_panel()
@@ -1167,6 +1251,8 @@ class PicViewMainWindow(QWidget):
             self._filmstrip.hide()
         if self._anim_bar is not None:
             self._anim_bar.hide()
+        if self._video_bar is not None:
+            self._video_bar.hide()
         bar = self.crop_bar
         bar.chk_grid.blockSignals(True)
         bar.chk_grid.setChecked(self._cfg.crop_grid)
@@ -1243,34 +1329,19 @@ class PicViewMainWindow(QWidget):
 
     def export_current_image(self) -> None:
         qimg = self.canvas.get_current_transformed_qimage()
-        if qimg.isNull():
-            self.show_toast("当前没有可导出的图片")
+        if qimg.isNull() and not self._current_path:
+            self.show_toast("当前没有可导出的图片或视频")
             return
-        from ..core.crop_engine import save_exported_qimage, unique_output_path
+        from .export_dialog import MediaConvertDialog
 
-        default_dir = self._current_folder or str(Path.home() / "Pictures")
-        stem = Path(self._current_path).stem if self._current_path else "WhiteSee_导出"
-        suggested = str(unique_output_path(default_dir, f"{stem}_副本", "png"))
-        filters = (
-            "PNG 无损透明 (*.png);;"
-            "JPEG 照片 (*.jpg *.jpeg);;"
-            "WebP 现代格式 (*.webp);;"
-            "TIFF 无损 (*.tiff *.tif);;"
-            "BMP 位图 (*.bmp);;"
-            "PDF 单页 (*.pdf)"
+        dlg = MediaConvertDialog(
+            src_path=self._current_path,
+            current_frame=qimg if not qimg.isNull() else None,
+            live_video_path=self._live_video_path,
+            default_dir=self._current_folder,
+            parent=self,
         )
-        dest, sel_filter = QFileDialog.getSaveFileName(self, "导出图片副本", suggested, filters)
-        if not dest:
-            return
-        if not Path(dest).suffix:
-            ext_map = {"*.jpg": ".jpg", "*.webp": ".webp", "*.tiff": ".tiff", "*.bmp": ".bmp", "*.pdf": ".pdf"}
-            suffix = next((v for k, v in ext_map.items() if k in sel_filter), ".png")
-            dest += suffix
-        ok, msg = save_exported_qimage(qimg, dest)
-        if ok:
-            self.show_toast(f"已导出：{os.path.basename(msg)}", 1800)
-        else:
-            self.show_toast(msg, 2200)
+        dlg.exec()
 
     def open_batch_convert_dialog(self) -> None:
         paths = self._image_list or ([self._current_path] if self._current_path else [])
@@ -1436,6 +1507,8 @@ class PicViewMainWindow(QWidget):
                 self._info_panel.hide()
             if self._anim_bar is not None:
                 self._anim_bar.hide()
+            if self._video_bar is not None:
+                self._video_bar.hide()
             if self._ocr_panel is not None:
                 self._ocr_panel.hide()
         else:
@@ -1446,6 +1519,8 @@ class PicViewMainWindow(QWidget):
                 self._refresh_info_panel()
             if self.canvas.is_animated():
                 self.anim_bar.show()
+            if self._active_video_path or self._live_video_path:
+                self.video_bar.show()
             if self._cfg.auto_hide_ui:
                 self._set_chrome_visible(False, instant=True)
         self._layout_overlays()
@@ -1516,6 +1591,18 @@ class PicViewMainWindow(QWidget):
             self._refresh_info_panel()
         self._layout_overlays()
 
+    def _on_filmstrip_size_committed(self, size: int) -> None:
+        self._cfg.filmstrip_thumb_size = size
+        self._cfg_mgr.save()
+
+    def _on_info_width_committed(self, width: int) -> None:
+        self._cfg.info_panel_width = width
+        self._cfg_mgr.save()
+
+    def _on_info_hist_toggled(self, expanded: bool) -> None:
+        self._cfg.info_histogram_expanded = expanded
+        self._cfg_mgr.save()
+
     def _refresh_info_panel(self) -> None:
         if not self._is_info_visible():
             return
@@ -1525,7 +1612,282 @@ class PicViewMainWindow(QWidget):
         fmt = self._current_loaded.format_label if self._current_loaded else ""
         meta = extract_metadata(self._current_path, qimg, fmt)
         hist = compute_histogram(qimg) if not qimg.isNull() else None
-        self.info_panel.update_metadata(meta, hist)
+        media_extra = None
+        if self._active_video_meta is not None:
+            from ..core.media_engine import format_video_info_rows
+
+            media_extra = format_video_info_rows(self._active_video_meta, is_live=bool(self._live_video_path))
+        self.info_panel.update_metadata(meta, hist, media_extra=media_extra)
+
+    # ------------------------------------------------------------------
+    # Video & Live Photo Playback, Frame/Second Stepping, Frame Capture
+    # ------------------------------------------------------------------
+    def _ensure_media_player(self) -> None:
+        if self._media_player is not None:
+            return
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+
+        self._media_player = QMediaPlayer(self)
+        self._audio_output = QAudioOutput(self)
+        self._video_sink = QVideoSink(self)
+        self._media_player.setAudioOutput(self._audio_output)
+        self._media_player.setVideoSink(self._video_sink)
+        self._media_player.setLoops(QMediaPlayer.Loops.Infinite)
+        self._video_sink.videoFrameChanged.connect(self._on_video_frame)
+        self._media_player.positionChanged.connect(self._on_video_position)
+        self._media_player.durationChanged.connect(self._on_video_duration)
+        self._media_player.playbackStateChanged.connect(self._on_video_state)
+
+    def _stop_video(self) -> None:
+        self._active_video_path = None
+        self._live_video_path = None
+        self._live_playing = False
+        self._active_video_meta = None
+        self.canvas.set_video_mode(False)
+        if self._media_player is not None:
+            try:
+                self._media_player.stop()
+                self._media_player.setSource(QUrl())
+            except Exception:
+                pass
+        if self._video_bar is not None:
+            self._video_bar.set_playing(False)
+            self._video_bar.set_live_state(is_live=False, active=False)
+            self._video_bar.hide()
+
+    def _start_video(self, path: str, is_live: bool = False, autoplay: bool = True) -> None:
+        from ..core.media_engine import probe_video
+
+        self._ensure_media_player()
+        self._active_video_path = path
+        self._active_video_meta = probe_video(path)
+        self.canvas.set_video_mode(True)
+        bar = self.video_bar
+        bar.configure(
+            self._active_video_meta.duration_ms,
+            self._active_video_meta.fps,
+            self._active_video_meta.frame_count,
+            is_live=is_live,
+        )
+        bar.set_live_state(is_live=is_live, active=is_live)
+        bar.set_muted(self._audio_output.isMuted() if self._audio_output else False)
+        bar.setVisible(not self._is_gallery_visible())
+        self._media_player.setSource(QUrl.fromLocalFile(path))
+        if autoplay:
+            self._media_player.play()
+        self._layout_overlays()
+
+    def _prepare_live_photo(self, live_vid_path: str) -> None:
+        from ..core.media_engine import probe_video
+
+        self._live_video_path = live_vid_path
+        self._live_playing = False
+        self._active_video_meta = probe_video(live_vid_path)
+        bar = self.video_bar
+        bar.configure(
+            self._active_video_meta.duration_ms,
+            self._active_video_meta.fps,
+            self._active_video_meta.frame_count,
+            is_live=True,
+        )
+        bar.set_playing(False)
+        bar.setVisible(not self._is_gallery_visible())
+
+    def toggle_live_playback(self) -> None:
+        if not self._live_video_path:
+            return
+        if not self._live_playing:
+            self._live_playing = True
+            self._start_video(self._live_video_path, is_live=True, autoplay=True)
+        else:
+            if self._media_player is not None:
+                self._media_player.stop()
+            self._active_video_path = None
+            self._live_playing = False
+            self.canvas.set_video_mode(False)
+            if self._video_bar is not None:
+                self._video_bar.set_live_state(is_live=True, active=False)
+                self._video_bar.set_playing(False)
+            if self._current_loaded and not self._current_loaded.qimage.isNull():
+                self.canvas.set_image(self._current_loaded.qimage, path=self._current_loaded.path, apply_strategy=False)
+
+    def _ensure_live_activated_paused(self) -> str | None:
+        if self._active_video_path:
+            return self._active_video_path
+        if self._live_video_path:
+            self._live_playing = True
+            self._start_video(self._live_video_path, is_live=True, autoplay=False)
+            return self._live_video_path
+        return None
+
+    def toggle_video_play(self) -> None:
+        if self._live_video_path and not self._live_playing:
+            self.toggle_live_playback()
+            return
+        if not self._media_player or not self._active_video_path:
+            return
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        if self._media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._media_player.pause()
+        else:
+            self._media_player.play()
+
+    def _get_video_duration_ms(self) -> int:
+        d = self._media_player.duration() if self._media_player else 0
+        if d <= 0 and self._active_video_meta:
+            d = self._active_video_meta.duration_ms
+        return max(0, int(d))
+
+    def step_video_seconds(self, delta_sec: float) -> None:
+        vpath = self._ensure_live_activated_paused()
+        if not vpath or not self._media_player:
+            return
+        dur = self._get_video_duration_ms()
+        new_ms = max(0, min(dur, int(self._media_player.position() + round(delta_sec * 1000.0))))
+        self._seek_and_preview(vpath, new_ms)
+
+    def step_video_frames(self, delta_frames: int) -> None:
+        vpath = self._ensure_live_activated_paused()
+        if not vpath or not self._media_player:
+            return
+        self._media_player.pause()
+        fps = self._active_video_meta.fps if (self._active_video_meta and self._active_video_meta.fps > 0) else 30.0
+        step_ms = max(1, int(round(1000.0 / fps)))
+        dur = self._get_video_duration_ms()
+        new_ms = max(0, min(dur, int(self._media_player.position() + delta_frames * step_ms)))
+        self._seek_and_preview(vpath, new_ms)
+
+    def seek_video_ms(self, pos_ms: int) -> None:
+        vpath = self._ensure_live_activated_paused()
+        if not vpath or not self._media_player:
+            return
+        self._seek_and_preview(vpath, max(0, int(pos_ms)), refresh_if_playing=False)
+
+    def _seek_and_preview(self, vpath: str, pos_ms: int, refresh_if_playing: bool = True) -> None:
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        self._media_player.setPosition(pos_ms)
+        if self._video_bar is not None:
+            self._video_bar.set_position(pos_ms)
+        if refresh_if_playing or self._media_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            from ..core.media_engine import extract_video_frame
+
+            qimg = extract_video_frame(vpath, time_ms=pos_ms)
+            if not qimg.isNull():
+                self.canvas.set_video_frame(qimg, reset_view=False)
+
+    def set_video_rate(self, rate: float) -> None:
+        if self._media_player:
+            self._media_player.setPlaybackRate(float(rate))
+
+    def toggle_video_mute(self) -> None:
+        if self._audio_output:
+            muted = not self._audio_output.isMuted()
+            self._audio_output.setMuted(muted)
+            if self._video_bar is not None:
+                self._video_bar.set_muted(muted)
+
+    def capture_video_frame(self, mode: str = "save") -> None:
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            self.show_toast("当前没有可截取的画面帧")
+            return
+        if mode == "copy":
+            QGuiApplication.clipboard().setImage(qimg)
+            self.show_toast("已复制当前画面帧到剪贴板")
+            return
+        if mode == "pin":
+            from .pin_window import PinImageWindow
+
+            title = f"{os.path.basename(self._current_path)} (截帧)" if self._current_path else "视频截帧"
+            pin = PinImageWindow(qimg, title=title)
+            pin.closed.connect(self._on_pin_closed)
+            center = self.geometry().center()
+            pin.move(center.x() - pin.width() // 2, center.y() - pin.height() // 2)
+            pin.show()
+            self._pin_windows.append(pin)
+            self.show_toast("已将当前画面帧贴图到桌面")
+            return
+
+        from ..core.crop_engine import save_exported_qimage, unique_output_path
+
+        default_dir = self._current_folder or (os.path.dirname(self._current_path) if self._current_path else str(Path.home() / "Pictures"))
+        stem = Path(self._current_path).stem if self._current_path else "WhiteSee_截帧"
+        pos_ms = self._media_player.position() if self._media_player else 0
+        fps = self._active_video_meta.fps if (self._active_video_meta and self._active_video_meta.fps > 0) else 30.0
+        frame_no = max(1, int(round((pos_ms / 1000.0) * fps)) + 1)
+        dest = unique_output_path(default_dir, f"{stem}_帧{frame_no}", "png")
+        ok, msg = save_exported_qimage(qimg, dest, fmt="png")
+        if ok:
+            self.show_toast(f"已截取当前帧：{os.path.basename(msg)}", 1800)
+        else:
+            self.show_toast(msg, 2000)
+
+    def _on_video_frame(self, frame) -> None:
+        if not self._active_video_path:
+            return
+        if self._live_video_path and not self._live_playing:
+            return
+        qimg = frame.toImage()
+        if not qimg.isNull():
+            self.canvas.set_video_frame(qimg, reset_view=False)
+
+    def _on_video_position(self, pos_ms: int) -> None:
+        if self._video_bar is not None and self._video_bar.isVisible():
+            self._video_bar.set_position(pos_ms)
+
+    def _on_video_duration(self, dur_ms: int) -> None:
+        if self._video_bar is not None and dur_ms > 0:
+            fps = self._active_video_meta.fps if self._active_video_meta else 30.0
+            fc = max(1, int(round((dur_ms / 1000.0) * fps)))
+            self._video_bar.configure(dur_ms, fps, fc, is_live=bool(self._live_video_path))
+            if self._live_playing:
+                self._video_bar.set_live_state(True, True)
+
+    def _on_video_state(self, state) -> None:
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        if self._video_bar is not None:
+            self._video_bar.set_playing(state == QMediaPlayer.PlaybackState.PlayingState)
+
+    # ------------------------------------------------------------------
+    # GitHub Releases Hot Update Checker & Downloader
+    # ------------------------------------------------------------------
+    def check_for_updates(self, manual: bool = True) -> None:
+        if self._update_thread is not None and self._update_thread.isRunning():
+            if manual:
+                self.show_toast("正在检查更新，请稍候…")
+            return
+        from .update_dialog import UpdateCheckThread
+
+        if manual:
+            self.show_toast("正在检查新版本…")
+        self._update_thread = UpdateCheckThread(__version__, self)
+        self._update_thread.result_ready.connect(lambda info, err: self._on_update_check_done(info, err, manual))
+        self._update_thread.start()
+
+    def _on_update_check_done(self, info, err: str, manual: bool) -> None:
+        if err:
+            if manual:
+                self.show_toast(f"检查更新失败：{err}", 2200)
+            return
+        if info is None:
+            if manual:
+                self.show_toast(f"当前已是最新版本 v{__version__}", 1800)
+            return
+        if not manual and info.version == self._cfg.ignored_update_version:
+            return
+        from .update_dialog import UpdateDialog
+
+        dlg = UpdateDialog(__version__, info, self)
+        dlg.ignore_version_requested.connect(self._on_ignore_update_version)
+        dlg.exec()
+
+    def _on_ignore_update_version(self, ver: str) -> None:
+        self._cfg.ignored_update_version = ver
+        self._cfg_mgr.save()
+        self.show_toast(f"已忽略 v{ver} 更新提醒")
 
     def toggle_slideshow(self) -> None:
         if len(self._image_list) <= 1:
@@ -1832,8 +2194,10 @@ class PicViewMainWindow(QWidget):
             menu.addAction("裁剪与去透明边 (C)", self.toggle_crop_mode)
             act_undo = menu.addAction("撤销上一步编辑 (Ctrl+Z)", self.undo_edit)
             act_undo.setEnabled(self.canvas.can_undo())
-            menu.addAction("导出图片副本… (Ctrl+S)", self.export_current_image)
+            menu.addAction("格式转换与导出… (Ctrl+S)", self.export_current_image)
             menu.addAction("批量转换与缩放… (Ctrl+Shift+S)", self.open_batch_convert_dialog)
+            if self._active_video_path or self._live_video_path:
+                menu.addAction("截取当前画面帧（保存 PNG）", lambda: self.capture_video_frame("save"))
             menu.addSeparator()
             menu.addAction("贴图/钉图到桌面 (P)", self.pin_current_image)
             menu.addAction("离线 OCR 文字提取 (O)", self.trigger_ocr)
@@ -1863,6 +2227,7 @@ class PicViewMainWindow(QWidget):
             self._toggle_recent_files_setting,
         )
         menu.addAction("关联图片格式 / 设为系统默认…", self.open_association_dialog)
+        menu.addAction("检查软件更新…", lambda: self.check_for_updates(manual=True))
         menu.addAction("偏好设置 (,)", self.open_settings)
         menu.exec(global_pos)
 
@@ -1946,6 +2311,10 @@ class PicViewMainWindow(QWidget):
             self.toggle_temp_bar_pin()
         elif key == Qt.Key.Key_C:
             self.toggle_crop_mode()
+        elif shift and key == Qt.Key.Key_Left and (self._active_video_path or self._live_video_path):
+            self.step_video_seconds(-1.0)
+        elif shift and key == Qt.Key.Key_Right and (self._active_video_path or self._live_video_path):
+            self.step_video_seconds(1.0)
         elif key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_PageUp):
             self.prev_image()
         elif key in (Qt.Key.Key_Right, Qt.Key.Key_D, Qt.Key.Key_PageDown):
@@ -1987,14 +2356,22 @@ class PicViewMainWindow(QWidget):
         elif key in (Qt.Key.Key_F, Qt.Key.Key_F11, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.toggle_fullscreen()
         elif key == Qt.Key.Key_Space:
-            if self.canvas.is_animated():
+            if self._active_video_path or self._live_video_path:
+                self.toggle_video_play()
+            elif self.canvas.is_animated():
                 self.canvas.toggle_anim_play()
             else:
                 self.next_image()
         elif key == Qt.Key.Key_BracketLeft:
-            self.canvas.step_anim_frame(-1)
+            if self._active_video_path or self._live_video_path:
+                self.step_video_frames(-1)
+            else:
+                self.canvas.step_anim_frame(-1)
         elif key == Qt.Key.Key_BracketRight:
-            self.canvas.step_anim_frame(1)
+            if self._active_video_path or self._live_video_path:
+                self.step_video_frames(1)
+            else:
+                self.canvas.step_anim_frame(1)
         elif key == Qt.Key.Key_Delete:
             self.delete_current_image()
         elif key == Qt.Key.Key_Comma:
@@ -2003,6 +2380,7 @@ class PicViewMainWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
+        self._stop_video()
         self._unregister_global_hotkey()
         if not self._is_fullscreen and not self.isMaximized():
             self._cfg.window_width = self.width()

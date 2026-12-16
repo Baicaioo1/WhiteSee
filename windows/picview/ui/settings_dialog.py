@@ -203,6 +203,10 @@ class SettingsDialog(QDialog):
         self.chk_global_hotkey.setChecked(config.global_hotkey_enabled)
         c1_lay.addWidget(self.chk_global_hotkey)
 
+        self.chk_smooth_zoom = QCheckBox("开启滚轮丝滑缩放动画（关闭则为逐档瞬时缩放）")
+        self.chk_smooth_zoom.setChecked(config.smooth_zoom)
+        c1_lay.addWidget(self.chk_smooth_zoom)
+
         b_lay.addWidget(c1)
 
         # --- Card 2: Browsing & Folder ---
@@ -262,6 +266,23 @@ class SettingsDialog(QDialog):
         self.btn_clear_recent.clicked.connect(self._clear_recent_now)
         recent_row.addWidget(self.btn_clear_recent)
         c2_lay.addLayout(recent_row)
+
+        upd_row = QHBoxLayout()
+        upd_row.setSpacing(8)
+        self.chk_auto_update = QCheckBox("启动时自动检查 GitHub 新版本并提示更新")
+        self.chk_auto_update.setChecked(config.auto_check_updates)
+        upd_row.addWidget(self.chk_auto_update)
+        upd_row.addStretch(1)
+        self.btn_check_update = QPushButton("立即检查更新…")
+        self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_check_update.setStyleSheet(
+            "QPushButton { background: rgba(10,132,255,40); color: #93C5FD; border: 1px solid rgba(10,132,255,90); "
+            "border-radius: 7px; padding: 4px 10px; font-size: 12px; } "
+            "QPushButton:hover { background: rgba(10,132,255,140); color: #FFF; }"
+        )
+        self.btn_check_update.clicked.connect(self._check_update_now)
+        upd_row.addWidget(self.btn_check_update)
+        c2_lay.addLayout(upd_row)
 
         b_lay.addWidget(c2)
 
@@ -480,6 +501,11 @@ class SettingsDialog(QDialog):
         self.btn_clear_recent.setText("已清空")
         self.btn_clear_recent.setEnabled(False)
 
+    def _check_update_now(self) -> None:
+        p = self.parent()
+        if p is not None and hasattr(p, "check_for_updates"):
+            p.check_for_updates(manual=True)
+
     def _save(self) -> None:
         self._cfg.window_strategy = self.cmb_strategy.currentData() or WindowStrategy.SMART_FIT
         self._cfg.double_click_action = self.cmb_dblclick.currentData() or DoubleClickAction.FULLSCREEN
@@ -492,6 +518,8 @@ class SettingsDialog(QDialog):
         self._cfg.checker_tone = self.cmb_checker_tone.currentData() or "soft"
         self._cfg.checker_size = int(self.cmb_checker_size.currentData() or 12)
         self._cfg.global_hotkey_enabled = self.chk_global_hotkey.isChecked()
+        self._cfg.smooth_zoom = self.chk_smooth_zoom.isChecked()
+        self._cfg.auto_check_updates = self.chk_auto_update.isChecked()
         self._cfg.sort_mode = self.cmb_sort.currentData() or SortMode.NAME
         self._cfg.sort_descending = self.chk_desc.isChecked()
         self._cfg.recursive_scan = self.chk_recursive.isChecked()

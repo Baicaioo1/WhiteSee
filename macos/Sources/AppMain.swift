@@ -18,7 +18,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
         model.updateWindowTitle()
     }
     func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    func windowWillClose(_ notification: Notification) { model.clearAccessRequest(); model.cancelTrashConfirmation(); model.stopSlideshow(); model.cancelImageLoading(); model.canvas = nil; AppCoordinator.shared.viewers.removeAll { $0 === self } }
+    func windowWillClose(_ notification: Notification) { model.mediaPlayer.stop(); model.clearAccessRequest(); model.cancelTrashConfirmation(); model.stopSlideshow(); model.cancelImageLoading(); model.canvas = nil; AppCoordinator.shared.viewers.removeAll { $0 === self } }
 }
 
 @MainActor
@@ -43,6 +43,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
         NSApp.activate(ignoringOtherApps: true)
         if FolderAccessStore.shared.needsOnboarding { showFileAccessGuide(automaticallyAskForFolder: true) }
+        UpdateChecker.shared.checkOnLaunchIfNeeded()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         if FolderAccessStore.shared.needsOnboarding { pendingOpenURLs.append(contentsOf: urls); return }
@@ -133,7 +134,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private func buildMenus() {
         let root = NSMenu()
         let app = submenu("WhiteSee", root: root)
-        add(app, "关于 WhiteSee", #selector(about)); app.addItem(.separator()); add(app, "设置…", #selector(settings), key: ",")
+        add(app, "关于 WhiteSee", #selector(about)); add(app, "检查更新…", #selector(checkForUpdates)); app.addItem(.separator()); add(app, "设置…", #selector(settings), key: ",")
         app.addItem(.separator()); let servicesItem = NSMenuItem(title: "服务", action: nil, keyEquivalent: ""); let services = NSMenu(); servicesItem.submenu = services; app.addItem(servicesItem); NSApp.servicesMenu = services
         app.addItem(.separator()); add(app, "隐藏 WhiteSee", #selector(hideApp), key: "h"); add(app, "隐藏其他", #selector(hideOthers), key: "h", modifiers: [.command, .option]); add(app, "全部显示", #selector(showAll))
         app.addItem(.separator()); add(app, "退出 WhiteSee", #selector(quit), key: "q")
@@ -167,7 +168,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         if menuItem.action == #selector(reveal) || menuItem.action == #selector(openInPreview) { return current?.currentURL != nil }
         return true
     }
-    @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "WhiteSee", .credits: NSAttributedString(string: "本地看图 · 桌面贴图 · 文字识别\nMac 内部测试通用版。")]) }
+    @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "WhiteSee", .credits: NSAttributedString(string: "本地看图 · 实况视频 · 格式转换 · 桌面贴图 · 文字识别\nMac 内部测试通用版。")]) }
+    @objc func checkForUpdates() { if current == nil { newViewer() }; Task { await UpdateChecker.shared.checkForUpdates(manual: true) } }
     @objc func settings() { if current == nil { newViewer() }; current?.showSettings = true }
     @objc func newWindow() { newViewer() }
     @objc func openFile() { if current == nil { newViewer() }; current?.openPanel() }

@@ -28,13 +28,19 @@ RAW_EXTENSIONS = {
     ".kdc", ".dcr", ".mrw", ".x3f", ".3fr", ".iiq",
 }
 
-SUPPORTED_EXTENSIONS = (
+IMAGE_EXTENSIONS = (
     STANDARD_EXTENSIONS
     | VECTOR_EXTENSIONS
     | HEIF_EXTENSIONS
     | PSD_EXTENSIONS
     | RAW_EXTENSIONS
 )
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv"}
+
+SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+
+LIVE_STILL_EXTENSIONS = {".heic", ".heif", ".jpg", ".jpeg"}
 
 ANIMATED_EXTENSIONS = {".gif", ".webp", ".apng"}
 
@@ -47,9 +53,17 @@ def natural_sort_key(text: str) -> list[int | str]:
     return [int(p) if p.isdigit() else p for p in parts]
 
 
-def is_supported_image(path: str | Path) -> bool:
+def is_video_file(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in VIDEO_EXTENSIONS
+
+
+def is_supported_media(path: str | Path) -> bool:
     ext = Path(path).suffix.lower()
     return ext in SUPPORTED_EXTENSIONS
+
+
+def is_supported_image(path: str | Path) -> bool:
+    return is_supported_media(path)
 
 
 def scan_folder(
@@ -59,7 +73,7 @@ def scan_folder(
     descending: bool = False,
     ext_filter: set[str] | None = None,
 ) -> list[str]:
-    """Scan a directory for supported images and return sorted absolute paths."""
+    """Scan a directory for supported media (images & videos) and return sorted absolute paths."""
     root = Path(folder)
     if not root.exists() or not root.is_dir():
         return []
@@ -97,6 +111,24 @@ def scan_folder(
         except OSError:
             return []
 
+    # Collapse companion .mov files when part of a Live Photo pair (same dir + same stem as still photo)
+    if not ext_filter and found:
+        live_stems: set[tuple[str, str]] = set()
+        for p, _ in found:
+            d, fn = os.path.split(p)
+            stem, ext = os.path.splitext(fn)
+            if ext.lower() in LIVE_STILL_EXTENSIONS:
+                live_stems.add((os.path.normcase(d), stem.lower()))
+        if live_stems:
+            filtered: list[tuple[str, os.stat_result | None]] = []
+            for p, st in found:
+                d, fn = os.path.split(p)
+                stem, ext = os.path.splitext(fn)
+                if ext.lower() == ".mov" and (os.path.normcase(d), stem.lower()) in live_stems:
+                    continue
+                filtered.append((p, st))
+            found = filtered
+
     def _safe_stat(item: tuple[str, os.stat_result | None]) -> os.stat_result | None:
         if item[1] is not None:
             return item[1]
@@ -131,10 +163,12 @@ def scan_folder(
 
 def build_file_dialog_filter() -> str:
     exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_EXTENSIONS))
+    vid_exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTENSIONS))
     return (
-        f"所有支持的图片 ({exts});;"
+        f"所有支持的媒体 ({exts});;"
         "常见图片 (*.jpg *.jpeg *.png *.webp *.gif *.bmp *.tiff *.ico);;"
         "苹果/现代格式 (*.heic *.heif *.avif *.svg);;"
+        f"视频与实况 ({vid_exts});;"
         "专业/RAW 格式 (*.psd *.cr2 *.cr3 *.nef *.arw *.dng *.raf *.orf *.rw2);;"
         "所有文件 (*.*)"
     )

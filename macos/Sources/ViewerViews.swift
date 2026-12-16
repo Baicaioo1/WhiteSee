@@ -18,19 +18,22 @@ struct ToolButton: View {
 struct ViewerRoot: View {
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings = ViewerSettings.shared
+    @ObservedObject private var updater = UpdateChecker.shared
     @State private var filterPopover = false
     @State private var filterDraft = ""
     @StateObject private var reveal = BarReveal()
     private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
     private var docked: Bool { !floating && !model.immersive }
     private var hasGallery: Bool { model.showGallery && !model.items.isEmpty && !model.cropping }
+    private var hasVideoBar: Bool { (model.isVideo || model.livePhotoVideoURL != nil) && !model.cropping }
     private var showTop: Bool { model.barsPinned || reveal.visible == .top }
     private var showBottom: Bool { model.barsPinned || reveal.visible == .bottom || filterPopover }
     private var bottomHeight: CGFloat { settings[.bottom] + (hasGallery ? settings[.thumbnails] + 1 : 0) }
+    private var canvasBottomInset: CGFloat { (floating && showBottom) ? bottomHeight : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
-            if docked { header; barDivider(.top) }
+            if docked { header.whiteseeGlass(cornerRadius: 0, bordered: false); barDivider(.top) }
             if let badge = model.windowPurpose.badge {
                 HStack(spacing: 10) {
                     Label(badge, systemImage: model.windowPurpose == .subject ? "wand.and.stars" : "macwindow.on.rectangle")
@@ -63,15 +66,21 @@ struct ViewerRoot: View {
             if model.cropping { CropControls(model: model); Divider() }
             HStack(spacing: 0) {
                 ZStack {
-                    CanvasHost(model: model, settings: settings)
+                    CanvasHost(model: model, settings: settings, bottomInset: canvasBottomInset)
+                    if model.isShowingVideoPlayer {
+                        AVPlayerSurface(player: model.mediaPlayer.player) {
+                            model.mediaPlayer.togglePlay()
+                        }
+                        .padding(.bottom, canvasBottomInset)
+                    }
                     if !model.hasImage && !model.busy && !model.loadingImage { emptyState }
                     if model.busy {
                         VStack(spacing: 12) { ProgressView().controlSize(.regular); Text(model.busyText).font(.callout).lineLimit(1) }
-                            .padding(22).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).frame(maxWidth: 380)
+                            .padding(22).whiteseeGlass(cornerRadius: 14, bordered: true).frame(maxWidth: 380)
                     }
                     VStack {
                         Spacer()
-                        if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial, in: Capsule()).padding(.bottom, 20).transition(.opacity) }
+                        if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).whiteseeCapsuleGlass().padding(.bottom, 20 + canvasBottomInset).transition(.opacity) }
                     }.allowsHitTesting(false)
                     if model.immersive && !floating {
                         VStack { HStack { Spacer(); Button { model.immersive = false } label: { Label("退出沉浸", systemImage: "rectangle.topthird.inset.filled") }.buttonStyle(.bordered).padding(16) }; Spacer() }
@@ -81,14 +90,15 @@ struct ViewerRoot: View {
                     if model.showImageLoadingIndicator {
                         HStack(spacing: 7) { ProgressView().controlSize(.small); Text("载入中").font(.caption) }
                             .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(.regularMaterial, in: Capsule()).padding(16).allowsHitTesting(false)
+                            .whiteseeCapsuleGlass().padding(16).allowsHitTesting(false)
                     }
                 }
                 .clipped()
-                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 300) }
+                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 300).whiteseeGlass(cornerRadius: 0, bordered: false) }
             }
-            if hasGallery && docked { barDivider(.thumbnails); gallery }
-            if docked { barDivider(.bottom); footer }
+            if hasVideoBar && docked { VideoControls(model: model, player: model.mediaPlayer).padding(.vertical, 6) }
+            if hasGallery && docked { barDivider(.thumbnails); gallery.whiteseeGlass(cornerRadius: 0, bordered: false) }
+            if docked { barDivider(.bottom); footer.whiteseeGlass(cornerRadius: 0, bordered: false) }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay { if floating { floatingControls } }
@@ -119,6 +129,7 @@ struct ViewerRoot: View {
         .sheet(isPresented: $model.showExport) { ExportView(model: model, batch: false) }
         .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
         .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
+        .sheet(isPresented: $updater.showUpdateSheet) { UpdateSheetView(checker: updater) }
         .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .onChange(of: model.recursive) { _, _ in model.rescan() }
         .onChange(of: model.sortOrder) { _, _ in model.resort() }
@@ -135,7 +146,7 @@ struct ViewerRoot: View {
                     Text("\(bar.title)  \(Int(settings[bar])) pt")
                         .font(.caption.monospacedDigit().weight(.medium))
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.regularMaterial, in: Capsule())
+                        .whiteseeCapsuleGlass()
                         .fixedSize().offset(y: bar == .top ? 20 : -20)
                         .allowsHitTesting(false)
                 }
@@ -153,7 +164,7 @@ struct ViewerRoot: View {
                 if model.inspector != nil && (model.barsPinned || reveal.visible == .right) {
                     InspectorView(model: model)
                         .frame(width: min(300, geometry.size.width))
-                        .background(.regularMaterial)
+                        .whiteseeGlass(cornerRadius: 0, bordered: false)
                         .padding(.top, showTop ? settings[.top] + 1 : 0)
                         .padding(.bottom, showBottom ? settings[.bottom] + (hasGallery && spaceForGallery ? settings[.thumbnails] + 1 : 0) : 0)
                 }
@@ -167,10 +178,15 @@ struct ViewerRoot: View {
                                     ToolButton(symbol: "gearshape", help: "设置") { model.showSettings = true }
                                 }.padding(.trailing, 10).frame(height: settings[.top])
                             } else { header }
-                        }.background(.regularMaterial)
+                        }.whiteseeGlass(cornerRadius: 0, bordered: false)
                         barDivider(.top)
                     }
                     Spacer(minLength: 0)
+                    if hasVideoBar {
+                        VideoControls(model: model, player: model.mediaPlayer)
+                            .padding(.bottom, showBottom ? 8 : 14)
+                            .padding(.horizontal, 12)
+                    }
                     if showBottom {
                         VStack(spacing: 0) {
                             if hasGallery && spaceForGallery { barDivider(.thumbnails); gallery }
@@ -184,11 +200,11 @@ struct ViewerRoot: View {
                                     immersionButton
                                 }.frame(maxWidth: .infinity).frame(height: settings[.bottom])
                             } else { footer }
-                        }.background(.regularMaterial)
+                        }.whiteseeGlass(cornerRadius: 0, bordered: false)
                     }
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height)
-                .animation(.easeOut(duration: 0.12), value: reveal.visible)
+                .animation(.easeOut(duration: 0.07), value: reveal.visible)
         }
     }
 
@@ -401,19 +417,58 @@ struct ExportView: View {
     @ObservedObject var model: ViewerModel
     let batch: Bool
     @State private var kind = ExportKind.png
+    @State private var mediaTarget = MediaConversionTarget.png
     @State private var quality = 0.9
     @State private var maxLength = 0
+    @State private var gifFPS = 15
+    @State private var videoDuration = 3.0
+    private var isMotionSource: Bool { !batch && (model.isVideo || model.livePhotoVideoURL != nil) }
+    private var availableTargets: [MediaConversionTarget] {
+        isMotionSource ? MediaConversionTarget.motionTargets : MediaConversionTarget.imageTargets
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Label(batch ? "批量转换与缩放" : "导出图片副本", systemImage: "square.and.arrow.up").font(.title2.bold())
-            Text(batch ? "处理当前列表中的 \(model.items.count) 张图片，原图保持不变。批量导出使用原图，不套用当前图片的预览调整。" : "将当前画面与预览调整保存为新的图片。").font(.callout).foregroundStyle(.secondary)
-            Picker("输出格式", selection: $kind) { ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) } }
-            if kind == .jpeg || kind == .heic { HStack { Text("质量"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) } }
-            HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
-            if kind == .jpeg { Text("透明区域会填充为白色。").font(.caption).foregroundStyle(.secondary) }
-            if model.exporting { HStack { ProgressView().controlSize(.small); Text(batch ? model.batchProgress : "正在导出…").font(.caption).lineLimit(1) } }
-            HStack { Button("取消") { if batch { model.showBatch = false } else { model.showExport = false } }.disabled(model.exporting); Spacer(); Button(batch ? "选择目标文件夹…" : "选择保存位置…") { if batch { model.batchExport(kind: kind, quality: quality, maxLength: maxLength) } else { model.export(kind: kind, quality: quality, maxLength: maxLength) } }.buttonStyle(.borderedProminent).disabled(model.exporting || maxLength < 0) }
-        }.padding(26).frame(width: 470).interactiveDismissDisabled(model.exporting)
+        VStack(alignment: .leading, spacing: 18) {
+            Label(batch ? "批量转换与缩放" : (isMotionSource ? "视频 / 实况转换" : "格式转换与导出"), systemImage: "square.and.arrow.up").font(.title2.bold())
+            Text(batch ? "处理当前列表中的 \(model.items.count) 张图片，原图保持不变。批量导出使用原图，不套用当前图片的预览调整。" : (isMotionSource ? "可将视频或实况照片转换为 GIF 动图、MP4/MOV 视频、当前画面帧或实况配对组。" : "将当前画面与预览调整导出为其他图片格式或生成 MP4 短视频。")).font(.callout).foregroundStyle(.secondary)
+
+            if batch {
+                Picker("输出格式", selection: $kind) { ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) } }
+                if kind == .jpeg || kind == .heic { HStack { Text("质量"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) } }
+                HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
+                if kind == .jpeg { Text("透明区域会填充为白色。").font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Picker("目标格式", selection: $mediaTarget) {
+                    ForEach(availableTargets) { Text($0.rawValue).tag($0) }
+                }
+                if [.jpeg, .heic, .frameJPEG, .livePair].contains(mediaTarget) {
+                    HStack { Text("画质"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) }
+                }
+                if mediaTarget == .animatedGIF {
+                    HStack { Text("GIF 帧率"); Slider(value: Binding(get: { Double(gifFPS) }, set: { gifFPS = Int($0) }), in: 4...24, step: 1); Text("\(gifFPS) fps").monospacedDigit().frame(width: 55) }
+                }
+                if mediaTarget == .imageToMP4 {
+                    HStack { Text("生成时长"); Slider(value: $videoDuration, in: 1...15, step: 0.5); Text("\(videoDuration, specifier: "%.1f") 秒").monospacedDigit().frame(width: 55) }
+                }
+                HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
+            }
+
+            if model.exporting { HStack { ProgressView().controlSize(.small); Text(batch ? model.batchProgress : "正在转换导出…").font(.caption).lineLimit(1) } }
+            HStack {
+                Button("取消") { if batch { model.showBatch = false } else { model.showExport = false } }.disabled(model.exporting)
+                Spacer()
+                Button(batch || mediaTarget == .livePair ? "选择目标文件夹…" : "选择保存位置…") {
+                    if batch { model.batchExport(kind: kind, quality: quality, maxLength: maxLength) }
+                    else { model.exportMedia(target: mediaTarget, quality: quality, maxLength: maxLength, fps: gifFPS, duration: videoDuration) }
+                }.buttonStyle(.borderedProminent).disabled(model.exporting || maxLength < 0)
+            }
+        }
+        .padding(26)
+        .frame(width: 480)
+        .interactiveDismissDisabled(model.exporting)
+        .onAppear {
+            mediaTarget = isMotionSource ? .animatedGIF : .png
+        }
     }
 }
 

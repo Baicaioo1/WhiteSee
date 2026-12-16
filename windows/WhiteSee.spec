@@ -3,11 +3,29 @@ from PyInstaller.utils.hooks import collect_dynamic_libs
 from PyInstaller.utils.hooks import collect_submodules
 
 binaries = []
-hiddenimports = ['picview.ui.assoc_dialog', 'picview.core.crop_engine', 'picview.ui.crop_bar', 'picview.ui.export_dialog', 'pillow_heif', 'rawpy', 'psd_tools', 'send2trash', 'numpy', 'PIL.ExifTags']
+hiddenimports = [
+    'picview.ui.assoc_dialog',
+    'picview.core.crop_engine',
+    'picview.core.media_engine',
+    'picview.core.updater',
+    'picview.ui.crop_bar',
+    'picview.ui.export_dialog',
+    'picview.ui.video_bar',
+    'picview.ui.update_dialog',
+    'PySide6.QtMultimedia',
+    'pillow_heif',
+    'rawpy',
+    'psd_tools',
+    'send2trash',
+    'numpy',
+    'PIL.ExifTags',
+]
 binaries += collect_dynamic_libs('winrt')
 binaries += collect_dynamic_libs('pillow_heif')
 binaries += collect_dynamic_libs('rawpy')
+binaries += collect_dynamic_libs('av')
 hiddenimports += collect_submodules('winrt')
+hiddenimports += collect_submodules('av')
 
 
 a = Analysis(
@@ -19,7 +37,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtPdf', 'PySide6.Qt3DCore', 'PySide6.QtMultimedia', 'PySide6.QtSql', 'PySide6.QtTest', 'tkinter'],
+    excludes=['PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtPdf', 'PySide6.Qt3DCore', 'PySide6.QtSql', 'PySide6.QtTest', 'tkinter'],
     noarchive=False,
     optimize=0,
 )

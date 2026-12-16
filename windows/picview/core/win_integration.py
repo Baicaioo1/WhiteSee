@@ -9,12 +9,13 @@ import sys
 import winreg
 from pathlib import Path
 
-from .folder_scanner import SUPPORTED_EXTENSIONS
+from .folder_scanner import SUPPORTED_EXTENSIONS, VIDEO_EXTENSIONS
 
 APP_NAME = "WhiteSee"
 PROG_ID = "WhiteSee.ImageFile"
+VIDEO_PROG_ID = "WhiteSee.VideoFile"
 
-# Categorized image extensions for user-friendly selection UI
+# Categorized media extensions for user-friendly selection UI
 FORMAT_GROUPS: list[tuple[str, str, list[str]]] = [
     (
         "common",
@@ -25,6 +26,11 @@ FORMAT_GROUPS: list[tuple[str, str, list[str]]] = [
         "modern",
         "现代 / 矢量 / 印刷格式",
         [".heic", ".heif", ".avif", ".svg", ".svgz", ".tif", ".tiff", ".qoi", ".tga", ".ppm", ".pgm", ".pbm", ".pnm"],
+    ),
+    (
+        "video",
+        "视频与实况格式",
+        [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv"],
     ),
     (
         "pro",
@@ -38,7 +44,7 @@ FORMAT_GROUPS: list[tuple[str, str, list[str]]] = [
     ),
 ]
 
-KEY_CHECK_EXTENSIONS = [".jpg", ".png", ".webp", ".gif", ".bmp", ".heic"]
+KEY_CHECK_EXTENSIONS = [".jpg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp4", ".mov"]
 
 # Windows DWM attributes
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -161,19 +167,50 @@ def _cleanup_legacy_picview() -> None:
                 pass
 
 
+def _prog_id_for_ext(ext: str) -> str:
+    return VIDEO_PROG_ID if ext.lower() in VIDEO_EXTENSIONS else PROG_ID
+
+
+def _ensure_open_with_list(ext: str, exe_label: str) -> None:
+    """Add exe_label into Explorer FileExts/<ext>/OpenWithList so it immediately shows in '打开方式'."""
+    owl_key = rf"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\OpenWithList"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, owl_key) as k:
+        existing: dict[str, str] = {}
+        mru = ""
+        idx = 0
+        while True:
+            try:
+                name, val, _ = winreg.EnumValue(k, idx)
+                idx += 1
+                if name.lower() == "mrulist":
+                    mru = str(val)
+                elif len(name) == 1 and name.isalpha():
+                    existing[name.lower()] = str(val)
+            except OSError:
+                break
+        if any(v.lower() == exe_label.lower() for v in existing.values()):
+            return
+        letter = next((c for c in "abcdefghijklmnopqrstuvwxyz" if c not in existing), None)
+        if letter:
+            winreg.SetValueEx(k, letter, 0, winreg.REG_SZ, exe_label)
+            if letter not in mru:
+                winreg.SetValueEx(k, "MRUList", 0, winreg.REG_SZ, letter + mru)
+
+
 def is_registered_to_current_exe() -> bool:
     """Check if WhiteSee is already registered in HKCU pointing to the exact current executable path."""
     if sys.platform != "win32":
         return True
     try:
         _, expected_cmd, _ = _resolve_executable_and_icon()
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            rf"Software\Classes\{PROG_ID}\shell\open\command",
-        ) as k:
-            val, _ = winreg.QueryValueEx(k, "")
-            if str(val).strip().lower() != expected_cmd.strip().lower():
-                return False
+        for pid in (PROG_ID, VIDEO_PROG_ID):
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                rf"Software\Classes\{pid}\shell\open\command",
+            ) as k:
+                val, _ = winreg.QueryValueEx(k, "")
+                if str(val).strip().lower() != expected_cmd.strip().lower():
+                    return False
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.jpg\OpenWithProgids",
@@ -227,38 +264,40 @@ def register_file_associations(
                 winreg.SetValueEx(k, "", 0, winreg.REG_SZ, exe_path)
                 winreg.SetValueEx(k, "Path", 0, winreg.REG_SZ, exe_dir)
 
-        # 2. Right-click on any image file via SystemFileAssociations\image
-        base_img = rf"Software\Classes\SystemFileAssociations\image\shell\{APP_NAME}"
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_img) as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"使用 {APP_NAME} 打开")
-            winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_spec)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_img + r"\command") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
+        # 2. Right-click on any image or video file via SystemFileAssociations
+        for media_kind in ("image", "video"):
+            base_media = rf"Software\Classes\SystemFileAssociations\{media_kind}\shell\{APP_NAME}"
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_media) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"使用 {APP_NAME} 打开")
+                winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_spec)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_media + r"\command") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
 
-        # 3. Right-click on folders to browse all images
+        # 3. Right-click on folders to browse all images & videos
         base_dir = rf"Software\Classes\Directory\shell\{APP_NAME}"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_dir) as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"使用 {APP_NAME} 浏览图片")
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"使用 {APP_NAME} 浏览媒体")
             winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_spec)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_dir + r"\command") as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
 
-        # 4. ProgID with full Application & FriendlyAppName metadata
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"{APP_NAME} 图片")
-            winreg.SetValueEx(k, "FriendlyTypeName", 0, winreg.REG_SZ, f"{APP_NAME} 图片")
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\DefaultIcon") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, icon_spec)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\Application") as k:
-            winreg.SetValueEx(k, "ApplicationName", 0, winreg.REG_SZ, APP_NAME)
-            winreg.SetValueEx(k, "ApplicationDescription", 0, winreg.REG_SZ, f"{APP_NAME} 极简看图软件")
-            winreg.SetValueEx(k, "ApplicationCompany", 0, winreg.REG_SZ, APP_NAME)
-            winreg.SetValueEx(k, "ApplicationIcon", 0, winreg.REG_SZ, icon_spec)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\shell\open") as k:
-            winreg.SetValueEx(k, "FriendlyAppName", 0, winreg.REG_SZ, APP_NAME)
-            winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_spec)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}\shell\open\command") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
+        # 4. ProgIDs for Images and Videos with full Application & FriendlyAppName metadata
+        for pid, type_desc in ((PROG_ID, f"{APP_NAME} 图片"), (VIDEO_PROG_ID, f"{APP_NAME} 视频")):
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{pid}") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, type_desc)
+                winreg.SetValueEx(k, "FriendlyTypeName", 0, winreg.REG_SZ, type_desc)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{pid}\DefaultIcon") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, icon_spec)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{pid}\Application") as k:
+                winreg.SetValueEx(k, "ApplicationName", 0, winreg.REG_SZ, APP_NAME)
+                winreg.SetValueEx(k, "ApplicationDescription", 0, winreg.REG_SZ, f"{APP_NAME} 极简看图与视频播放")
+                winreg.SetValueEx(k, "ApplicationCompany", 0, winreg.REG_SZ, APP_NAME)
+                winreg.SetValueEx(k, "ApplicationIcon", 0, winreg.REG_SZ, icon_spec)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{pid}\shell\open") as k:
+                winreg.SetValueEx(k, "FriendlyAppName", 0, winreg.REG_SZ, APP_NAME)
+                winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon_spec)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{pid}\shell\open\command") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, cmd)
 
         # 5. Applications\WhiteSee.exe entry + SupportedTypes
         app_exe_label = exe_name if exe_name.lower() == "whitesee.exe" else "WhiteSee.exe"
@@ -281,29 +320,30 @@ def register_file_associations(
         cap_key = rf"Software\{APP_NAME}\Capabilities"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, cap_key) as k:
             winreg.SetValueEx(k, "ApplicationName", 0, winreg.REG_SZ, APP_NAME)
-            winreg.SetValueEx(k, "ApplicationDescription", 0, winreg.REG_SZ, f"{APP_NAME} 极简看图软件")
+            winreg.SetValueEx(k, "ApplicationDescription", 0, winreg.REG_SZ, f"{APP_NAME} 极简看图与视频播放")
             winreg.SetValueEx(k, "ApplicationIcon", 0, winreg.REG_SZ, icon_spec)
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, cap_key + r"\FileAssociations")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, cap_key + r"\FileAssociations") as k:
             for ext in exts:
-                winreg.SetValueEx(k, ext, 0, winreg.REG_SZ, PROG_ID)
+                winreg.SetValueEx(k, ext, 0, winreg.REG_SZ, _prog_id_for_ext(ext))
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\RegisteredApplications") as k:
             winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, cap_key)
 
-        # 7. Per-extension Classes\<ext> AND Explorer\FileExts\<ext>\OpenWithProgids
-        #    (Writing Explorer\FileExts\<ext>\OpenWithProgids ensures immediate visibility in Win11 '打开方式 ▸'!)
+        # 7. Per-extension Classes\<ext>, OpenWithProgids, AND OpenWithList (read-only UserChoice respected)
         for ext in exts:
+            pid = _prog_id_for_ext(ext)
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{ext}") as k:
                 if set_default_progid:
-                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, PROG_ID)
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, pid)
             with winreg.CreateKey(
                 winreg.HKEY_CURRENT_USER, rf"Software\Classes\{ext}\OpenWithProgids"
             ) as k:
-                winreg.SetValueEx(k, PROG_ID, 0, winreg.REG_NONE, b"")
+                winreg.SetValueEx(k, pid, 0, winreg.REG_NONE, b"")
 
             fe_base = rf"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}"
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, fe_base + r"\OpenWithProgids") as k:
-                winreg.SetValueEx(k, PROG_ID, 0, winreg.REG_NONE, b"")
+                winreg.SetValueEx(k, pid, 0, winreg.REG_NONE, b"")
+            _ensure_open_with_list(ext, app_exe_label)
 
         # 8. Refresh Shell MuiCache FriendlyAppName
         try:
@@ -341,8 +381,10 @@ def unregister_context_menu_and_openwith() -> tuple[bool, str]:
     try:
         _cleanup_legacy_picview()
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\SystemFileAssociations\image\shell\{APP_NAME}")
+        _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\SystemFileAssociations\video\shell\{APP_NAME}")
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\Directory\shell\{APP_NAME}")
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{PROG_ID}")
+        _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{VIDEO_PROG_ID}")
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, r"Software\Classes\Applications\WhiteSee.exe")
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths\WhiteSee.exe")
         _delete_reg_tree(winreg.HKEY_CURRENT_USER, rf"Software\{APP_NAME}")
@@ -361,11 +403,12 @@ def unregister_context_menu_and_openwith() -> tuple[bool, str]:
                 rf"Software\Classes\{ext}\OpenWithProgids",
                 rf"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\OpenWithProgids",
             ):
-                try:
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base, 0, winreg.KEY_SET_VALUE) as k:
-                        winreg.DeleteValue(k, PROG_ID)
-                except OSError:
-                    pass
+                for pid in (PROG_ID, VIDEO_PROG_ID):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base, 0, winreg.KEY_SET_VALUE) as k:
+                            winreg.DeleteValue(k, pid)
+                    except OSError:
+                        pass
             try:
                 with winreg.OpenKey(
                     winreg.HKEY_CURRENT_USER,
@@ -374,7 +417,7 @@ def unregister_context_menu_and_openwith() -> tuple[bool, str]:
                     winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE,
                 ) as k:
                     cur, _ = winreg.QueryValueEx(k, "")
-                    if cur == PROG_ID:
+                    if cur in (PROG_ID, VIDEO_PROG_ID):
                         winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "")
             except OSError:
                 pass
@@ -395,16 +438,17 @@ def is_context_menu_registered() -> bool:
         return False
 
 
-def get_default_viewer_status() -> tuple[bool, list[str], list[str]]:
-    """Inspect Windows UserChoice / Classes for key image extensions.
+def get_default_viewer_status(extensions: list[str] | set[str] | None = None) -> tuple[bool, list[str], list[str]]:
+    """Inspect Windows UserChoice / Classes for target extensions.
 
     Returns (is_registered_in_openwith, default_exts, non_default_exts).
     """
     reg_ok = is_context_menu_registered()
     default_exts: list[str] = []
     other_exts: list[str] = []
+    targets = list(extensions) if extensions is not None else KEY_CHECK_EXTENSIONS
 
-    for ext in KEY_CHECK_EXTENSIONS:
+    for ext in targets:
         prog = ""
         try:
             with winreg.OpenKey(
@@ -421,7 +465,7 @@ def get_default_viewer_status() -> tuple[bool, list[str], list[str]]:
             except OSError:
                 prog = ""
 
-        if PROG_ID.lower() in prog.lower() or "whitesee" in prog.lower():
+        if "whitesee" in prog.lower():
             default_exts.append(ext)
         else:
             other_exts.append(ext)

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.config import AppConfig
-from ..core.folder_scanner import SUPPORTED_EXTENSIONS
+from ..core.folder_scanner import IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS
 from ..core.win_integration import (
     FORMAT_GROUPS,
     apply_windows_dwm_style,
@@ -117,8 +117,10 @@ class FileAssociationDialog(QDialog):
         b_lay.addWidget(self.lbl_status)
 
         self.lbl_hint = QLabel(
-            "说明：Windows 10/11 对 .jpg / .png 等默认关联受系统安全保护。点击下方「关联选中格式并设为系统默认」后，"
-            "会自动写入全部格式注册表并打开系统默认应用页，只需在顶部点击一次「设为默认值」即可完成全部格式接管。"
+            "关于为何未一键强改系统默认：Windows 10/11 对已占用扩展名（如 .jpg / .png / .mp4）的默认打开方式"
+            "实施内核级 UserChoice 签名保护（Win11 24H2 UCPD），任何第三方软件（即便管理员权限）均无法绕过系统保护直接修改。\n"
+            "使用方法：勾选下方格式后点击右下角「应用关联并打开系统默认页」，系统设置窗口弹出后点击顶部「设为默认值」按钮，"
+            "即可一次将此处注册的所有格式全部设为 WhiteSee 默认打开！"
         )
         self.lbl_hint.setWordWrap(True)
         self.lbl_hint.setStyleSheet("font-size: 11px; color: #93C5FD; background: transparent;")
@@ -133,10 +135,10 @@ class FileAssociationDialog(QDialog):
         preset_row.addWidget(lbl_sel)
 
         for text, mode in (
-            (f"全选所有格式 ({len(SUPPORTED_EXTENSIONS)}种)", "all"),
-            ("仅常见图片格式", "common"),
-            ("常见 + 现代格式", "common_modern"),
-            ("清空选择", "none"),
+            (f"全选全部 ({len(SUPPORTED_EXTENSIONS)}种)", "all"),
+            (f"全部图片 ({len(IMAGE_EXTENSIONS)}种)", "images"),
+            ("仅常见图片", "common"),
+            ("清空", "none"),
         ):
             btn = QPushButton(text)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -279,15 +281,14 @@ class FileAssociationDialog(QDialog):
 
     def _apply_preset(self, mode: str) -> None:
         common_set = set(FORMAT_GROUPS[0][2])
-        modern_set = set(FORMAT_GROUPS[1][2])
         for ext, chk in self._ext_checks.items():
             chk.blockSignals(True)
             if mode == "all":
                 chk.setChecked(True)
+            elif mode == "images":
+                chk.setChecked(ext in IMAGE_EXTENSIONS)
             elif mode == "common":
                 chk.setChecked(ext in common_set)
-            elif mode == "common_modern":
-                chk.setChecked(ext in common_set or ext in modern_set)
             else:
                 chk.setChecked(False)
             chk.blockSignals(False)
@@ -317,20 +318,22 @@ class FileAssociationDialog(QDialog):
         self.lbl_checked_count.setText(f"已选 {total_sel} / {len(self._ext_checks)} 种")
 
     def _refresh_status(self) -> None:
-        reg_ok, def_exts, other_exts = get_default_viewer_status()
-        if def_exts and len(def_exts) >= 4:
+        all_exts = sorted(self._ext_checks.keys())
+        reg_ok, def_exts, other_exts = get_default_viewer_status(all_exts)
+        total = len(all_exts)
+        if len(def_exts) >= max(4, total // 2):
             self.lbl_status.setText(
-                f"✅ WhiteSee 已注册到「打开方式」，且已是 {', '.join(def_exts)} 等格式的默认看图软件"
+                f"✅ WhiteSee 已注册全部 {total} 种格式，其中 {len(def_exts)}/{total} 种当前已为系统默认打开"
             )
             self.lbl_status.setStyleSheet("font-size: 13px; font-weight: 600; color: #4ADE80; background: transparent;")
         elif reg_ok:
-            def_part = f"（已默认接管：{', '.join(def_exts)}）" if def_exts else ""
+            def_part = f"（当前已有 {len(def_exts)}/{total} 种为系统默认）" if def_exts else f"（已注册 {total} 种到「打开方式」，系统默认待确认）"
             self.lbl_status.setText(
-                f"ℹ️ WhiteSee 已在右键菜单与「打开方式」中就绪{def_part}。如需接管全部默认双击打开，请点击右下角蓝色按钮。"
+                f"ℹ️ WhiteSee 已在右键与「打开方式」就绪{def_part}，点击右下角蓝钮后再点系统页顶部「设为默认值」。"
             )
             self.lbl_status.setStyleSheet("font-size: 13px; font-weight: 500; color: #FDE047; background: transparent;")
         else:
-            self.lbl_status.setText("⚠️ 当前电脑尚未关联 WhiteSee，请勾选格式后点击下方蓝色按钮完成关联。")
+            self.lbl_status.setText("⚠️ 当前电脑尚未完整注册 WhiteSee，请勾选格式后点击下方蓝色按钮。")
             self.lbl_status.setStyleSheet("font-size: 13px; font-weight: 500; color: #FCA5A5; background: transparent;")
 
     def _do_associate(self, open_default_ui: bool) -> None:

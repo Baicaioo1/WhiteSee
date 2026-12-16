@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ImageIO
 import CoreImage
 import PDFKit
@@ -42,10 +43,17 @@ enum ImageEngine {
     static func editingFormat(_ cg: CGImage) -> CIFormat { cg.bitsPerComponent > 8 ? .RGBA16 : .RGBA8 }
     static let thumbnails = NSCache<NSURL, NSImage>()
     static let extensions: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "icns", "svg", "pdf", "psd", "ai", "eps", "ps", "sketch", "jp2", "jxl", "dng", "cr2", "cr3", "nef", "nrw", "arw", "raf", "rw2", "orf", "pef", "srw", "raw", "exr", "hdr", "tga"]
+    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "avi"]
+    static let liveStillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
+
+    static func isVideo(_ url: URL) -> Bool {
+        videoExtensions.contains(url.pathExtension.lowercased())
+    }
 
     static func isSupported(_ url: URL) -> Bool {
-        if extensions.contains(url.pathExtension.lowercased()) { return true }
-        return UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+        let ext = url.pathExtension.lowercased()
+        if extensions.contains(ext) || videoExtensions.contains(ext) { return true }
+        return UTType(filenameExtension: ext)?.conforms(to: .image) == true
     }
 
     static func files(in folder: URL, recursive: Bool, filter: String = "") -> [URL] {
@@ -59,12 +67,28 @@ enum ImageEngine {
             guard isSupported(url), (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
             return allowed.isEmpty || allowed.contains(url.pathExtension.lowercased())
         }
-        let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        let rawMatches: [URL]
         if recursive {
             let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-            return (enumerator?.allObjects as? [URL] ?? []).filter(matches)
+            rawMatches = (enumerator?.allObjects as? [URL] ?? []).filter(matches)
+        } else {
+            let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            rawMatches = children.filter(matches)
         }
-        return children.filter(matches)
+        guard allowed.isEmpty else { return rawMatches }
+        var liveKeys = Set<String>()
+        for url in rawMatches where liveStillExtensions.contains(url.pathExtension.lowercased()) {
+            let dir = url.deletingLastPathComponent().path.lowercased()
+            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+            liveKeys.insert("\(dir)|\(stem)")
+        }
+        guard !liveKeys.isEmpty else { return rawMatches }
+        return rawMatches.filter { url in
+            guard url.pathExtension.lowercased() == "mov" else { return true }
+            let dir = url.deletingLastPathComponent().path.lowercased()
+            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+            return !liveKeys.contains("\(dir)|\(stem)")
+        }
     }
 
     static func details(_ url: URL, page: Int = 0) -> ImageDetails {
@@ -76,6 +100,18 @@ enum ImageEngine {
         let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         if let date = values?.creationDate { result.rows.append(("创建时间", formatter.string(from: date))) }
         if let date = values?.contentModificationDate { result.rows.append(("修改时间", formatter.string(from: date))) }
+        if isVideo(url) {
+            let asset = AVURLAsset(url: url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
+                result.width = cg.width
+                result.height = cg.height
+                result.rows.append(("原始像素", "\(cg.width) × \(cg.height)"))
+            }
+            result.rows.append(("媒体类型", "视频（支持按帧 / 按秒浏览与截帧）"))
+            return result
+        }
         if ["pdf", "ai"].contains(url.pathExtension.lowercased()), let doc = PDFDocument(url: url) {
             result.pages = doc.pageCount
             if let p = doc.page(at: page) { let rect = p.bounds(for: .mediaBox); result.width = Int(rect.width); result.height = Int(rect.height) }
@@ -111,6 +147,14 @@ enum ImageEngine {
     }
 
     static func baseImage(_ url: URL, page: Int = 0, maxDimension: Int? = nil) throws -> CGImage {
+        if isVideo(url) {
+            let asset = AVURLAsset(url: url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            if let maxDimension { gen.maximumSize = CGSize(width: maxDimension, height: maxDimension) }
+            if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) { return cg }
+            throw ViewerError.message("无法读取视频首帧（\(url.lastPathComponent)）。")
+        }
         if ["pdf", "ai"].contains(url.pathExtension.lowercased()), let doc = PDFDocument(url: url) {
             guard let pdfPage = doc.page(at: page) else { throw ViewerError.message("无法读取 PDF 页面。") }
             let rect = pdfPage.bounds(for: .mediaBox)
