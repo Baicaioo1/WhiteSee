@@ -169,7 +169,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         return true
     }
     @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "WhiteSee", .credits: NSAttributedString(string: "本地看图 · 实况视频 · 格式转换 · 桌面贴图 · 文字识别\nMac 内部测试通用版。")]) }
-    @objc func checkForUpdates() { if current == nil { newViewer() }; Task { await UpdateChecker.shared.checkForUpdates(manual: true) } }
+    @objc func checkForUpdates() { Task { await UpdateChecker.shared.checkForUpdates(manual: true) } }
     @objc func settings() { if current == nil { newViewer() }; current?.showSettings = true }
     @objc func newWindow() { newViewer() }
     @objc func openFile() { if current == nil { newViewer() }; current?.openPanel() }

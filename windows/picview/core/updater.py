@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -19,6 +20,14 @@ GITHUB_REPO = "Baicaioo1/WhiteSee"
 API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
+CURRENT_RELEASE_NOTES = (
+    "• 新增双端统一「软件更新」弹窗，自动过滤网页表格并清晰展示本次更新内容。\n"
+    "• 已升级到最新版或检查已是最新时，仍可随时在弹窗内查看当前版本的「本次更新内容」。\n"
+    "• 设置新增独立「软件更新」面板，支持一键「检查更新…」「查看本次更新内容」及恢复已忽略版本。\n"
+    "• 更新弹窗与设置双向同步「自动检查更新」与「不提示更新」开关，开启「不提示更新」后不再自动弹窗提醒，仍可随时手动检查。\n"
+    "• 修复设置窗口内检查更新时的反馈与弹窗层级体验。"
+)
+
 
 @dataclass
 class UpdateInfo:
@@ -28,12 +37,70 @@ class UpdateInfo:
     html_url: str
     setup_url: str
     portable_url: str
+    is_newer: bool = True
 
 
 def parse_version(tag: str) -> tuple[int, ...]:
     """Parse 'v1.11.0' or '1.11.0' into a comparable tuple of ints."""
     nums = [int(x) for x in re.findall(r"\d+", tag or "")]
     return tuple(nums) if nums else (0,)
+
+
+def _format_changelog_lines(text: str) -> str:
+    lines: list[str] = []
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            if lines and lines[-1] != "":
+                lines.append("")
+            continue
+        if any(
+            skip in line
+            for skip in (
+                "Download based on your OS",
+                "选择对应系统直接下载",
+                "Windows Setup x64",
+                "Windows Portable x64",
+                "macOS DMG",
+                "macOS PKG",
+            )
+        ):
+            break
+        line = re.sub(r"^#{1,6}\s+", "", line)
+        line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+        line = re.sub(r"^\s*[-*+]\s+", "• ", line)
+        lines.append(line)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def extract_clean_release_notes(raw_body: str, tag: str = "") -> str:
+    """Extract clean changelog notes from GitHub Release markdown or web HTML."""
+    raw = (raw_body or "").strip()
+    if raw:
+        m = re.search(
+            r"<!--\s*WHITESEE_CHANGELOG_START\s*-->(.*?)<!--\s*WHITESEE_CHANGELOG_END\s*-->",
+            raw,
+            re.S | re.I,
+        )
+        if m:
+            cleaned = _format_changelog_lines(html.unescape(re.sub(r"<[^>]+>", "", m.group(1))))
+            if cleaned:
+                return cleaned
+
+        no_table = re.sub(r"<table[\s\S]*?</table>", "\n", raw, flags=re.I)
+        with_breaks = re.sub(r"(?i)<br\s*/?>|</li>|</p>|</h[1-6]>", "\n", no_table)
+        with_bullets = re.sub(r"(?i)<li[^>]*>", "• ", with_breaks)
+        plain = html.unescape(re.sub(r"<[^>]+>", "", with_bullets))
+        # Prefer content following changelog heading if full release body was passed
+        sec = re.search(r"(?:本次更新内容[^\n]*\n)([\s\S]+)", plain)
+        candidate = sec.group(1) if sec else plain
+        cleaned = _format_changelog_lines(candidate)
+        if cleaned:
+            return cleaned
+
+    return f"WhiteSee {tag} 更新已发布。" if tag else "当前版本更新已发布。"
 
 
 def _fallback_asset_urls(tag: str) -> tuple[str, str]:
@@ -45,28 +112,37 @@ def _fallback_asset_urls(tag: str) -> tuple[str, str]:
     )
 
 
-def _check_via_web_redirect(timeout: float) -> UpdateInfo | None:
+def _check_via_web_redirect(current_version: str, timeout: float) -> UpdateInfo | None:
     req = urllib.request.Request(WEB_LATEST_URL, headers={"User-Agent": "WhiteSee-Updater"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         final_url = resp.geturl()
+        body_html = resp.read(256_000).decode("utf-8", errors="ignore")
     m = re.search(r"/releases/tag/([^/?#]+)", final_url)
     if not m:
         return None
     tag = m.group(1)
     ver = tag.lstrip("vV")
     setup_url, portable_url = _fallback_asset_urls(tag)
+    frag_m = re.search(
+        r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>([\s\S]*?)(?:<h[1-6][^>]*>\s*(?:Download based on your OS|安装说明)|</div>\s*</div>)',
+        body_html,
+        re.I,
+    )
+    raw_notes = frag_m.group(1) if frag_m else ""
+    notes = extract_clean_release_notes(raw_notes, tag=tag)
     return UpdateInfo(
         version=ver,
         tag=tag,
-        notes=f"发现新版本 {tag}（点击「浏览器打开发布页」或直接下载更新包查看完整说明）。",
+        notes=notes,
         html_url=final_url,
         setup_url=setup_url,
         portable_url=portable_url,
+        is_newer=parse_version(ver) > parse_version(current_version),
     )
 
 
-def check_for_updates(current_version: str, timeout: float = 10.0) -> UpdateInfo | None:
-    """Query latest GitHub Release and return UpdateInfo if remote version > current_version."""
+def fetch_latest_release(current_version: str, timeout: float = 10.0) -> UpdateInfo | None:
+    """Fetch latest GitHub Release info (even when remote <= current_version)."""
     info: UpdateInfo | None = None
     try:
         req = urllib.request.Request(
@@ -90,20 +166,26 @@ def check_for_updates(current_version: str, timeout: float = 10.0) -> UpdateInfo
                     setup_url = dl
                 elif low.endswith(".zip") and "portable" in low:
                     portable_url = dl
+            raw_body = str(payload.get("body") or "")
             info = UpdateInfo(
                 version=ver,
                 tag=tag,
-                notes=str(payload.get("body") or "").strip(),
+                notes=extract_clean_release_notes(raw_body, tag=tag),
                 html_url=str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/{tag}"),
                 setup_url=setup_url,
                 portable_url=portable_url,
+                is_newer=parse_version(ver) > parse_version(current_version),
             )
     except Exception:
-        info = _check_via_web_redirect(timeout)
+        info = _check_via_web_redirect(current_version, timeout)
 
-    if info is None:
-        return None
-    if parse_version(info.version) > parse_version(current_version):
+    return info
+
+
+def check_for_updates(current_version: str, timeout: float = 10.0) -> UpdateInfo | None:
+    """Query latest GitHub Release and return UpdateInfo only if remote version > current_version."""
+    info = fetch_latest_release(current_version, timeout=timeout)
+    if info is not None and info.is_newer:
         return info
     return None
 

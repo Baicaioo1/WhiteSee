@@ -94,6 +94,12 @@ final class ViewerSettings: ObservableObject {
     @Published var openingMode: String { didSet { defaults.set(openingMode, forKey: "openingMode") } }
     @Published var globalShortcut: String { didSet { defaults.set(globalShortcut, forKey: "globalShortcut"); GlobalHotKey.shared.register() } }
     @Published var autoCheckUpdates: Bool { didSet { defaults.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
+    @Published var suppressUpdatePrompts: Bool { didSet { defaults.set(suppressUpdatePrompts, forKey: "suppressUpdatePrompts") } }
+    @Published var ignoredUpdateVersion: String { didSet { defaults.set(ignoredUpdateVersion, forKey: "ignoredUpdateVersion") } }
+    var lastSeenVersion: String {
+        get { defaults.string(forKey: "lastSeenVersion") ?? "" }
+        set { defaults.set(newValue, forKey: "lastSeenVersion") }
+    }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         continueBrowsingEnabled = defaults.bool(forKey: "continueBrowsingEnabled")
@@ -118,6 +124,8 @@ final class ViewerSettings: ObservableObject {
         openingMode = defaults.string(forKey: "openingMode") ?? "single"
         globalShortcut = defaults.string(forKey: "globalShortcut") ?? "optionCommandN"
         autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
+        suppressUpdatePrompts = defaults.bool(forKey: "suppressUpdatePrompts")
+        ignoredUpdateVersion = defaults.string(forKey: "ignoredUpdateVersion") ?? ""
     }
     var folderToResume: URL? {
         guard continueBrowsingEnabled, let path = defaults.string(forKey: "lastFolder") else { return nil }

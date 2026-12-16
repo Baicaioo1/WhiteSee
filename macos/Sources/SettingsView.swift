@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case appearance, bars, browsing, associations, slideshow, pins, shortcuts, access, about
+    case appearance, bars, browsing, associations, slideshow, pins, shortcuts, access, updates, about
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .pins: return "贴图与剪贴板"
         case .shortcuts: return "快捷键"
         case .access: return "文件访问与授权"
+        case .updates: return "软件更新"
         case .about: return "关于 WhiteSee"
         }
     }
@@ -27,6 +28,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .pins: return "pin"
         case .shortcuts: return "keyboard"
         case .access: return "folder.badge.gearshape"
+        case .updates: return "arrow.triangle.2.circlepath"
         case .about: return "info.circle"
         }
     }
@@ -40,6 +42,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .pins: return "全局贴图快捷键与剪贴板访问"
         case .shortcuts: return "自定义看图、编辑和识别操作的按键"
         case .access: return "管理图片目录、检查访问状态与重新授权"
+        case .updates: return "检查新版本、查看本次更新内容与更新提醒偏好"
         case .about: return "版本与支持范围"
         }
     }
@@ -116,6 +119,7 @@ struct SettingsView: View {
                 model.showSettings = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { AppCoordinator.shared.showFileAccessGuide() }
             })
+        case .updates: updates
         case .about: about
         }
     }
@@ -227,25 +231,63 @@ struct SettingsView: View {
         }
     }
 
+    private var updates: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            GroupBox("更新提醒设置") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("当前版本：v\(version)").font(.callout.weight(.medium))
+                    Toggle("启动时自动检查更新", isOn: $settings.autoCheckUpdates)
+                    Toggle("不提示更新（关闭自动更新弹窗提醒）", isOn: $settings.suppressUpdatePrompts)
+                    Text("开启「不提示更新」后，启动与升级完成时都不会自动弹出更新窗口，您仍可随时点击下方按钮手动检查更新。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !settings.ignoredUpdateVersion.isEmpty {
+                        HStack {
+                            Text("已忽略版本：v\(settings.ignoredUpdateVersion)").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("恢复该版本提醒") { settings.ignoredUpdateVersion = "" }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
+            GroupBox("检查与本次更新内容") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button("检查更新…") {
+                            Task { await UpdateChecker.shared.checkForUpdates(manual: true) }
+                        }.buttonStyle(.borderedProminent)
+                        Button("弹出更新内容窗口") {
+                            UpdateChecker.shared.showCurrentReleaseNotes()
+                        }
+                        Spacer()
+                    }
+                    Divider()
+                    Text("WhiteSee v\(version) 本次更新内容").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(UpdateChecker.currentReleaseNotes)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
+        }
+    }
+
     private var about: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 16) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("WhiteSee").font(.title.bold())
-                    Text("\(version) · Mac 内部测试通用版").foregroundStyle(.secondary)
+                    Text("v\(version) · Mac 内部测试通用版").foregroundStyle(.secondary)
                 }
             }
             GroupBox("软件更新") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle("启动时自动检查 GitHub 新版本", isOn: $settings.autoCheckUpdates)
-                    HStack {
-                        Text("发现新版本时自动弹窗提醒并下载通用 .pkg 安装包，保留现有设置。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("检查更新…") {
-                            Task { await UpdateChecker.shared.checkForUpdates(manual: true) }
-                        }
+                HStack(spacing: 10) {
+                    Text("可检查新版本、查看本次更新内容或设置「不提示更新」。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("本次更新内容") { UpdateChecker.shared.showCurrentReleaseNotes() }
+                    Button("检查更新…") {
+                        Task { await UpdateChecker.shared.checkForUpdates(manual: true) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
