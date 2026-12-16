@@ -7,20 +7,22 @@ final class PassThroughVisualEffectView: NSVisualEffectView {
 
 struct VisualEffectBackdrop: NSViewRepresentable {
     let isLight: Bool
+    var blending: NSVisualEffectView.BlendingMode = .behindWindow
 
     func makeNSView(context: Context) -> PassThroughVisualEffectView {
         let view = PassThroughVisualEffectView()
-        view.blendingMode = .withinWindow
+        view.blendingMode = blending
         view.state = .active
-        view.isEmphasized = true
-        view.material = isLight ? .popover : .hudWindow
+        view.isEmphasized = false
+        view.material = isLight ? .popover : .underWindowBackground
         return view
     }
 
     func updateNSView(_ view: PassThroughVisualEffectView, context: Context) {
+        view.blendingMode = blending
         view.state = .active
-        view.isEmphasized = true
-        view.material = isLight ? .popover : .hudWindow
+        view.isEmphasized = false
+        view.material = isLight ? .popover : .underWindowBackground
     }
 }
 
@@ -29,15 +31,20 @@ struct WhiteSeeGlassModifier: ViewModifier {
     var cornerRadius: CGFloat = 0
     var bordered: Bool = true
     var capsule: Bool = false
+    var behindWindow: Bool = false
 
     func body(content: Content) -> some View {
         let isLight = colorScheme == .light
-        let tint = isLight
-            ? Color.white.opacity(0.62)
-            : Color(red: 0.082, green: 0.090, blue: 0.118).opacity(0.56)
-        let stroke = isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.15)
+        let tint = behindWindow
+            ? (isLight ? Color.white.opacity(0.08) : Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.12))
+            : (isLight ? Color.white.opacity(0.10) : Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.14))
+        let stroke = isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.22)
         let backdrop = ZStack {
-            VisualEffectBackdrop(isLight: isLight)
+            if behindWindow {
+                VisualEffectBackdrop(isLight: isLight, blending: .behindWindow)
+            } else {
+                Rectangle().fill(.ultraThinMaterial)
+            }
             tint
         }
         .allowsHitTesting(false)
@@ -71,11 +78,11 @@ struct WhiteSeeGlassModifier: ViewModifier {
 }
 
 extension View {
-    func whiteseeGlass(cornerRadius: CGFloat = 0, bordered: Bool = false) -> some View {
-        modifier(WhiteSeeGlassModifier(cornerRadius: cornerRadius, bordered: bordered, capsule: false))
+    func whiteseeGlass(cornerRadius: CGFloat = 0, bordered: Bool = false, behindWindow: Bool = false) -> some View {
+        modifier(WhiteSeeGlassModifier(cornerRadius: cornerRadius, bordered: bordered, capsule: false, behindWindow: behindWindow))
     }
 
     func whiteseeCapsuleGlass(bordered: Bool = true) -> some View {
-        modifier(WhiteSeeGlassModifier(cornerRadius: 0, bordered: bordered, capsule: true))
+        modifier(WhiteSeeGlassModifier(cornerRadius: 0, bordered: bordered, capsule: true, behindWindow: false))
     }
 }

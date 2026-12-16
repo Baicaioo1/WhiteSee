@@ -73,7 +73,7 @@ struct SettingsView: View {
                     }
                 }.listStyle(.sidebar).disabled(associations.applying)
                 Text("WhiteSee \(version)").font(.caption).foregroundStyle(.secondary).padding(20)
-            }.frame(width: 196).whiteseeGlass(cornerRadius: 0, bordered: false)
+            }.frame(width: 196).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
             Divider()
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 16) {
