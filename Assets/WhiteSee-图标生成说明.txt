@@ -1,0 +1,10 @@
+WhiteSee 1.7 图标
+生成方式：Codex 内置 imagegen，参考原图编辑；标准 ICNS 由 AppKit 等比缩放打包。
+最终项目文件：Assets/WhiteSee-AppIcon.png
+设计：白色圆角底板，主体放大，双层蓝色渐变照片卡片、山形和圆形太阳。
+
+主提示词：
+Edit the attached WhiteSee macOS app icon. Preserve the white rounded-square app tile and transparent area outside the tile, but completely redesign and ENLARGE the central photo symbol. The central graphic should occupy about 58% of the entire canvas width (about 70% of the white tile width), noticeably larger than the reference. Design a simple recognizable landscape/photo symbol using polished layered blue gradient shapes: deep royal blue through azure to cyan, with two softly overlapping photo cards, a small circular sun and two geometric mountain silhouettes. Visual language inspired by the dimensional layered gradient elegance of modern Microsoft Office suite icons, but an original image-viewer identity with NO letters, NO Office logo, NO text, NO badges. Keep the composition minimal, crisp, bold and legible at 32 pixels. Subtle soft depth shadows between layers, no heavy glossy effects. Perfectly centered. White tile approximately 84% of the full square canvas, generous regular outer transparent margins, smooth rounded corners, perfectly clean alpha edge with no stray pixels or texture/noise. One finished production app icon only, square PNG.
+
+边缘修订提示词：
+Clean up ONLY the outer silhouette and transparent background of this exact app icon. Preserve the large two blue gradient photo cards, sun, mountains, size, white tile and all composition exactly. The current alpha has scattered white scraps outside the white tile, ragged edges, and stray pixels; remove ALL of these. Deliver one perfectly smooth regular white rounded-square tile, centered on a truly empty transparent background. No jagged white fringe anywhere. The transparent perimeter must be completely clear. Retain the central blue azure/cyan gradient artwork unchanged. The white tile should have precision smooth continuous antialiased corners like a vector rounded rectangle. Square production PNG icon, no added elements.
