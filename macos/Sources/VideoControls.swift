@@ -73,10 +73,10 @@ struct VideoControls: View {
 
             Menu {
                 ForEach([Float(0.5), 1.0, 1.5, 2.0], id: \.self) { r in
-                    Button("\(r, specifier: "%g")x") { player.setRate(r) }
+                    Button("\(String(format: "%g", r))x") { player.setRate(r) }
                 }
             } label: {
-                Text("\(player.rate, specifier: "%g")x")
+                Text("\(String(format: "%g", player.rate))x")
                     .font(.system(size: 11, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)

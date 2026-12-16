@@ -945,8 +945,17 @@ final class ViewerModel: ObservableObject {
         }
     }
 
+    private func resolveExportCGImage(preferVideoFrame: Bool = true) async throws -> CGImage {
+        if preferVideoFrame && isShowingVideoPlayer {
+            return try await mediaPlayer.captureCurrentFrame()
+        }
+        if let cgImage { return cgImage }
+        if let currentURL { return try ImageEngine.baseImage(currentURL, page: page) }
+        throw ViewerError.message("当前没有可导出的画面。")
+    }
+
     func exportMedia(target: MediaConversionTarget, quality: Double, maxLength: Int, fps: Int, duration: Double) {
-        let edits = self.edits, preview = self.cgImage, current = self.currentURL, liveVid = self.livePhotoVideoURL
+        let edits = self.edits, current = self.currentURL, liveVid = self.livePhotoVideoURL
         let videoSrc = isVideo ? current : liveVid
         let stem = current?.deletingPathExtension().lastPathComponent ?? title
 
@@ -959,8 +968,7 @@ final class ViewerModel: ObservableObject {
             Task {
                 do {
                     guard let vid = videoSrc else { throw ViewerError.message("当前文件不包含实况或视频轨。") }
-                    let cover = isShowingVideoPlayer ? try await mediaPlayer.captureCurrentFrame() : (preview ?? (try current.map { try ImageEngine.baseImage($0) }))
-                    guard let coverCG = cover else { throw ViewerError.message("无法读取封面画面。") }
+                    let coverCG = try await resolveExportCGImage(preferVideoFrame: true)
                     let saved = try await MediaConverter.exportLivePair(image: coverCG, videoURL: vid, folder: folder, stem: "\(stem)-实况", quality: quality, maxLength: maxLength)
                     showExport = false; notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
                 } catch { self.error = error.localizedDescription }
@@ -977,37 +985,27 @@ final class ViewerModel: ObservableObject {
         Task {
             do {
                 switch target {
-                case .png:
-                    guard let cg = isShowingVideoPlayer ? try? await mediaPlayer.captureCurrentFrame() : preview else { throw ViewerError.message("没有可导出的画面。") }
+                case .png, .framePNG:
+                    let cg = try await resolveExportCGImage(preferVideoFrame: true)
                     try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .png, quality: quality, maxLength: maxLength)
                 case .jpeg, .frameJPEG:
-                    guard let cg = isShowingVideoPlayer ? try? await mediaPlayer.captureCurrentFrame() : preview else { throw ViewerError.message("没有可导出的画面。") }
+                    let cg = try await resolveExportCGImage(preferVideoFrame: true)
                     try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .jpeg, quality: quality, maxLength: maxLength)
-                case .framePNG:
-                    let cg: CGImage
-                    if isShowingVideoPlayer {
-                        cg = try await mediaPlayer.captureCurrentFrame()
-                    } else if let preview {
-                        cg = preview
-                    } else {
-                        throw ViewerError.message("无法读取帧")
-                    }
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .png, quality: quality, maxLength: maxLength)
                 case .heic:
-                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .heic, quality: quality, maxLength: maxLength)
+                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .heic, quality: quality, maxLength: maxLength)
                 case .tiff:
-                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .tiff, quality: quality, maxLength: maxLength)
+                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .tiff, quality: quality, maxLength: maxLength)
                 case .bmp:
-                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .bmp, quality: quality, maxLength: maxLength)
+                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .bmp, quality: quality, maxLength: maxLength)
                 case .pdf:
-                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .pdf, quality: quality, maxLength: maxLength)
+                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .pdf, quality: quality, maxLength: maxLength)
                 case .imageToMP4:
-                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
-                    let rendered = try ImageEngine.apply(edits, to: preview)
+                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
+                    let rendered = try ImageEngine.apply(edits, to: cg)
                     try await MediaConverter.imageToMP4(image: rendered, destination: output, durationSeconds: duration, maxEdge: maxLength)
                 case .videoMP4:
                     guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
