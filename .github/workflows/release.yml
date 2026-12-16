@@ -220,14 +220,17 @@ jobs:
 
       - name: Clean obsolete assets from Release
         if: needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          KEEP=$(ls -1 artifacts)
-          EXISTING=$(gh release view "${{ github.ref_name }}" --json assets --jq '.assets[].name')
-          for name in $EXISTING; do
-            if ! printf '%s\n' "$KEEP" | grep -Fxq "$name"; then
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          TAG="${{ github.ref_name }}"
+          gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            if [ ! -f "artifacts/$name" ]; then
               echo "Deleting obsolete asset: $name"
-              gh release delete-asset "${{ github.ref_name }}" "$name" --yes
+              gh release delete-asset "$TAG" "$name" -R "$REPO" --yes
             fi
           done
