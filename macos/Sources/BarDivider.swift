@@ -60,7 +60,7 @@ final class BarDividerView: NSView {
             settings[bar] = bar.standard
             return
         }
-        start = (event.locationInWindow.y, settings[bar])
+        start = (event.locationInWindow.y, CGFloat(settings[bar]))
         reveal?.beginResize(bar)
         needsDisplay = true
     }
