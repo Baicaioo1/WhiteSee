@@ -448,7 +448,7 @@ struct ExportView: View {
                     HStack { Text("GIF 帧率"); Slider(value: Binding(get: { Double(gifFPS) }, set: { gifFPS = Int($0) }), in: 4...24, step: 1); Text("\(gifFPS) fps").monospacedDigit().frame(width: 55) }
                 }
                 if mediaTarget == .imageToMP4 {
-                    HStack { Text("生成时长"); Slider(value: $videoDuration, in: 1...15, step: 0.5); Text("\(videoDuration, specifier: "%.1f") 秒").monospacedDigit().frame(width: 55) }
+                    HStack { Text("生成时长"); Slider(value: $videoDuration, in: 1...15, step: 0.5); Text("\(String(format: "%.1f", videoDuration)) 秒").monospacedDigit().frame(width: 55) }
                 }
                 HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
             }
