@@ -21,6 +21,7 @@ struct ViewerRoot: View {
     @ObservedObject private var updater = UpdateChecker.shared
     @State private var filterPopover = false
     @State private var filterDraft = ""
+    @State private var fitAnimationToken = 0
     @StateObject private var reveal = BarReveal()
     private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
     private var docked: Bool { !floating && !model.immersive }
@@ -29,11 +30,13 @@ struct ViewerRoot: View {
     private var showTop: Bool { model.barsPinned || reveal.visible == .top }
     private var showBottom: Bool { model.barsPinned || reveal.visible == .bottom || filterPopover }
     private var bottomHeight: CGFloat { settings[.bottom] + (hasGallery ? settings[.thumbnails] + 1 : 0) }
-    private var canvasBottomInset: CGFloat { (floating && showBottom) ? bottomHeight : 0 }
+    private var canvasTopInset: CGFloat { (floating && model.barsPinned) ? (settings[.top] + 1) : 0 }
+    private var canvasBottomInset: CGFloat { (floating && model.barsPinned) ? (bottomHeight + 1) : 0 }
+    private var barAnimation: Animation? { reveal.resizing == nil ? .easeOut(duration: 0.16) : nil }
 
     var body: some View {
         VStack(spacing: 0) {
-            if docked { header.whiteseeGlass(cornerRadius: 0, bordered: false); barDivider(.top) }
+            if docked { header.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true); barDivider(.top) }
             if let badge = model.windowPurpose.badge {
                 HStack(spacing: 10) {
                     Label(badge, systemImage: model.windowPurpose == .subject ? "wand.and.stars" : "macwindow.on.rectangle")
@@ -66,12 +69,21 @@ struct ViewerRoot: View {
             if model.cropping { CropControls(model: model); Divider() }
             HStack(spacing: 0) {
                 ZStack {
-                    CanvasHost(model: model, settings: settings, bottomInset: canvasBottomInset)
+                    CanvasHost(
+                        model: model,
+                        settings: settings,
+                        topInset: canvasTopInset,
+                        bottomInset: canvasBottomInset,
+                        animateToken: fitAnimationToken,
+                        resizingBars: reveal.resizing != nil
+                    )
                     if model.isShowingVideoPlayer {
                         AVPlayerSurface(player: model.mediaPlayer.player) {
                             model.mediaPlayer.togglePlay()
                         }
+                        .padding(.top, canvasTopInset)
                         .padding(.bottom, canvasBottomInset)
+                        .animation(.easeInOut(duration: 0.24), value: canvasTopInset + canvasBottomInset)
                     }
                     if !model.hasImage && !model.busy && !model.loadingImage { emptyState }
                     if model.busy {
@@ -80,7 +92,7 @@ struct ViewerRoot: View {
                     }
                     VStack {
                         Spacer()
-                        if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).whiteseeCapsuleGlass().padding(.bottom, 20 + canvasBottomInset).transition(.opacity) }
+                        if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).whiteseeCapsuleGlass().padding(.bottom, 20 + (floating && showBottom ? bottomHeight : 0)).transition(.opacity) }
                     }.allowsHitTesting(false)
                     if model.immersive && !floating {
                         VStack { HStack { Spacer(); Button { model.immersive = false } label: { Label("退出沉浸", systemImage: "rectangle.topthird.inset.filled") }.buttonStyle(.bordered).padding(16) }; Spacer() }
@@ -94,13 +106,24 @@ struct ViewerRoot: View {
                     }
                 }
                 .clipped()
-                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 300).whiteseeGlass(cornerRadius: 0, bordered: false) }
+                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 300).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
             }
-            if hasVideoBar && docked { VideoControls(model: model, player: model.mediaPlayer).padding(.vertical, 6) }
-            if hasGallery && docked { barDivider(.thumbnails); gallery.whiteseeGlass(cornerRadius: 0, bordered: false) }
-            if docked { barDivider(.bottom); footer.whiteseeGlass(cornerRadius: 0, bordered: false) }
+            if hasVideoBar && docked {
+                VideoControls(model: model, player: model.mediaPlayer)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+            }
+            if hasGallery && docked {
+                VStack(spacing: 0) {
+                    barDivider(.thumbnails)
+                    gallery.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if docked { barDivider(.bottom); footer.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .animation(barAnimation, value: hasGallery)
         .overlay { if floating { floatingControls } }
         .background {
             if floating {
@@ -113,7 +136,13 @@ struct ViewerRoot: View {
         // Let both canvas and edge tracking extend under the transparent native title bar.
         .ignoresSafeArea(.container, edges: floating ? .top : [])
         .onChange(of: floating) { _, _ in reveal.show(nil); model.barsPinned = false }
-        .onChange(of: model.barsPinned) { _, _ in reveal.show(nil) }
+        .onChange(of: hasGallery) { _, _ in
+            if reveal.resizing == nil { fitAnimationToken &+= 1 }
+        }
+        .onChange(of: model.barsPinned) { _, _ in
+            reveal.show(nil)
+            if reveal.resizing == nil { fitAnimationToken &+= 1 }
+        }
         .onChange(of: model.inspector) { _, tab in
             if floating && !model.barsPinned { reveal.show(tab == nil ? nil : .right, briefly: tab != nil) }
         }
@@ -155,31 +184,36 @@ struct ViewerRoot: View {
             .zIndex(2)
     }
 
-    // Overlay only the revealed controls. Hover never changes the size or origin of ImageCanvas.
+    // Overlay revealed controls; unpinned hover never resizes ImageCanvas, while pinned bars reserve top & bottom insets smoothly.
     private var floatingControls: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 760
             let spaceForGallery = geometry.size.height > bottomHeight + settings[.top] + 48
+            let glassBehindWindow = model.barsPinned && model.zoom == nil
             ZStack(alignment: .trailing) {
                 if model.inspector != nil && (model.barsPinned || reveal.visible == .right) {
                     InspectorView(model: model)
                         .frame(width: min(300, geometry.size.width))
-                        .whiteseeGlass(cornerRadius: 0, bordered: false)
+                        .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
                         .padding(.top, showTop ? settings[.top] + 1 : 0)
                         .padding(.bottom, showBottom ? settings[.bottom] + (hasGallery && spaceForGallery ? settings[.thumbnails] + 1 : 0) : 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 VStack(spacing: 0) {
                     if showTop {
-                        Group {
-                            if compact {
-                                HStack {
-                                    Spacer()
-                                    ToolButton(symbol: "folder", help: "打开图片") { model.openPanel() }
-                                    ToolButton(symbol: "gearshape", help: "设置") { model.showSettings = true }
-                                }.padding(.trailing, 10).frame(height: settings[.top])
-                            } else { header }
-                        }.whiteseeGlass(cornerRadius: 0, bordered: false)
-                        barDivider(.top)
+                        VStack(spacing: 0) {
+                            Group {
+                                if compact {
+                                    HStack {
+                                        Spacer()
+                                        ToolButton(symbol: "folder", help: "打开图片") { model.openPanel() }
+                                        ToolButton(symbol: "gearshape", help: "设置") { model.showSettings = true }
+                                    }.padding(.trailing, 10).frame(height: settings[.top])
+                                } else { header }
+                            }.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
+                            barDivider(.top)
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     Spacer(minLength: 0)
                     if hasVideoBar {
@@ -189,7 +223,13 @@ struct ViewerRoot: View {
                     }
                     if showBottom {
                         VStack(spacing: 0) {
-                            if hasGallery && spaceForGallery { barDivider(.thumbnails); gallery }
+                            if hasGallery && spaceForGallery {
+                                VStack(spacing: 0) {
+                                    barDivider(.thumbnails)
+                                    gallery
+                                }
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
                             barDivider(.bottom)
                             if compact {
                                 HStack(spacing: 4) {
@@ -200,11 +240,19 @@ struct ViewerRoot: View {
                                     immersionButton
                                 }.frame(maxWidth: .infinity).frame(height: settings[.bottom])
                             } else { footer }
-                        }.whiteseeGlass(cornerRadius: 0, bordered: false)
+                        }
+                        .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-            }.frame(width: geometry.size.width, height: geometry.size.height)
-                .animation(.easeOut(duration: 0.07), value: reveal.visible)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+            .animation(barAnimation, value: showTop)
+            .animation(barAnimation, value: showBottom)
+            .animation(barAnimation, value: reveal.visible)
+            .animation(barAnimation, value: model.barsPinned)
+            .animation(barAnimation, value: hasGallery)
         }
     }
 

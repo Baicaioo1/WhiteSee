@@ -366,6 +366,20 @@ class InfoPanel(QWidget):
         self._body_lay.insertWidget(self._body_lay.count() - 1, card)
         card.show()
 
+    def show_empty_state(self) -> None:
+        self.histogram.set_data(None)
+        self._hist_card.setVisible(False)
+        self._clear_cards()
+        self._add_card(
+            "提示",
+            [("状态", "打开图片或视频后，将自动读取 RGB 直方图与 EXIF 信息")],
+        )
+        self.btn_reveal.setEnabled(False)
+        self.btn_copy_path.setEnabled(False)
+        self._body.adjustSize()
+        self._body.updateGeometry()
+        self.update()
+
     def update_metadata(
         self,
         meta: ImageMetadata,
@@ -374,6 +388,7 @@ class InfoPanel(QWidget):
     ) -> None:
         self.histogram.set_data(hist)
         self._hist_card.setVisible(hist is not None)
+        self.histogram.setVisible(hist is not None and self._hist_expanded)
         self._clear_cards()
 
         # Quick photography exposure pills if present
@@ -446,4 +461,6 @@ class InfoPanel(QWidget):
             self._add_card("文件路径", [("位置", meta.file_path)])
         self.btn_reveal.setEnabled(bool(meta.file_path))
         self.btn_copy_path.setEnabled(bool(meta.file_path))
+        self._body.adjustSize()
         self._body.updateGeometry()
+        self.update()

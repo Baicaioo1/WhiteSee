@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 if TYPE_CHECKING:
@@ -272,12 +273,17 @@ def compute_histogram(qimg: QImage) -> HistogramData | None:
         # Downsample large images to <= 640px for sub-millisecond computation
         sample = qimg
         if sample.width() > 640 or sample.height() > 640:
-            sample = sample.scaled(640, 640)
+            sample = sample.scaled(
+                640,
+                640,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
         rgb_img = sample.convertToFormat(QImage.Format.Format_RGB888)
         w, h = rgb_img.width(), rgb_img.height()
         bpl = rgb_img.bytesPerLine()
         ptr = rgb_img.constBits()
-        arr = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
+        arr = np.frombuffer(ptr, dtype=np.uint8)[: h * bpl].reshape((h, bpl))
         rgb = arr[:, : w * 3].reshape((h, w, 3))
 
         r_hist = np.bincount(rgb[:, :, 0].ravel(), minlength=256).astype(np.float32)

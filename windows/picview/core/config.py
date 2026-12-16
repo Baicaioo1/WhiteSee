@@ -129,6 +129,8 @@ class ConfigManager:
             # Do not read recent_files record at all when the feature is disabled
             if not filtered.get("enable_recent_files", True):
                 filtered.pop("recent_files", None)
+            # InfoPanel / histogram is strictly session-only and must never auto-open on launch
+            filtered["show_info_panel"] = False
             return AppConfig(**filtered)
         except Exception:
             return AppConfig()
@@ -136,6 +138,7 @@ class ConfigManager:
     def save(self) -> None:
         try:
             payload = asdict(self.data)
+            payload["show_info_panel"] = False
             if not self.data.enable_recent_files:
                 payload["recent_files"] = []
             self._path.write_text(

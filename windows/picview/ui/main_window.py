@@ -125,6 +125,7 @@ class PicViewMainWindow(QWidget):
         self._slideshow_active: bool = False
         self._toolbar_visible: bool = not self._cfg.auto_hide_ui
         self._temp_bar_pinned: bool = False
+        self._info_panel_open: bool = False
         self._hotkey_registered: bool = False
         self._hotkey_id: int = 0x5753
 
@@ -412,7 +413,7 @@ class PicViewMainWindow(QWidget):
                 self._cfg.sort_mode, self._cfg.sort_descending, self._cfg.recursive_scan
             )
         self.toolbar.btn_filmstrip.set_active(self._cfg.show_filmstrip)
-        self.toolbar.btn_info.set_active(self._cfg.show_info_panel)
+        self.toolbar.btn_info.set_active(self._info_panel_open)
         if not skip_recent:
             self._refresh_welcome_recent()
 
@@ -843,8 +844,6 @@ class PicViewMainWindow(QWidget):
             self._pending_path = first
             if self._cfg.show_filmstrip:
                 self.filmstrip.show()
-            if self._cfg.show_info_panel:
-                self.info_panel.show()
             self._layout_overlays()
             loaded = load_image_sync(first)
             self._cache.put_cached(first, loaded)
@@ -859,8 +858,6 @@ class PicViewMainWindow(QWidget):
         self._pending_path = norm
         if self._cfg.show_filmstrip:
             self.filmstrip.show()
-        if self._cfg.show_info_panel:
-            self.info_panel.show()
         self._layout_overlays()
 
         loaded = load_image_sync(norm)
@@ -1514,9 +1511,9 @@ class PicViewMainWindow(QWidget):
         else:
             if self._cfg.show_filmstrip:
                 self.filmstrip.show()
-            if self._cfg.show_info_panel:
+            if self._info_panel_open:
                 self.info_panel.show()
-                self._refresh_info_panel()
+                self._refresh_info_panel(force=True)
             if self.canvas.is_animated():
                 self.anim_bar.show()
             if self._active_video_path or self._live_video_path:
@@ -1580,16 +1577,17 @@ class PicViewMainWindow(QWidget):
     def toggle_info_panel(self, force: bool | None = None) -> None:
         cur_vis = self._is_info_visible()
         target = (not cur_vis) if force is None else force
+        self._info_panel_open = target
+        self._cfg.show_info_panel = False
         if target:
             self.info_panel.show()
+            self.info_panel.raise_()
         elif self._info_panel is not None:
             self._info_panel.hide()
-        self._cfg.show_info_panel = target
-        self._cfg_mgr.save()
         self.toolbar.btn_info.set_active(target)
-        if target:
-            self._refresh_info_panel()
         self._layout_overlays()
+        if target:
+            self._refresh_info_panel(force=True)
 
     def _on_filmstrip_size_committed(self, size: int) -> None:
         self._cfg.filmstrip_thumb_size = size
@@ -1603,12 +1601,17 @@ class PicViewMainWindow(QWidget):
         self._cfg.info_histogram_expanded = expanded
         self._cfg_mgr.save()
 
-    def _refresh_info_panel(self) -> None:
-        if not self._is_info_visible():
+    def _refresh_info_panel(self, force: bool = False) -> None:
+        if self._info_panel is None or (not force and not self._info_panel_open and not self._is_info_visible()):
             return
         from ..core.metadata import compute_histogram, extract_metadata
 
         qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull() and self._current_loaded is not None and not self._current_loaded.qimage.isNull():
+            qimg = self._current_loaded.qimage
+        if qimg.isNull() and not self._current_path:
+            self.info_panel.show_empty_state()
+            return
         fmt = self._current_loaded.format_label if self._current_loaded else ""
         meta = extract_metadata(self._current_path, qimg, fmt)
         hist = compute_histogram(qimg) if not qimg.isNull() else None
@@ -1832,6 +1835,12 @@ class PicViewMainWindow(QWidget):
         qimg = frame.toImage()
         if not qimg.isNull():
             self.canvas.set_video_frame(qimg, reset_view=False)
+            if (
+                (self._info_panel_open or self._is_info_visible())
+                and self._info_panel is not None
+                and self._info_panel.histogram._data is None
+            ):
+                self._refresh_info_panel(force=True)
 
     def _on_video_position(self, pos_ms: int) -> None:
         if self._video_bar is not None and self._video_bar.isVisible():

@@ -4,13 +4,30 @@ import SwiftUI
 struct CanvasHost: NSViewRepresentable {
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings: ViewerSettings
+    var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    var animateToken: Int = 0
+    var resizingBars: Bool = false
     func makeNSView(context: Context) -> ImageCanvas {
-        let view = ImageCanvas(); view.model = model; view.settings = settings; view.bottomContentInset = bottomInset; model.canvas = view; return view
+        let view = ImageCanvas()
+        view.model = model
+        view.settings = settings
+        view.topContentInset = topInset
+        view.bottomContentInset = bottomInset
+        view.resizingBars = resizingBars
+        view.lastAnimateToken = animateToken
+        model.canvas = view
+        return view
     }
     func updateNSView(_ view: ImageCanvas, context: Context) {
         view.settings = settings
+        view.resizingBars = resizingBars
+        if view.topContentInset != topInset { view.topContentInset = topInset }
         if view.bottomContentInset != bottomInset { view.bottomContentInset = bottomInset }
+        if view.lastAnimateToken != animateToken {
+            view.lastAnimateToken = animateToken
+            if !resizingBars { view.armFitAnimation() }
+        }
         view.refresh()
     }
     static func dismantleNSView(_ view: ImageCanvas, coordinator: ()) { view.model?.canvas = nil }
@@ -30,7 +47,12 @@ final class ImageCanvas: NSView {
     private var dragPoint: CGPoint?
     private var dragButton: Int?
     var isPanning: Bool { dragPoint != nil }
+    var topContentInset: CGFloat = 0 { didSet { if oldValue != topContentInset { needsLayout = true } } }
     var bottomContentInset: CGFloat = 0 { didSet { if oldValue != bottomContentInset { needsLayout = true } } }
+    var resizingBars: Bool = false
+    var lastAnimateToken: Int = 0
+    private var animateFitUntil: CFAbsoluteTime = 0
+    private var lastWindowOrigin: CGPoint?
     private var lastID: UUID?
     private var lastZoom: CGFloat?
     private var pinchAnchor: CGPoint?
@@ -44,11 +66,16 @@ final class ImageCanvas: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true; layer?.masksToBounds = true
+        imageView.wantsLayer = true
         imageView.imageScaling = .scaleAxesIndependently; imageView.animates = true
         addSubview(imageView)
         addSubview(textOverlay); textOverlay.canvas = self; textOverlay.isHidden = true
         addSubview(cropOverlay); cropOverlay.isHidden = true; cropOverlay.canvas = self
         registerForDraggedTypes([.fileURL, .tiff, .png])
+    }
+    func armFitAnimation() {
+        animateFitUntil = CFAbsoluteTimeGetCurrent() + 0.18
+        needsLayout = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override func viewDidMoveToWindow() {
@@ -71,7 +98,7 @@ final class ImageCanvas: NSView {
 
     private func syncImage(_ model: ViewerModel) {
         if lastID != model.imageID {
-            lastID = model.imageID; imageView.image = model.image; pan = .zero; pinchAnchor = nil; endPan()
+            lastID = model.imageID; imageView.layer?.removeAllAnimations(); imageView.image = model.image; animateFitUntil = 0; pan = .zero; pinchAnchor = nil; endPan()
         }
         if lastZoom != nil && model.zoom == nil { pan = .zero; pinchAnchor = nil; endPan() }
         lastZoom = model.zoom
@@ -85,7 +112,7 @@ final class ImageCanvas: NSView {
               bounds.width > 0, bounds.height > 0 else { return nil }
         if let zoom = model.zoom { return zoom }
         let width = max(1, bounds.width - 36) * backingScale / size.width
-        let availableHeight = max(1, bounds.height - bottomContentInset - 36)
+        let availableHeight = max(1, bounds.height - topContentInset - bottomContentInset - 36)
         let height = availableHeight * backingScale / size.height
         switch model.fitMode {
         case "width": return width
@@ -101,11 +128,12 @@ final class ImageCanvas: NSView {
         guard let model else { return }
         syncImage(model)
         guard let size = model.image?.size, let zoom = currentPixelZoom else {
-            imageView.frame = .zero; imageRect = .zero; needsDisplay = true; return
+            imageView.layer?.removeAllAnimations(); imageView.frame = .zero; imageRect = .zero; needsDisplay = true; return
         }
         let w = size.width * zoom / backingScale, h = size.height * zoom / backingScale
-        let appliedInset = model.zoom == nil ? bottomContentInset : 0
-        let viewportHeight = max(1, bounds.height - appliedInset)
+        let appliedTop = model.zoom == nil ? topContentInset : 0
+        let appliedBottom = model.zoom == nil ? bottomContentInset : 0
+        let viewportHeight = max(1, bounds.height - appliedTop - appliedBottom)
         func limit(_ offset: CGFloat, image: CGFloat, viewport: CGFloat) -> CGFloat {
             // The 24 pt drag inset must not shift a detail near the window edge when
             // shrinking. Keep just one display pixel reachable for manually zoomed images.
@@ -115,9 +143,41 @@ final class ImageCanvas: NSView {
         }
         pan.x = limit(pan.x, image: w, viewport: bounds.width)
         pan.y = limit(pan.y, image: h, viewport: viewportHeight)
-        let centerY = bounds.midY + appliedInset / 2
+        let centerY = appliedBottom + viewportHeight / 2
         let rect = CGRect(x: bounds.midX - w / 2 + pan.x, y: centerY - h / 2 + pan.y, width: w, height: h)
-        if imageRect != rect { imageRect = rect; imageView.frame = rect; needsDisplay = true }
+        let currentOrigin = window != nil ? convert(CGPoint.zero, to: nil) : nil
+        if imageRect != rect {
+            let shouldAnimate = animateFitUntil > CFAbsoluteTimeGetCurrent()
+                && model.zoom == nil
+                && !imageRect.isEmpty
+                && !isPanning
+                && !resizingBars
+                && !(window?.inLiveResize ?? false)
+            let previousRect = imageRect
+            imageRect = rect
+            if shouldAnimate {
+                animateFitUntil = 0
+                if let prev = lastWindowOrigin, let cur = currentOrigin {
+                    let dx = cur.x - prev.x
+                    let dy = cur.y - prev.y
+                    if abs(dx) > 0.5 || abs(dy) > 0.5 {
+                        imageView.layer?.removeAllAnimations()
+                        imageView.frame = previousRect.offsetBy(dx: -dx, dy: -dy)
+                    }
+                }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.24
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    context.allowsImplicitAnimation = true
+                    imageView.animator().frame = rect
+                }
+            } else {
+                imageView.layer?.removeAllAnimations()
+                imageView.frame = rect
+            }
+            needsDisplay = true
+        }
+        lastWindowOrigin = currentOrigin
         if textOverlay.frame != bounds || textOverlay.imageRect != rect {
             textOverlay.frame = bounds; textOverlay.imageRect = rect; textOverlay.sync()
         }
@@ -194,6 +254,7 @@ final class ImageCanvas: NSView {
 
     private func beginPan(with event: NSEvent, button: Int) {
         guard model?.hasImage == true else { return }
+        animateFitUntil = 0
         layoutSubtreeIfNeeded()
         endPan()
         pinchAnchor = nil
@@ -236,6 +297,7 @@ final class ImageCanvas: NSView {
 
     func zoom(by factor: CGFloat, at point: CGPoint) {
         guard let model, factor.isFinite, factor > 0, point.x.isFinite, point.y.isFinite else { return }
+        animateFitUntil = 0
         syncImage(model)
         // Finish pending moves and resizes before finding the detail under this particular pointer.
         layoutSubtreeIfNeeded()
