@@ -81,8 +81,6 @@ jobs:
           mkdir -p release
           cp dist/*.dmg "release/WhiteSee-${VER}-macOS-Universal.dmg"
           cp dist/*.pkg "release/WhiteSee-${VER}-macOS-Universal.pkg"
-          cp dist/安装与授权说明.txt "release/README-macOS-zh-CN.txt"
-          (cd release && shasum -a 256 "WhiteSee-${VER}-macOS-Universal.dmg" "WhiteSee-${VER}-macOS-Universal.pkg" > SHA256SUMS-macos.txt)
           ls -la release
 
       - name: Upload macOS release artifacts
@@ -92,7 +90,7 @@ jobs:
           path: macos/release/*
 
   build-windows:
-    name: Build Windows Portable (.zip)
+    name: Build Windows Setup & Portable
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -118,7 +116,7 @@ jobs:
           $files = @('main.py', 'register_whitesee.py') + (Get-ChildItem -Path picview -Recurse -Filter '*.py' | ForEach-Object { $_.FullName })
           python -m py_compile @files
 
-      - name: Build Windows portable package
+      - name: Build Windows Setup EXE and Portable ZIP
         working-directory: windows
         shell: pwsh
         run: |
@@ -127,10 +125,18 @@ jobs:
           Copy-Item 'packaging/关联默认看图软件.bat' 'dist/WhiteSee/' -Force
           Copy-Item 'packaging/使用说明.txt' 'dist/WhiteSee/' -Force
           New-Item -ItemType Directory -Path 'release' -Force | Out-Null
-          $zipName = "WhiteSee-$ver-Windows-Portable.zip"
+          $zipName = "WhiteSee-$ver-Windows-x64-Portable.zip"
           Compress-Archive -Path 'dist/WhiteSee/*' -DestinationPath "release/$zipName" -Force
-          $hash = (Get-FileHash "release/$zipName" -Algorithm SHA256).Hash.ToLower()
-          Set-Content -Path 'release/SHA256SUMS-windows.txt' -Value "$hash  $zipName" -Encoding UTF8
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found' }
+          & $iscc "/DMyAppVersion=$ver" 'packaging\WhiteSee.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupName = "WhiteSee-$ver-Windows-x64-Setup.exe"
+          if (-not (Test-Path "release/$zipName") -or -not (Test-Path "release/$setupName")) {
+            throw 'Missing expected Windows release artifacts'
+          }
+          Get-ChildItem release
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -153,29 +159,75 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Create GitHub Release
+      - name: Generate release notes with download badges
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          BASE="https://github.com/Baicaioo1/WhiteSee/releases/download/${TAG}"
+          WIN_LOGO='data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4='
+          cat > release_body.md <<EOF
+          ## WhiteSee ${TAG}
+
+          一款兼具极简毛玻璃美学与高效交互的跨平台原生桌面看图软件（**macOS** 原生 Swift + **Windows** PySide6 双端整合，统一蓝山摄影卡片图标）。
+
+          ### Download based on your OS / 选择对应系统直接下载
+
+          <table>
+            <thead>
+              <tr>
+                <th align="left">OS</th>
+                <th align="left">Download（点击直接下载）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Windows</td>
+                <td>
+                  <a href="${BASE}/WhiteSee-${VER}-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat&logo=${WIN_LOGO}" height="24" alt="Windows Setup x64"></a><br>
+                  <a href="${BASE}/WhiteSee-${VER}-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat&logo=${WIN_LOGO}" height="24" alt="Windows Portable x64"></a>
+                </td>
+              </tr>
+              <tr>
+                <td>macOS</td>
+                <td>
+                  <a href="${BASE}/WhiteSee-${VER}-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Apple%20Silicon%20%26%20Intel-000000?style=flat&logo=apple&logoColor=white" height="24" alt="macOS DMG"></a><br>
+                  <a href="${BASE}/WhiteSee-${VER}-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Apple%20Silicon%20%26%20Intel-0A84FF?style=flat&logo=apple&logoColor=white" height="24" alt="macOS PKG"></a>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          ### 安装说明
+
+          - **Windows（64 位）**：推荐下载 **Setup x64（`.exe` 直装版）**，无需管理员权限即可安装并自动创建桌面快捷方式与右键「打开方式」；免安装用户可选 **Portable x64（绿色解压版）**，内置 `关联默认看图软件.bat` 一键设为系统默认应用。
+          - **macOS（15+ 通用版）**：**DMG** 或 **PKG** 均同时支持 Apple 芯片与 Intel Mac。当前为未公证的内部测试临时签名版本，首次打开如遇安全拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」。
+
+          ### 主要功能
+
+          - **无边框沉浸看图**：多策略窗口适应、鼠标中心平滑缩放、滚轮中键拖拽大图，支持工具栏自动隐藏（按 `Tab` 临时固定）与始终显示。
+          - **画布背景与透明棋盘格**：深色 / 浅色 / 自定义纯色画布，柔和浅灰、柔和深灰、经典对比 3 种棋盘格及小/中/大格子，导出 PNG 保留透明通道。
+          - **非破坏性裁剪与去透明边（`C`）**：8 手柄比例/像素裁剪、方向键微调、九宫格参考线、一键去除完全透明白边（保留极淡半透明阴影），支持多步撤销（`Ctrl+Z` / `⌘Z`）。
+          - **导出转换、桌面贴图与离线识别**：单图导出与批量等比缩放转换、桌面贴图与全局便签（`P` / `⌥⌘N` / `Ctrl+Alt+N`）、本机离线 OCR 识字、EXIF 参数与直方图、缩略图胶片条与网格画廊。
+          EOF
+
+      - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: WhiteSee ${{ github.ref_name }}
           files: artifacts/*
-          body: |
-            ## WhiteSee ${{ github.ref_name }}
+          body_path: release_body.md
 
-            一款兼具极简毛玻璃美学与高效交互的跨平台原生桌面看图软件（**macOS** 原生 Swift + **Windows** PySide6 双端整合版，统一蓝山摄影卡片图标）。
-
-            ### 安装包说明
-
-            - **macOS（macOS 15+，Apple 芯片与 Intel 通用）**
-              - 下载 `WhiteSee-*-macOS-Universal.dmg` 或 `.pkg` 安装包即可安装到「应用程序」。
-              - 当前为未公证的内部测试临时签名版本，首次打开如遇安全拦截，可在「系统设置 → 隐私与安全性」中选择「仍要打开」，详细授权说明见 `README-macOS-zh-CN.txt`。
-            - **Windows（Windows 10/11 64 位免安装绿色版）**
-              - 下载 `WhiteSee-*-Windows-Portable.zip` 解压后双击 `WhiteSee.exe` 即可使用（内置蓝山图标与独立 `_internal` 运行库）。
-              - 双击目录内的 `关联默认看图软件.bat` 可免管理员权限注册右键菜单、加入「打开方式」并设为系统默认看图应用。
-
-            ### 主要功能亮点
-
-            - **无边框沉浸看图与智能隐藏**：支持多策略窗口适应、鼠标中心平滑缩放、滚轮中键平移大图；工具栏支持自动隐藏（按 `Tab` 键临时固定，或切换为始终显示）。
-            - **画布背景与透明棋盘格**：支持深色 / 浅色 / 自定义纯色背景，提供柔和浅灰、柔和深灰、经典对比 3 种配色与小/中/大 3 档透明棋盘格，导出 PNG 自动保留透明通道。
-            - **非破坏性裁剪与一键去透明边（`C`）**：8 手柄自由与常用/自定义比例裁剪、方向键微调、九宫格辅助线，支持仅裁掉外围完全透明空白并保留半透明阴影，最多多步 `Ctrl+Z` / `⌘Z` 撤销。
-            - **单图导出与批量转换**：支持导出 PNG / JPEG / WebP / TIFF / BMP / PDF 副本，以及不覆盖原图的批量格式转换与等比缩放。
-            - **桌面贴图、便签与离线识字**：支持将当前图或剪贴板一键钉在桌面（`P` / 全局热键 `⌥⌘N` 或 `Ctrl+Alt+N`）或生成可编辑便签；内置本地离线 OCR 识字、EXIF 参数与 RGB/亮度直方图、底部胶片条与网格画廊。
+      - name: Clean obsolete assets from Release
+        if: needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          KEEP=$(ls -1 artifacts)
+          EXISTING=$(gh release view "${{ github.ref_name }}" --json assets --jq '.assets[].name')
+          for name in $EXISTING; do
+            if ! printf '%s\n' "$KEEP" | grep -Fxq "$name"; then
+              echo "Deleting obsolete asset: $name"
+              gh release delete-asset "${{ github.ref_name }}" "$name" --yes
+            fi
+          done

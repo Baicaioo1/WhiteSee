@@ -35,6 +35,17 @@ def main() -> int:
         except Exception:
             pass
 
+    if "--register-silent" in sys.argv:
+        from picview.core.win_integration import register_context_menu_and_openwith
+
+        register_context_menu_and_openwith()
+        return 0
+    if "--unregister-silent" in sys.argv:
+        from picview.core.win_integration import unregister_context_menu_and_openwith
+
+        unregister_context_menu_and_openwith()
+        return 0
+
     initial = _extract_initial_path(sys.argv)
     open_assoc_on_start = "--associate" in sys.argv
 

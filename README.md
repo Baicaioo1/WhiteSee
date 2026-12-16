@@ -2,6 +2,35 @@
 
 WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生桌面看图软件，目前已整合 **macOS**（Swift + AppKit + SwiftUI）与 **Windows**（Python + PySide6 / Qt6）双端代码，并统一版本号与「蓝山摄影卡片」应用图标。
 
+## Download based on your OS
+
+<table>
+  <thead>
+    <tr>
+      <th align="left">OS</th>
+      <th align="left">Download（点击直接下载 v1.10.1）</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Windows</td>
+      <td>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.10.1/WhiteSee-1.10.1-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Setup x64"></a><br>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.10.1/WhiteSee-1.10.1-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Portable x64"></a>
+      </td>
+    </tr>
+    <tr>
+      <td>macOS</td>
+      <td>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.10.1/WhiteSee-1.10.1-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Apple%20Silicon%20%26%20Intel-000000?style=flat&logo=apple&logoColor=white" height="24" alt="macOS DMG"></a><br>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.10.1/WhiteSee-1.10.1-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Apple%20Silicon%20%26%20Intel-0A84FF?style=flat&logo=apple&logoColor=white" height="24" alt="macOS PKG"></a>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+> 更多历史版本与完整说明见 [Releases](https://github.com/Baicaioo1/WhiteSee/releases)。Windows 提供 **Setup x64（`.exe` 直装版）** 与 **Portable x64（免安装便携版）**；macOS 提供 **Apple 芯片 & Intel 通用 `.dmg` / `.pkg`**。
+
 ## 仓库结构
 
 | 路径 | 说明 |
@@ -56,7 +85,7 @@ python -m venv .venv
 
 ## 自动发版工作流
 
-推送 `v*` 版本标签即可同时触发 GitHub Actions 中的 macOS 通用安装包（`.dmg` / `.pkg`）与 Windows 绿色便携版（`WhiteSee-<ver>-Windows-Portable.zip`）构建，并自动发布到同一个 GitHub Release：
+推送 `v*` 版本标签即可同时触发 GitHub Actions 中的 macOS 通用安装包（`.dmg` / `.pkg`）与 Windows 直装版/便携版（`Setup.exe` / `Portable.zip`）构建，并自动发布到同一个 GitHub Release：
 
 ```sh
 git tag v1.10.1
