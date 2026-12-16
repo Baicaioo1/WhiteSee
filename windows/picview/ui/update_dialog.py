@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtCore import QThread, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -20,15 +21,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.config import AppConfig
 from ..core.updater import (
+    CURRENT_RELEASE_NOTES,
+    GITHUB_REPO,
     UpdateInfo,
-    check_for_updates,
     download_file,
+    fetch_latest_release,
     launch_update_install,
     preferred_download_url,
 )
 from ..core.win_integration import apply_windows_dwm_style
 from .theme import get_app_icon
+
+LATEST_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 
 class UpdateCheckThread(QThread):
@@ -40,7 +46,7 @@ class UpdateCheckThread(QThread):
 
     def run(self) -> None:
         try:
-            info = check_for_updates(self._ver)
+            info = fetch_latest_release(self._ver)
             self.result_ready.emit(info, "")
         except Exception as exc:
             self.result_ready.emit(None, str(exc))
@@ -74,20 +80,33 @@ class _DownloadThread(QThread):
 
 
 class UpdateDialog(QDialog):
-    """Dark glass dialog displaying release notes & downloading/installing updates."""
+    """Dark glass update dialog displaying release notes, download controls, and auto/mute update toggles."""
 
     ignore_version_requested = Signal(str)
+    preferences_changed = Signal(bool, bool)
 
-    def __init__(self, current_version: str, info: UpdateInfo, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        current_version: str,
+        cfg: AppConfig,
+        info: UpdateInfo | None = None,
+        mode: str = "available",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._current_version = current_version
+        self._cfg = cfg
         self._info = info
+        self._mode = mode
+        self._error_msg = ""
+        self._closing = False
+        self._check_thread: UpdateCheckThread | None = None
         self._dl_thread: _DownloadThread | None = None
-        dl_url, self._is_setup = preferred_download_url(info)
-        self._dl_url = dl_url
+        self._dl_url = ""
+        self._is_setup = True
 
-        self.setWindowTitle("发现 WhiteSee 新版本")
         self.setWindowIcon(get_app_icon(64))
-        self.setFixedSize(480, 390)
+        self.setFixedSize(504, 478)
         self.setStyleSheet(
             """
             QDialog { background-color: #16181F; color: #EAECEF; }
@@ -95,10 +114,16 @@ class UpdateDialog(QDialog):
                 background: rgba(255, 255, 255, 10);
                 border: 1px solid rgba(255, 255, 255, 18);
                 border-radius: 10px;
-                padding: 8px;
+                padding: 10px;
                 color: #CBD5E1;
                 font-size: 12px;
             }
+            QCheckBox { color: #CBD5E1; font-size: 12px; spacing: 7px; }
+            QCheckBox::indicator {
+                width: 15px; height: 15px; border-radius: 4px;
+                border: 1px solid rgba(255, 255, 255, 55); background: rgba(255, 255, 255, 10);
+            }
+            QCheckBox::indicator:checked { background: #0A84FF; border-color: #0A84FF; }
             QProgressBar {
                 background: rgba(255, 255, 255, 14);
                 border: none; border-radius: 6px;
@@ -112,18 +137,31 @@ class UpdateDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
 
-        hdr = QLabel(f"发现新版本 {info.tag}（当前 v{current_version}）")
-        hdr.setStyleSheet("font-size: 16px; font-weight: 600; color: #F8FAFC;")
-        root.addWidget(hdr)
+        # Header
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(get_app_icon(40).pixmap(40, 40))
+        hdr_row.addWidget(icon_lbl)
 
-        pkg_type = "安装程序 (Setup.exe)" if self._is_setup else "绿色便携版 (Portable.zip · 自动替换并重启)"
-        sub = QLabel(f"更新包类型：{pkg_type}")
-        sub.setStyleSheet("font-size: 12px; color: #93C5FD;")
-        root.addWidget(sub)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        self.lbl_hdr = QLabel()
+        self.lbl_hdr.setStyleSheet("font-size: 16px; font-weight: 600; color: #F8FAFC;")
+        self.lbl_banner = QLabel()
+        self.lbl_banner.setWordWrap(True)
+        self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
+        title_col.addWidget(self.lbl_hdr)
+        title_col.addWidget(self.lbl_banner)
+        hdr_row.addLayout(title_col, 1)
+        root.addLayout(hdr_row)
+
+        lbl_notes_hdr = QLabel("本次更新内容")
+        lbl_notes_hdr.setStyleSheet("font-size: 12px; font-weight: 600; color: #E2E8F0;")
+        root.addWidget(lbl_notes_hdr)
 
         self.txt_notes = QPlainTextEdit()
         self.txt_notes.setReadOnly(True)
-        self.txt_notes.setPlainText(info.notes or f"WhiteSee {info.tag} 更新已发布。")
         root.addWidget(self.txt_notes, 1)
 
         self.progress = QProgressBar()
@@ -138,21 +176,60 @@ class UpdateDialog(QDialog):
         self.lbl_status.hide()
         root.addWidget(self.lbl_status)
 
+        # Update prompt preferences card (always accessible in dialog)
+        pref_card = QFrame()
+        pref_card.setStyleSheet(
+            "QFrame { background: rgba(255, 255, 255, 9); border: 1px solid rgba(255, 255, 255, 18); border-radius: 9px; }"
+        )
+        pref_lay = QVBoxLayout(pref_card)
+        pref_lay.setContentsMargins(12, 8, 12, 8)
+        pref_lay.setSpacing(5)
+
+        toggles_row = QHBoxLayout()
+        toggles_row.setSpacing(18)
+        self.chk_auto_check = QCheckBox("自动检查更新")
+        self.chk_auto_check.setChecked(cfg.auto_check_updates)
+        self.chk_auto_check.setToolTip("启动 WhiteSee 时在后台自动检测 GitHub Releases 新版本")
+        self.chk_auto_check.toggled.connect(self._on_pref_toggled)
+
+        self.chk_mute_prompts = QCheckBox("不提示更新")
+        self.chk_mute_prompts.setChecked(cfg.mute_update_prompts)
+        self.chk_mute_prompts.setToolTip("开启后不再自动弹出更新提醒弹窗，仍可随时手动检查更新")
+        self.chk_mute_prompts.toggled.connect(self._on_pref_toggled)
+
+        toggles_row.addWidget(self.chk_auto_check)
+        toggles_row.addWidget(self.chk_mute_prompts)
+        toggles_row.addStretch(1)
+        pref_lay.addLayout(toggles_row)
+
+        self.lbl_pref_hint = QLabel()
+        self.lbl_pref_hint.setStyleSheet("font-size: 11px; color: #94A3B8; border: none; background: transparent;")
+        pref_lay.addWidget(self.lbl_pref_hint)
+        root.addWidget(pref_card)
+        self._refresh_pref_hint()
+
+        # Footer action buttons
         foot = QHBoxLayout()
-        btn_ignore = QPushButton("忽略此版本")
-        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ignore.setStyleSheet(self._sec_qss())
-        btn_ignore.clicked.connect(self._on_ignore)
+        foot.setSpacing(8)
+        self.btn_ignore = QPushButton("忽略此版本")
+        self.btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ignore.setStyleSheet(self._sec_qss())
+        self.btn_ignore.clicked.connect(self._on_ignore)
 
-        btn_web = QPushButton("浏览器打开")
-        btn_web.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_web.setStyleSheet(self._sec_qss())
-        btn_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._info.html_url)))
+        self.btn_recheck = QPushButton("重新检查")
+        self.btn_recheck.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recheck.setStyleSheet(self._sec_qss())
+        self.btn_recheck.clicked.connect(self._start_check)
 
-        btn_later = QPushButton("稍后再说")
-        btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_later.setStyleSheet(self._sec_qss())
-        btn_later.clicked.connect(self._on_cancel)
+        self.btn_web = QPushButton("打开发布页")
+        self.btn_web.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_web.setStyleSheet(self._sec_qss())
+        self.btn_web.clicked.connect(self._open_release_page)
+
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setStyleSheet(self._sec_qss())
+        self.btn_close.clicked.connect(self._on_cancel)
 
         self.btn_update = QPushButton("立即下载并更新")
         self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -162,12 +239,17 @@ class UpdateDialog(QDialog):
         )
         self.btn_update.clicked.connect(self._start_download)
 
-        foot.addWidget(btn_ignore)
-        foot.addWidget(btn_web)
+        foot.addWidget(self.btn_ignore)
+        foot.addWidget(self.btn_recheck)
+        foot.addWidget(self.btn_web)
         foot.addStretch(1)
-        foot.addWidget(btn_later)
+        foot.addWidget(self.btn_close)
         foot.addWidget(self.btn_update)
         root.addLayout(foot)
+
+        self._apply_mode(mode)
+        if mode == "checking":
+            self._start_check()
 
     @staticmethod
     def _sec_qss() -> str:
@@ -181,17 +263,132 @@ class UpdateDialog(QDialog):
         super().showEvent(event)
         apply_windows_dwm_style(int(self.winId()), rounded=True)
 
+    def _refresh_pref_hint(self) -> None:
+        if self.chk_mute_prompts.isChecked():
+            self.lbl_pref_hint.setText("已开启「不提示更新」：不会自动弹窗打扰，可在设置或菜单中随时手动检查。")
+        elif self.chk_auto_check.isChecked():
+            self.lbl_pref_hint.setText("启动时自动检查更新；发现新版本或完成升级时展示本次更新内容。")
+        else:
+            self.lbl_pref_hint.setText("已关闭启动自动检查；可在设置或右键菜单中手动检查更新。")
+
+    def _on_pref_toggled(self) -> None:
+        auto = self.chk_auto_check.isChecked()
+        mute = self.chk_mute_prompts.isChecked()
+        self._cfg.auto_check_updates = auto
+        self._cfg.mute_update_prompts = mute
+        self._refresh_pref_hint()
+        self.preferences_changed.emit(auto, mute)
+
+    def _apply_mode(self, mode: str) -> None:
+        self._mode = mode
+        if mode == "checking":
+            self.setWindowTitle("WhiteSee 软件更新")
+            self.lbl_hdr.setText(f"WhiteSee 软件更新（当前 v{self._current_version}）")
+            self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
+            self.lbl_banner.setText("正在连接 GitHub 检查最新版本…")
+            self.txt_notes.setPlainText(CURRENT_RELEASE_NOTES)
+            self.btn_ignore.hide()
+            self.btn_recheck.hide()
+            self.btn_web.hide()
+            self.btn_update.hide()
+            self.btn_close.setText("取消")
+        elif mode == "available" and self._info is not None:
+            dl_url, is_setup = preferred_download_url(self._info)
+            self._dl_url = dl_url
+            self._is_setup = is_setup
+            pkg_type = "安装程序 (Setup.exe)" if is_setup else "绿色便携版 (Portable.zip · 自动替换并重启)"
+            self.setWindowTitle("发现 WhiteSee 新版本")
+            self.lbl_hdr.setText(f"发现新版本 {self._info.tag}（当前 v{self._current_version}）")
+            self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
+            self.lbl_banner.setText(f"更新包类型：{pkg_type}")
+            self.txt_notes.setPlainText(self._info.notes or f"WhiteSee {self._info.tag} 更新已发布。")
+            self.btn_ignore.show()
+            self.btn_recheck.hide()
+            self.btn_web.show()
+            self.btn_update.show()
+            self.btn_update.setEnabled(True)
+            self.btn_close.setText("稍后再说")
+        elif mode in ("up_to_date", "whats_new"):
+            is_whats_new = mode == "whats_new"
+            self.setWindowTitle("WhiteSee 本次更新内容" if is_whats_new else "WhiteSee 软件更新")
+            self.lbl_hdr.setText(
+                f"WhiteSee 已更新至 v{self._current_version}"
+                if is_whats_new
+                else f"当前已是最新版本（v{self._current_version}）"
+            )
+            self.lbl_banner.setStyleSheet("font-size: 12px; color: #4ADE80;")
+            self.lbl_banner.setText(
+                f"已为你展示 v{self._current_version} 的更新内容"
+                if is_whats_new
+                else f"未检测到更高版本，下方为当前 v{self._current_version} 更新内容"
+            )
+            notes = CURRENT_RELEASE_NOTES
+            if self._info is not None and self._info.version == self._current_version and self._info.notes:
+                notes = self._info.notes
+            self.txt_notes.setPlainText(notes)
+            self.btn_ignore.hide()
+            self.btn_recheck.show()
+            self.btn_recheck.setText("重新检查")
+            self.btn_web.show()
+            self.btn_update.hide()
+            self.btn_close.setText("关闭")
+        else:
+            self.setWindowTitle("WhiteSee 软件更新")
+            self.lbl_hdr.setText(f"检查更新失败（当前 v{self._current_version}）")
+            self.lbl_banner.setStyleSheet("font-size: 12px; color: #FBBF24;")
+            self.lbl_banner.setText(self._error_msg or "无法连接到 GitHub，请检查网络后重试。")
+            self.txt_notes.setPlainText(CURRENT_RELEASE_NOTES)
+            self.btn_ignore.hide()
+            self.btn_recheck.show()
+            self.btn_recheck.setText("重试")
+            self.btn_web.show()
+            self.btn_update.hide()
+            self.btn_close.setText("关闭")
+
+    def _start_check(self) -> None:
+        if self._check_thread and self._check_thread.isRunning():
+            return
+        self._error_msg = ""
+        self._apply_mode("checking")
+        self._check_thread = UpdateCheckThread(self._current_version, self)
+        self._check_thread.result_ready.connect(self._on_check_finished)
+        self._check_thread.start()
+
+    def _on_check_finished(self, info: UpdateInfo | None, err: str) -> None:
+        if self._closing:
+            return
+        if err:
+            self._error_msg = err
+            self._apply_mode("error")
+            return
+        self._info = info
+        if info is not None and info.is_newer:
+            self._apply_mode("available")
+        else:
+            self._apply_mode("up_to_date")
+
+    def _open_release_page(self) -> None:
+        url = self._info.html_url if (self._info and self._info.html_url) else LATEST_WEB_URL
+        QDesktopServices.openUrl(QUrl(url))
+
     def _on_ignore(self) -> None:
-        self.ignore_version_requested.emit(self._info.version)
+        if self._info is not None:
+            self.ignore_version_requested.emit(self._info.version)
         self.reject()
 
     def _on_cancel(self) -> None:
+        self._closing = True
         if self._dl_thread and self._dl_thread.isRunning():
             self._dl_thread.cancel()
             self._dl_thread.wait(800)
+        if self._check_thread and self._check_thread.isRunning():
+            self._check_thread.quit()
+            self._check_thread.wait(400)
         self.reject()
 
     def _start_download(self) -> None:
+        if not self._dl_url:
+            return
         self.btn_update.setEnabled(False)
         self.progress.show()
         self.progress.setValue(0)
@@ -232,5 +429,5 @@ class UpdateDialog(QDialog):
 
     def _on_failed(self, err: str) -> None:
         self.progress.hide()
-        self.lbl_status.setText(f"下载失败：{err}（可点击「浏览器打开」手动下载）")
+        self.lbl_status.setText(f"下载失败：{err}（可点击「打开发布页」手动下载）")
         self.btn_update.setEnabled(True)

@@ -18,7 +18,6 @@ struct ToolButton: View {
 struct ViewerRoot: View {
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings = ViewerSettings.shared
-    @ObservedObject private var updater = UpdateChecker.shared
     @State private var filterPopover = false
     @State private var filterDraft = ""
     @State private var fitAnimationToken = 0
@@ -158,7 +157,6 @@ struct ViewerRoot: View {
         .sheet(isPresented: $model.showExport) { ExportView(model: model, batch: false) }
         .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
         .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
-        .sheet(isPresented: $updater.showUpdateSheet) { UpdateSheetView(checker: updater) }
         .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .onChange(of: model.recursive) { _, _ in model.rescan() }
         .onChange(of: model.sortOrder) { _, _ in model.resort() }

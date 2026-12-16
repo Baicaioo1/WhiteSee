@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.config import AppConfig, DoubleClickAction, SortMode, WindowStrategy
 from ..core.win_integration import (
     apply_windows_dwm_style,
@@ -266,25 +267,59 @@ class SettingsDialog(QDialog):
         self.btn_clear_recent.clicked.connect(self._clear_recent_now)
         recent_row.addWidget(self.btn_clear_recent)
         c2_lay.addLayout(recent_row)
+        b_lay.addWidget(c2)
 
-        upd_row = QHBoxLayout()
-        upd_row.setSpacing(8)
-        self.chk_auto_update = QCheckBox("启动时自动检查 GitHub 新版本并提示更新")
+        # --- Card 2.5: Software Update & Changelog ---
+        b_lay.addWidget(self._section("软件更新与版本说明"))
+        c_upd, c_upd_lay = self._card()
+
+        self.lbl_update_status = QLabel()
+        self.lbl_update_status.setWordWrap(True)
+        self.lbl_update_status.setStyleSheet("font-size: 12px; color: #94A3B8; background: transparent;")
+        c_upd_lay.addWidget(self.lbl_update_status)
+
+        self.chk_auto_update = QCheckBox("自动检查更新（启动时后台检测 GitHub 新版本）")
         self.chk_auto_update.setChecked(config.auto_check_updates)
-        upd_row.addWidget(self.chk_auto_update)
-        upd_row.addStretch(1)
-        self.btn_check_update = QPushButton("立即检查更新…")
+        self.chk_auto_update.toggled.connect(lambda _v: self._refresh_update_status())
+        c_upd_lay.addWidget(self.chk_auto_update)
+
+        self.chk_mute_updates = QCheckBox("不提示更新（关闭自动更新弹窗提醒，仍可手动检查）")
+        self.chk_mute_updates.setChecked(config.mute_update_prompts)
+        self.chk_mute_updates.toggled.connect(lambda _v: self._refresh_update_status())
+        c_upd_lay.addWidget(self.chk_mute_updates)
+
+        upd_btn_row = QHBoxLayout()
+        upd_btn_row.setSpacing(8)
+        self.btn_check_update = QPushButton("检查更新…")
         self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check_update.setStyleSheet(
-            "QPushButton { background: rgba(10,132,255,40); color: #93C5FD; border: 1px solid rgba(10,132,255,90); "
-            "border-radius: 7px; padding: 4px 10px; font-size: 12px; } "
-            "QPushButton:hover { background: rgba(10,132,255,140); color: #FFF; }"
+            "QPushButton { background: #0A84FF; color: #FFF; border: none; border-radius: 7px; "
+            "padding: 6px 12px; font-size: 12px; font-weight: 600; } "
+            "QPushButton:hover { background: #1E90FF; }"
         )
         self.btn_check_update.clicked.connect(self._check_update_now)
-        upd_row.addWidget(self.btn_check_update)
-        c2_lay.addLayout(upd_row)
 
-        b_lay.addWidget(c2)
+        self.btn_whats_new = QPushButton("查看本次更新内容")
+        self.btn_whats_new.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_whats_new.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,14); color: #E2E8F0; border: 1px solid rgba(255,255,255,22); "
+            "border-radius: 7px; padding: 6px 10px; font-size: 12px; } "
+            "QPushButton:hover { background: rgba(255,255,255,26); }"
+        )
+        self.btn_whats_new.clicked.connect(self._show_whats_new)
+
+        self.btn_reset_ignored = QPushButton("恢复已忽略版本")
+        self.btn_reset_ignored.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_ignored.setStyleSheet(self.btn_whats_new.styleSheet())
+        self.btn_reset_ignored.clicked.connect(self._reset_ignored_version)
+
+        upd_btn_row.addWidget(self.btn_check_update)
+        upd_btn_row.addWidget(self.btn_whats_new)
+        upd_btn_row.addWidget(self.btn_reset_ignored)
+        upd_btn_row.addStretch(1)
+        c_upd_lay.addLayout(upd_btn_row)
+        b_lay.addWidget(c_upd)
+        self._refresh_update_status()
 
         # --- Card 3: Windows Explorer Integration & Default App ---
         b_lay.addWidget(self._section("格式关联与默认看图软件（无需管理员权限）"))
@@ -501,10 +536,61 @@ class SettingsDialog(QDialog):
         self.btn_clear_recent.setText("已清空")
         self.btn_clear_recent.setEnabled(False)
 
-    def _check_update_now(self) -> None:
+    def _refresh_update_status(self) -> None:
+        ignored = self._cfg.ignored_update_version
+        parts = [f"当前版本：v{__version__}"]
+        if self.chk_mute_updates.isChecked():
+            parts.append("已开启「不提示更新」")
+        elif self.chk_auto_update.isChecked():
+            parts.append("启动自动检查已开启")
+        else:
+            parts.append("启动自动检查已关闭")
+        if ignored:
+            parts.append(f"已忽略 v{ignored}")
+        self.lbl_update_status.setText(" · ".join(parts))
+        self.btn_reset_ignored.setVisible(bool(ignored))
+
+    def _sync_update_prefs_from_dialog(self, auto_check: bool, mute_prompts: bool) -> None:
+        self.chk_auto_update.blockSignals(True)
+        self.chk_mute_updates.blockSignals(True)
+        self.chk_auto_update.setChecked(auto_check)
+        self.chk_mute_updates.setChecked(mute_prompts)
+        self.chk_auto_update.blockSignals(False)
+        self.chk_mute_updates.blockSignals(False)
+        self._refresh_update_status()
         p = self.parent()
-        if p is not None and hasattr(p, "check_for_updates"):
-            p.check_for_updates(manual=True)
+        if p is not None and hasattr(p, "_on_update_preferences_changed"):
+            p._on_update_preferences_changed(auto_check, mute_prompts)
+
+    def _on_dialog_ignored_version(self, ver: str) -> None:
+        self._cfg.ignored_update_version = ver
+        self._refresh_update_status()
+        p = self.parent()
+        if p is not None and hasattr(p, "_on_ignore_update_version"):
+            p._on_ignore_update_version(ver)
+
+    def _reset_ignored_version(self) -> None:
+        self._cfg.ignored_update_version = ""
+        self._refresh_update_status()
+        p = self.parent()
+        if p is not None and hasattr(p, "_cfg_mgr"):
+            p._cfg_mgr.save()
+
+    def _open_update_dialog(self, mode: str) -> None:
+        from .update_dialog import UpdateDialog
+
+        self._cfg.auto_check_updates = self.chk_auto_update.isChecked()
+        self._cfg.mute_update_prompts = self.chk_mute_updates.isChecked()
+        dlg = UpdateDialog(__version__, self._cfg, mode=mode, parent=self)
+        dlg.preferences_changed.connect(self._sync_update_prefs_from_dialog)
+        dlg.ignore_version_requested.connect(self._on_dialog_ignored_version)
+        dlg.exec()
+
+    def _check_update_now(self) -> None:
+        self._open_update_dialog("checking")
+
+    def _show_whats_new(self) -> None:
+        self._open_update_dialog("whats_new")
 
     def _save(self) -> None:
         self._cfg.window_strategy = self.cmb_strategy.currentData() or WindowStrategy.SMART_FIT
@@ -520,6 +606,7 @@ class SettingsDialog(QDialog):
         self._cfg.global_hotkey_enabled = self.chk_global_hotkey.isChecked()
         self._cfg.smooth_zoom = self.chk_smooth_zoom.isChecked()
         self._cfg.auto_check_updates = self.chk_auto_update.isChecked()
+        self._cfg.mute_update_prompts = self.chk_mute_updates.isChecked()
         self._cfg.sort_mode = self.cmb_sort.currentData() or SortMode.NAME
         self._cfg.sort_descending = self.chk_desc.isChecked()
         self._cfg.recursive_scan = self.chk_recursive.isChecked()

@@ -153,6 +153,9 @@ jobs:
       (needs.build-macos.result == 'success' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download built artifacts
         uses: actions/download-artifact@v4
         with:
@@ -166,10 +169,27 @@ jobs:
           VER="${TAG#v}"
           BASE="https://github.com/Baicaioo1/WhiteSee/releases/download/${TAG}"
           WIN_LOGO='data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4='
+          export TAG
+          python3 - <<'PY' > changelog_section.md
+          import os, re
+          tag = os.environ["TAG"]
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(rf"^##\s+{re.escape(tag)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", text, re.M | re.S)
+          body = m.group(1).strip() if m else f"- WhiteSee {tag} 双端版本已发布。"
+          print(body)
+          PY
+          CHANGELOG_CONTENT="$(cat changelog_section.md)"
           cat > release_body.md <<EOF
           ## WhiteSee ${TAG}
 
           一款兼具极简毛玻璃美学与高效交互的跨平台原生桌面看图软件（**macOS** 原生 Swift + **Windows** PySide6 双端整合，统一蓝山摄影卡片图标）。
+
+          ### 本次更新内容（${TAG}）
+
+          <!-- WHITESEE_CHANGELOG_START -->
+          ${CHANGELOG_CONTENT}
+          <!-- WHITESEE_CHANGELOG_END -->
 
           ### Download based on your OS / 选择对应系统直接下载
 
@@ -203,13 +223,13 @@ jobs:
           - **Windows（64 位）**：推荐下载 **Setup x64（`.exe` 直装版）**，无需管理员权限即可安装并自动创建桌面快捷方式与右键「打开方式」；免安装用户可选 **Portable x64（绿色解压版）**，内置 `关联默认看图软件.bat` 一键设为系统默认应用。
           - **macOS（15+ 通用版）**：**DMG** 或 **PKG** 均同时支持 Apple 芯片与 Intel Mac。当前为未公证的内部测试临时签名版本，首次打开如遇安全拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」。
 
-          ### 主要功能（v1.11.0 同步升级）
+          ### 核心特性（双端同步）
 
-          - **丝滑缩放与零遮挡界面**：Windows 修复放大边界跳变抖动并支持 60fps 滚轮平滑缩放、底部缩略图自由拖动调宽、信息侧栏与可折叠直方图自适应窗口；双端底部缩略图与画面严格分区不遮挡照片；macOS 上下沿鼠标唤起提速拓宽、同步深色高质感毛玻璃。
-          - **实况照片 (Live Photo) & 视频查看与截帧**：支持自动配对实况照片及常见视频播放，支持 `[` / `]` 按帧步进、`Shift+←/→` 按秒步进、倍速与静音控制，以及一键截取当前画面帧（保存 PNG、复制剪贴板或桌面贴图）。
+          - **丝滑缩放与零遮挡界面**：Windows 支持 60fps 滚轮平滑缩放、底部缩略图拖动调宽、信息侧栏与可折叠直方图自适应窗口；双端底部缩略图与主画面严格分区不遮挡照片；macOS 上下沿顺滑唤起与高通透毛玻璃材质。
+          - **实况照片 (Live Photo) & 视频查看与截帧**：自动配对实况照片及常见视频播放，支持 `[` / `]` 按帧步进、`Shift+←/→` 按秒步进，以及一键截取当前画面帧。
           - **图片 / 视频 / 实况全能转换**：支持常见图片互转与缩放、图片生成 MP4 短视频、视频/实况转 GIF 动图 / MP4 / MOV / 帧图 / 实况组导出。
-          - **版本检查与热更新**：启动时自动检查 GitHub Releases 新版本或手动点击检查，支持一键下载安装包（Windows 便携版自动替换重启、macOS 下载 `.pkg` 启动安装向导）。
-          - **全格式关联、裁剪与离线识字**：图片与视频全格式右键及「打开方式」完整注册，非破坏性 8 手柄裁剪与去透明边（`C`）、桌面贴图（`P`）、本机离线 OCR 与透明棋盘格预览。
+          - **版本检查、更新日志与静默开关**：支持启动自动检查更新或关闭提示，更新弹窗与设置页可随时检查新版并查看本次更新内容，支持一键下载升级。
+          - **全格式关联、裁剪与离线识字**：图片与视频全格式右键及「打开方式」注册，8 手柄裁剪与去透明边（`C`）、桌面贴图（`P`）、本机离线 OCR 与透明棋盘格预览。
           EOF
 
       - name: Create or Update GitHub Release

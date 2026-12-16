@@ -451,9 +451,19 @@ class PicViewMainWindow(QWidget):
         apply_windows_dwm_style(int(self.winId()), rounded=not self._is_fullscreen)
         self._sync_global_hotkey()
         self._layout_overlays()
-        if not self._startup_update_scheduled and self._cfg.auto_check_updates:
+        if not self._startup_update_scheduled:
             self._startup_update_scheduled = True
-            QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
+            from ..core.updater import parse_version
+
+            last_seen = self._cfg.last_seen_version
+            if last_seen != __version__:
+                show_upgraded = bool(last_seen and parse_version(__version__) > parse_version(last_seen))
+                self._cfg.last_seen_version = __version__
+                self._cfg_mgr.save()
+                if show_upgraded and not self._cfg.mute_update_prompts:
+                    QTimer.singleShot(1200, self.show_whats_new_dialog)
+            if self._cfg.auto_check_updates and not self._cfg.mute_update_prompts:
+                QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -1863,35 +1873,50 @@ class PicViewMainWindow(QWidget):
     # ------------------------------------------------------------------
     # GitHub Releases Hot Update Checker & Downloader
     # ------------------------------------------------------------------
-    def check_for_updates(self, manual: bool = True) -> None:
+    def show_whats_new_dialog(self, parent_widget: QWidget | None = None) -> None:
+        from .update_dialog import UpdateDialog
+
+        dlg = UpdateDialog(__version__, self._cfg, mode="whats_new", parent=parent_widget or self)
+        dlg.preferences_changed.connect(self._on_update_preferences_changed)
+        dlg.ignore_version_requested.connect(self._on_ignore_update_version)
+        dlg.exec()
+
+    def check_for_updates(self, manual: bool = True, parent_widget: QWidget | None = None) -> None:
+        if manual:
+            from .update_dialog import UpdateDialog
+
+            dlg = UpdateDialog(__version__, self._cfg, mode="checking", parent=parent_widget or self)
+            dlg.preferences_changed.connect(self._on_update_preferences_changed)
+            dlg.ignore_version_requested.connect(self._on_ignore_update_version)
+            dlg.exec()
+            return
+
+        if not self._cfg.auto_check_updates or self._cfg.mute_update_prompts:
+            return
         if self._update_thread is not None and self._update_thread.isRunning():
-            if manual:
-                self.show_toast("正在检查更新，请稍候…")
             return
         from .update_dialog import UpdateCheckThread
 
-        if manual:
-            self.show_toast("正在检查新版本…")
         self._update_thread = UpdateCheckThread(__version__, self)
-        self._update_thread.result_ready.connect(lambda info, err: self._on_update_check_done(info, err, manual))
+        self._update_thread.result_ready.connect(self._on_update_check_done)
         self._update_thread.start()
 
-    def _on_update_check_done(self, info, err: str, manual: bool) -> None:
-        if err:
-            if manual:
-                self.show_toast(f"检查更新失败：{err}", 2200)
+    def _on_update_check_done(self, info, err: str) -> None:
+        if err or info is None or not getattr(info, "is_newer", False):
             return
-        if info is None:
-            if manual:
-                self.show_toast(f"当前已是最新版本 v{__version__}", 1800)
-            return
-        if not manual and info.version == self._cfg.ignored_update_version:
+        if self._cfg.mute_update_prompts or info.version == self._cfg.ignored_update_version:
             return
         from .update_dialog import UpdateDialog
 
-        dlg = UpdateDialog(__version__, info, self)
+        dlg = UpdateDialog(__version__, self._cfg, info=info, mode="available", parent=self)
+        dlg.preferences_changed.connect(self._on_update_preferences_changed)
         dlg.ignore_version_requested.connect(self._on_ignore_update_version)
         dlg.exec()
+
+    def _on_update_preferences_changed(self, auto_check: bool, mute_prompts: bool) -> None:
+        self._cfg.auto_check_updates = auto_check
+        self._cfg.mute_update_prompts = mute_prompts
+        self._cfg_mgr.save()
 
     def _on_ignore_update_version(self, ver: str) -> None:
         self._cfg.ignored_update_version = ver
