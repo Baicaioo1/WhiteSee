@@ -2,6 +2,8 @@ name: Release WhiteSee
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -13,21 +15,68 @@ jobs:
   build-macos:
     name: Build macOS Universal (.dmg / .pkg)
     runs-on: macos-15-intel
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build universal app and installers
+      - name: Build WhiteSee.app
         working-directory: macos
+        shell: bash
         run: |
-          zsh build.sh
-          python3 Tools/make_release.py dist
+          set -o pipefail
+          set +e
+          zsh build.sh 2>&1 | tee /tmp/build_app.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            tail -n 10 /tmp/build_app.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=build.sh::${line}"
+            done
+            exit "$rc"
+          fi
+
+      - name: Package macOS DMG and PKG
+        working-directory: macos
+        shell: bash
+        run: |
+          set -o pipefail
+          ok=0
+          for attempt in 1 2 3; do
+            rm -rf dist
+            set +e
+            python3 Tools/make_release.py dist 2>&1 | tee /tmp/make_release.log
+            rc=${PIPESTATUS[0]}
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              ok=1
+              break
+            fi
+            echo "make_release attempt ${attempt} failed (exit ${rc}), retrying..."
+            sleep 4
+          done
+          if [ "$ok" -ne 1 ]; then
+            tail -n 10 /tmp/make_release.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=make_release.py::${line}"
+            done
+            exit 1
+          fi
+
+      - name: Stage macOS release assets
+        working-directory: macos
+        shell: bash
+        run: |
+          set -euo pipefail
           VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+          rm -rf release
           mkdir -p release
           cp dist/*.dmg "release/WhiteSee-${VER}-macOS-Universal.dmg"
           cp dist/*.pkg "release/WhiteSee-${VER}-macOS-Universal.pkg"
           cp dist/安装与授权说明.txt "release/README-macOS-zh-CN.txt"
           (cd release && shasum -a 256 "WhiteSee-${VER}-macOS-Universal.dmg" "WhiteSee-${VER}-macOS-Universal.pkg" > SHA256SUMS-macos.txt)
+          ls -la release
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
@@ -37,6 +86,7 @@ jobs:
 
   build-windows:
     name: Build Windows Portable (.zip)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
