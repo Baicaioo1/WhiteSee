@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.baicai.yinglan</string>
+<key>CFBundleName</key><string>WhiteSee</string>
+<key>CFBundleDisplayName</key><string>WhiteSee</string>
+<key>CFBundleExecutable</key><string>WhiteSee</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.10.1</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
+<key>NSDocumentsFolderUsageDescription</key><string>用于浏览您选择的文稿目录中的图片；仅在您操作时导出副本、重命名或移到废纸篓。</string>
+<key>NSDesktopFolderUsageDescription</key><string>用于查看您选择的桌面图片，以及按您的操作保存导出的图片副本。</string>
+<key>NSDownloadsFolderUsageDescription</key><string>用于浏览您选择的下载目录中的图片，以及读取同文件夹内的相邻图片。</string>
+<key>NSRemovableVolumesUsageDescription</key><string>用于浏览您选择的移动硬盘、U 盘或相机存储卡中的图片。</string>
+<key>NSNetworkVolumesUsageDescription</key><string>用于浏览您选择的 NAS 或网络共享文件夹中的图片。</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>图片与 PDF</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.image</string><string>public.jpeg</string><string>public.png</string><string>com.compuserve.gif</string><string>org.webmproject.webp</string><string>public.heic</string><string>public.heif</string><string>public.avif</string><string>com.microsoft.bmp</string><string>public.tiff</string><string>com.adobe.photoshop-image</string><string>com.adobe.pdf</string><string>public.camera-raw-image</string><string>public.svg-image</string><string>com.adobe.illustrator.ai-image</string><string>com.bohemiancoding.sketch.drawing</string></array>
+<key>CFBundleTypeExtensions</key><array><string>jpg</string><string>jpeg</string><string>png</string><string>gif</string><string>webp</string><string>heic</string><string>heif</string><string>avif</string><string>bmp</string><string>tif</string><string>tiff</string><string>svg</string><string>pdf</string><string>psd</string><string>ai</string><string>eps</string><string>ps</string><string>sketch</string><string>dng</string><string>cr2</string><string>cr3</string><string>nef</string><string>arw</string></array>
+</dict></array>
+</dict></plist>
