@@ -93,6 +93,7 @@ final class ViewerSettings: ObservableObject {
     func resetBarHeights() { barHeights = [:] }
     @Published var openingMode: String { didSet { defaults.set(openingMode, forKey: "openingMode") } }
     @Published var globalShortcut: String { didSet { defaults.set(globalShortcut, forKey: "globalShortcut"); GlobalHotKey.shared.register() } }
+    @Published var autoCheckUpdates: Bool { didSet { defaults.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         continueBrowsingEnabled = defaults.bool(forKey: "continueBrowsingEnabled")
@@ -116,6 +117,7 @@ final class ViewerSettings: ObservableObject {
         barHeights = defaults.dictionary(forKey: "barHeights") as? [String: Double] ?? [:]
         openingMode = defaults.string(forKey: "openingMode") ?? "single"
         globalShortcut = defaults.string(forKey: "globalShortcut") ?? "optionCommandN"
+        autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
     }
     var folderToResume: URL? {
         guard continueBrowsingEnabled, let path = defaults.string(forKey: "lastFolder") else { return nil }

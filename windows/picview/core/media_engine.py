@@ -1,0 +1,584 @@
+"""Video & Live Photo probing, Motion Photo extraction, frame capture, and media format conversion via PyAV."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QTransform
+
+from .crop_engine import save_exported_qimage, unique_output_path
+from .folder_scanner import LIVE_STILL_EXTENSIONS, is_video_file
+
+_MICRO_VIDEO_RE = re.compile(rb'MicroVideoOffset\s*[=>]\s*"?(\d+)"?')
+
+
+@dataclass
+class VideoMeta:
+    width: int = 0
+    height: int = 0
+    duration_ms: int = 0
+    fps: float = 30.0
+    frame_count: int = 0
+    codec: str = ""
+    has_audio: bool = False
+
+
+def _stream_rotation(stream) -> int:
+    """Best-effort detection of stream rotation degrees (0/90/180/270)."""
+    try:
+        rot = stream.metadata.get("rotate")
+        if rot is not None:
+            deg = int(round(float(rot))) % 360
+            if deg in (90, 180, 270):
+                return deg
+    except Exception:
+        pass
+    try:
+        side = getattr(stream, "side_data", None) or {}
+        for k, v in side.items():
+            if "DISPLAYMATRIX" in str(k).upper() and isinstance(v, (int, float)):
+                deg = (-int(round(float(v)))) % 360
+                if deg in (90, 180, 270):
+                    return deg
+    except Exception:
+        pass
+    return 0
+
+
+def _apply_rotation_qimage(qimg: QImage, degrees: int) -> QImage:
+    if degrees not in (90, 180, 270) or qimg.isNull():
+        return qimg
+    return qimg.transformed(QTransform().rotate(degrees), Qt.TransformationMode.SmoothTransformation)
+
+
+def _format_duration_text(ms: int) -> str:
+    sec = max(0.0, ms / 1000.0)
+    m = int(sec // 60)
+    s = sec % 60.0
+    return f"{m:02d}:{s:05.2f}"
+
+
+def find_live_photo_video(image_path: str) -> str | None:
+    """Detect companion video for Apple Live Photos (<stem>.mov) or Android/Pixel Motion Photos."""
+    if not image_path or not os.path.exists(image_path):
+        return None
+    p = Path(image_path)
+    ext = p.suffix.lower()
+    if ext not in LIVE_STILL_EXTENSIONS:
+        return None
+
+    # 1. Apple Live Photo pair: same directory, same case-insensitive stem + .mov
+    stem_low = p.stem.lower()
+    try:
+        with os.scandir(p.parent) as it:
+            for entry in it:
+                if not entry.is_file():
+                    continue
+                name, e_ext = os.path.splitext(entry.name)
+                if e_ext.lower() == ".mov" and name.lower() == stem_low:
+                    return os.path.normpath(entry.path)
+    except OSError:
+        pass
+
+    # 2. Android / Google Motion Photo: embedded MP4 appended after JPEG EOI
+    if ext in (".jpg", ".jpeg"):
+        try:
+            fsize = os.path.getsize(image_path)
+            if fsize < 8192 or fsize > 48 * 1024 * 1024:
+                return None
+
+            cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeMotion"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            st = os.stat(image_path)
+            digest = hashlib.sha1(f"{os.path.normpath(image_path)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:14]
+            cached_mp4 = cache_dir / f"{digest}.mp4"
+            if cached_mp4.exists() and cached_mp4.stat().st_size > 4096:
+                return str(cached_mp4)
+
+            data = p.read_bytes()
+            mp4_start = -1
+            m = _MICRO_VIDEO_RE.search(data[:512_000])
+            if m:
+                offset = int(m.group(1))
+                cand = fsize - offset
+                if 4096 < cand < fsize - 16 and data[cand + 4 : cand + 8] == b"ftyp":
+                    mp4_start = cand
+
+            if mp4_start < 0:
+                eoi = data.find(b"\xff\xd9")
+                if eoi >= 0:
+                    for sig in (b"ftypmp42", b"ftypisom", b"ftypmp41", b"ftypqt  ", b"ftypM4V "):
+                        pos = data.find(sig, eoi)
+                        if pos >= 4:
+                            box_sz = int.from_bytes(data[pos - 4 : pos], "big")
+                            if 8 <= box_sz <= 64:
+                                mp4_start = pos - 4
+                                break
+
+            if mp4_start > 0 and fsize - mp4_start > 4096:
+                cached_mp4.write_bytes(data[mp4_start:])
+                return str(cached_mp4)
+        except Exception:
+            pass
+    return None
+
+
+def probe_video(path: str) -> VideoMeta:
+    """Inspect video container dimensions, fps, duration, frame count, codec, and audio presence."""
+    meta = VideoMeta()
+    try:
+        import av
+
+        with av.open(path) as container:
+            vstreams = container.streams.video
+            if not vstreams:
+                return meta
+            vs = vstreams[0]
+            rot = _stream_rotation(vs)
+            w = int(vs.width or vs.codec_context.width or 0)
+            h = int(vs.height or vs.codec_context.height or 0)
+            if rot in (90, 270):
+                w, h = h, w
+            rate = vs.average_rate or vs.guessed_rate
+            fps = float(rate) if rate and float(rate) > 0 else 30.0
+            fps = max(1.0, min(240.0, fps))
+
+            dur_ms = 0
+            if vs.duration is not None and vs.time_base is not None:
+                dur_ms = int(round(float(vs.duration * vs.time_base) * 1000.0))
+            elif container.duration is not None:
+                dur_ms = int(round(container.duration / 1000.0))
+            dur_ms = max(0, dur_ms)
+
+            frames = int(vs.frames or 0)
+            if frames <= 0 and dur_ms > 0:
+                frames = max(1, int(round((dur_ms / 1000.0) * fps)))
+
+            meta.width = w
+            meta.height = h
+            meta.duration_ms = dur_ms
+            meta.fps = fps
+            meta.frame_count = max(1, frames)
+            meta.codec = str(vs.codec_context.name or "video").upper()
+            meta.has_audio = len(container.streams.audio) > 0
+    except Exception:
+        pass
+    return meta
+
+
+def format_video_info_rows(vmeta: VideoMeta, is_live: bool = False) -> list[tuple[str, str]]:
+    """Build key/value summary rows for InfoPanel."""
+    rows: list[tuple[str, str]] = []
+    if is_live:
+        rows.append(("媒体类型", "实况照片 (Live Photo)"))
+    if vmeta.duration_ms > 0:
+        rows.append(("时长", _format_duration_text(vmeta.duration_ms)))
+    if vmeta.fps > 0:
+        rows.append(("帧率", f"{vmeta.fps:.2f} fps"))
+    if vmeta.frame_count > 0:
+        rows.append(("总帧数", f"{vmeta.frame_count} 帧"))
+    if vmeta.codec:
+        rows.append(("视频编码", f"{vmeta.codec}" + (" · 含音频" if vmeta.has_audio else " · 无音频")))
+    return rows
+
+
+def _av_frame_to_qimage(frame, rotation: int = 0) -> QImage:
+    rgb = frame.to_rgb().to_ndarray()
+    h, w, ch = rgb.shape
+    qimg = QImage(rgb.data, w, h, w * ch, QImage.Format.Format_RGB888).copy()
+    return _apply_rotation_qimage(qimg, rotation)
+
+
+def extract_video_frame(path: str, time_ms: int = 0) -> QImage:
+    """Decode the closest frame at/near `time_ms` from a video file into an oriented QImage."""
+    if not path or not os.path.exists(path):
+        return QImage()
+    try:
+        import av
+
+        with av.open(path) as container:
+            if not container.streams.video:
+                return QImage()
+            vs = container.streams.video[0]
+            vs.thread_type = "AUTO"
+            rot = _stream_rotation(vs)
+            target_sec = max(0.0, time_ms / 1000.0)
+            if time_ms > 0 and vs.time_base is not None:
+                pts = int(round(target_sec / float(vs.time_base)))
+                try:
+                    container.seek(pts, any_frame=False, backward=True, stream=vs)
+                except Exception:
+                    pass
+
+            best_frame = None
+            for frame in container.decode(video=0):
+                best_frame = frame
+                if time_ms <= 0:
+                    break
+                f_sec = float(frame.pts * vs.time_base) if frame.pts is not None and vs.time_base is not None else target_sec
+                if f_sec >= target_sec - 0.015:
+                    break
+
+            if best_frame is None:
+                return QImage()
+            return _av_frame_to_qimage(best_frame, rot)
+    except Exception:
+        return QImage()
+
+
+def generate_video_thumbnail(path: str, max_size: int = 180) -> QImage:
+    """Extract a thumbnail frame from video and stamp a crisp circular play badge."""
+    qimg = extract_video_frame(path, time_ms=0)
+    if qimg.isNull():
+        return QImage()
+    scaled = qimg.scaled(
+        QSize(max_size, max_size),
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    out = scaled.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    s = min(out.width(), out.height())
+    badge = max(20, min(36, int(s * 0.28)))
+    if badge >= 18:
+        p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx = out.width() - badge // 2 - 6
+        cy = out.height() - badge // 2 - 6
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(15, 17, 23, 185))
+        p.drawEllipse(cx - badge // 2, cy - badge // 2, badge, badge)
+        r = badge * 0.28
+        tri = QPainterPath()
+        tri.moveTo(cx - r * 0.55, cy - r * 0.9)
+        tri.lineTo(cx + r * 0.95, cy)
+        tri.lineTo(cx - r * 0.55, cy + r * 0.9)
+        tri.closeSubpath()
+        p.setBrush(QColor(255, 255, 255, 240))
+        p.drawPath(tri)
+        p.end()
+    return out
+
+
+def _qimage_to_rgb_ndarray(qimg: QImage):
+    import numpy as np
+
+    rgb = qimg.convertToFormat(QImage.Format.Format_RGB888)
+    w, h = rgb.width(), rgb.height()
+    bpl = rgb.bytesPerLine()
+    raw = np.frombuffer(rgb.constBits(), dtype=np.uint8).reshape((h, bpl))
+    return np.ascontiguousarray(raw[:, : w * 3].reshape((h, w, 3)))
+
+
+def _scaled_even_dimensions(w: int, h: int, max_edge: int) -> tuple[int, int]:
+    if max_edge > 0 and max(w, h) > max_edge:
+        ratio = max_edge / float(max(w, h))
+        w = max(2, int(round(w * ratio)))
+        h = max(2, int(round(h * ratio)))
+    return max(2, w - (w % 2)), max(2, h - (h % 2))
+
+
+def _image_to_video(qimg: QImage, dst_path: Path, fmt: str, duration_sec: float, max_edge: int, progress_cb=None) -> tuple[bool, str]:
+    import av
+
+    tw, th = _scaled_even_dimensions(qimg.width(), qimg.height(), max_edge)
+    if tw != qimg.width() or th != qimg.height():
+        qimg = qimg.scaled(tw, th, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    arr = _qimage_to_rgb_ndarray(qimg)
+    fps = 24
+    total_frames = max(1, int(round(max(0.5, min(30.0, duration_sec)) * fps)))
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(dst_path), mode="w", format=fmt) as out:
+        codec = "libx264" if "libx264" in av.codecs_available else "mpeg4"
+        stream = out.add_stream(codec, rate=fps)
+        stream.width = tw
+        stream.height = th
+        stream.pix_fmt = "yuv420p"
+        src_frame = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(width=tw, height=th, format="yuv420p")
+        for idx in range(total_frames):
+            f = src_frame.reformat(format="yuv420p")
+            f.pts = idx
+            for pkt in stream.encode(f):
+                out.mux(pkt)
+            if progress_cb and idx % 6 == 0:
+                progress_cb(int((idx + 1) * 100 / total_frames))
+        for pkt in stream.encode():
+            out.mux(pkt)
+    if progress_cb:
+        progress_cb(100)
+    return True, os.path.normpath(str(dst_path))
+
+
+def _video_to_animated_image(
+    video_path: str,
+    dst_path: Path,
+    fmt: str,
+    fps: int = 12,
+    max_edge: int = 640,
+    quality: int = 88,
+    progress_cb=None,
+) -> tuple[bool, str]:
+    import av
+    from PIL import Image
+
+    vmeta = probe_video(video_path)
+    src_fps = vmeta.fps or 30.0
+    target_fps = max(2, min(30, int(fps)))
+    step = max(1, int(round(src_fps / target_fps)))
+    effective_max = max_edge if max_edge > 0 else 720
+    frames_pil: list[Image.Image] = []
+    max_frames = 180
+
+    with av.open(video_path) as container:
+        vs = container.streams.video[0]
+        rot = _stream_rotation(vs)
+        for idx, frame in enumerate(container.decode(video=0)):
+            if idx % step != 0:
+                continue
+            arr = frame.to_rgb().to_ndarray()
+            im = Image.fromarray(arr, mode="RGB")
+            if rot == 90:
+                im = im.rotate(-90, expand=True)
+            elif rot == 180:
+                im = im.rotate(180, expand=True)
+            elif rot == 270:
+                im = im.rotate(90, expand=True)
+            if max(im.width, im.height) > effective_max:
+                im.thumbnail((effective_max, effective_max), Image.Resampling.LANCZOS)
+            frames_pil.append(im)
+            if progress_cb:
+                progress_cb(min(92, int(len(frames_pil) * 90 / max_frames)))
+            if len(frames_pil) >= max_frames:
+                break
+
+    if not frames_pil:
+        return False, "无法从视频读取动画帧"
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    dur_ms = max(20, int(round(1000.0 / target_fps)))
+    if fmt == "webp_anim":
+        frames_pil[0].save(
+            str(dst_path),
+            format="WEBP",
+            save_all=True,
+            append_images=frames_pil[1:],
+            duration=dur_ms,
+            loop=0,
+            quality=quality,
+        )
+    else:
+        pal = [im.convert("P", palette=Image.Palette.ADAPTIVE, colors=256) for im in frames_pil]
+        pal[0].save(
+            str(dst_path),
+            format="GIF",
+            save_all=True,
+            append_images=pal[1:],
+            duration=dur_ms,
+            loop=0,
+            optimize=True,
+        )
+    if progress_cb:
+        progress_cb(100)
+    return True, os.path.normpath(str(dst_path))
+
+
+def _transcode_video(
+    video_path: str,
+    dst_path: Path,
+    fmt: str,
+    max_edge: int = 0,
+    progress_cb=None,
+) -> tuple[bool, str]:
+    import av
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(video_path) as in_c:
+        in_v = in_c.streams.video[0]
+        rot = _stream_rotation(in_v)
+        src_w = int(in_v.width or in_v.codec_context.width or 640)
+        src_h = int(in_v.height or in_v.codec_context.height or 480)
+        if rot in (90, 270):
+            src_w, src_h = src_h, src_w
+        out_w, out_h = _scaled_even_dimensions(src_w, src_h, max_edge)
+        fps = float(in_v.average_rate or in_v.guessed_rate or 30.0)
+        fps = max(1.0, min(120.0, fps))
+        est_frames = max(1, int(in_v.frames or 0) or int(round((probe_video(video_path).duration_ms / 1000.0) * fps)))
+
+        in_a = in_c.streams.audio[0] if in_c.streams.audio else None
+        out_fmt = "mov" if fmt == "mov" else "mp4"
+        with av.open(str(dst_path), mode="w", format=out_fmt) as out_c:
+            codec = "libx264" if "libx264" in av.codecs_available else "mpeg4"
+            out_v = out_c.add_stream(codec, rate=round(fps))
+            out_v.width = out_w
+            out_v.height = out_h
+            out_v.pix_fmt = "yuv420p"
+
+            out_a = None
+            resampler = None
+            if in_a is not None:
+                try:
+                    sr = int(in_a.rate or 44100)
+                    out_a = out_c.add_stream("aac", rate=sr)
+                    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sr)
+                except Exception:
+                    out_a = None
+                    resampler = None
+
+            v_idx = 0
+            streams_to_decode = [in_v] + ([in_a] if out_a is not None else [])
+            for pkt in in_c.demux(streams_to_decode):
+                for frame in pkt.decode():
+                    if pkt.stream.type == "video":
+                        vf = frame
+                        if rot in (90, 180, 270):
+                            from PIL import Image
+                            import numpy as np
+
+                            im = Image.fromarray(vf.to_rgb().to_ndarray(), mode="RGB")
+                            if rot == 90:
+                                im = im.rotate(-90, expand=True)
+                            elif rot == 180:
+                                im = im.rotate(180, expand=True)
+                            elif rot == 270:
+                                im = im.rotate(90, expand=True)
+                            if (im.width, im.height) != (out_w, out_h):
+                                im = im.resize((out_w, out_h), Image.Resampling.LANCZOS)
+                            vf = av.VideoFrame.from_ndarray(np.asarray(im), format="rgb24").reformat(
+                                width=out_w, height=out_h, format="yuv420p"
+                            )
+                        else:
+                            vf = vf.reformat(width=out_w, height=out_h, format="yuv420p")
+                        vf.pts = None
+                        for ep in out_v.encode(vf):
+                            out_c.mux(ep)
+                        v_idx += 1
+                        if progress_cb and v_idx % 8 == 0:
+                            progress_cb(min(96, int(v_idx * 96 / max(1, est_frames))))
+                    elif pkt.stream.type == "audio" and out_a is not None and resampler is not None:
+                        for af in resampler.resample(frame):
+                            af.pts = None
+                            for ep in out_a.encode(af):
+                                out_c.mux(ep)
+
+            for ep in out_v.encode():
+                out_c.mux(ep)
+            if out_a is not None:
+                try:
+                    for ep in out_a.encode():
+                        out_c.mux(ep)
+                except Exception:
+                    pass
+    if progress_cb:
+        progress_cb(100)
+    return True, os.path.normpath(str(dst_path))
+
+
+def convert_media(
+    src_path: str | None,
+    dst_path: str | Path,
+    target_fmt: str,
+    *,
+    live_video_path: str | None = None,
+    current_frame: QImage | None = None,
+    quality: int = 92,
+    max_edge: int = 0,
+    fps: int = 15,
+    image_duration_sec: float = 3.0,
+    progress_cb: Callable[[int], None] | None = None,
+) -> tuple[bool, str]:
+    """Unified converter for Image, Video, and Live Photo across formats."""
+    dst = Path(dst_path)
+    src_is_video = bool(src_path and is_video_file(src_path))
+    video_src = src_path if src_is_video else live_video_path
+
+    try:
+        # 1. Static frame/image export (png, jpg, webp, tiff, bmp, pdf)
+        if target_fmt in ("png", "jpg", "jpeg", "webp", "tiff", "tif", "bmp", "pdf"):
+            qimg = current_frame if (current_frame is not None and not current_frame.isNull()) else QImage()
+            if qimg.isNull() and src_path:
+                if src_is_video:
+                    qimg = extract_video_frame(src_path, 0)
+                else:
+                    from .image_loader import load_image_sync
+
+                    qimg = load_image_sync(src_path).qimage
+            if progress_cb:
+                progress_cb(60)
+            ok, msg = save_exported_qimage(qimg, dst, fmt=target_fmt, quality=quality, max_edge=max_edge)
+            if progress_cb and ok:
+                progress_cb(100)
+            return ok, msg
+
+        # 2. Animated GIF / Animated WebP from video or Live Photo
+        if target_fmt in ("gif", "webp_anim"):
+            if not video_src:
+                return False, "当前媒体不包含视频轨，无法生成动图"
+            return _video_to_animated_image(
+                video_src, dst, target_fmt, fps=fps, max_edge=max_edge, quality=quality, progress_cb=progress_cb
+            )
+
+        # 3. MP4 / MOV output (from Video, Live Photo, or Static Image -> Video clip)
+        if target_fmt in ("mp4", "mov"):
+            if video_src:
+                if (
+                    Path(video_src).suffix.lower() == f".{target_fmt}"
+                    and max_edge == 0
+                ):
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(video_src, dst)
+                    if progress_cb:
+                        progress_cb(100)
+                    return True, os.path.normpath(str(dst))
+                return _transcode_video(video_src, dst, target_fmt, max_edge=max_edge, progress_cb=progress_cb)
+
+            qimg = current_frame if (current_frame is not None and not current_frame.isNull()) else QImage()
+            if qimg.isNull() and src_path:
+                from .image_loader import load_image_sync
+
+                qimg = load_image_sync(src_path).qimage
+            if qimg.isNull():
+                return False, "没有可转换的视频或图像画面"
+            return _image_to_video(qimg, dst, target_fmt, image_duration_sec, max_edge, progress_cb=progress_cb)
+
+        # 4. Export as Live Photo Pair (<stem>.jpg + <stem>.mov) or Split
+        if target_fmt in ("live_pair", "live_split"):
+            if not video_src:
+                return False, "需要视频或实况才能导出实况照片组"
+            out_dir = dst if dst.is_dir() or not dst.suffix else dst.parent
+            stem = Path(src_path).stem if src_path else "WhiteSee_实况"
+            cover_img = current_frame if (current_frame is not None and not current_frame.isNull()) else extract_video_frame(video_src, 0)
+            if cover_img.isNull():
+                return False, "无法读取实况封面画面"
+
+            if target_fmt == "live_split":
+                img_path = unique_output_path(out_dir, f"{stem}_封面", "jpg")
+                vid_path = unique_output_path(out_dir, f"{stem}_动态视频", "mp4")
+                ok1, msg1 = save_exported_qimage(cover_img, img_path, fmt="jpg", quality=quality, max_edge=max_edge)
+                if not ok1:
+                    return False, msg1
+                ok2, msg2 = convert_media(
+                    video_src, vid_path, "mp4", live_video_path=video_src, max_edge=max_edge, progress_cb=progress_cb
+                )
+                return (ok2, msg1 if ok2 else msg2)
+
+            # live_pair: matching <stem>.jpg + <stem>.mov
+            base_jpg = unique_output_path(out_dir, stem, "jpg")
+            pair_stem = base_jpg.stem
+            pair_mov = Path(out_dir) / f"{pair_stem}.mov"
+            ok1, msg1 = save_exported_qimage(cover_img, base_jpg, fmt="jpg", quality=quality, max_edge=max_edge)
+            if not ok1:
+                return False, msg1
+            ok2, msg2 = convert_media(
+                video_src, pair_mov, "mov", live_video_path=video_src, max_edge=max_edge, progress_cb=progress_cb
+            )
+            return (ok2, msg1 if ok2 else msg2)
+
+        return False, f"不支持的目标格式：{target_fmt}"
+    except Exception as exc:
+        return False, f"转换失败：{exc}"

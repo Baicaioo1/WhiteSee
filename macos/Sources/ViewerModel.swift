@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 enum InspectorTab: String { case info, text }
@@ -106,6 +107,12 @@ final class ViewerModel: ObservableObject {
     @Published var cropNotice: String?
     @Published var edits: [ImageEdit] = []
     @Published var playing = false
+    @Published var mediaPlayer = VideoPlaybackController()
+    @Published var isVideo = false
+    @Published var livePhotoVideoURL: URL?
+    @Published var livePlaybackActive = false
+    var isShowingVideoPlayer: Bool { isVideo || (livePhotoVideoURL != nil && livePlaybackActive) }
+    enum FrameCaptureAction { case save, copy, pin }
     @Published var showSettings = false
     @Published var showExport = false
     @Published var showBatch = false
@@ -302,6 +309,7 @@ final class ViewerModel: ObservableObject {
     }
 
     private func requestImage(_ url: URL, page targetPage: Int, edits targetEdits: [ImageEdit], resetView: Bool, afterConfirmation: Bool = false) {
+        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
         if accessRequest?.image != url { clearAccessRequest() }
         if pendingPin != url { pendingPin = nil }
         cancelCrop()
@@ -334,6 +342,14 @@ final class ViewerModel: ObservableObject {
                 self.image = result.displayImage; self.cgImage = result.cgImage; self.details = result.details; self.memoryImage = nil
                 self.displayedURL = url; self.displayedIndex = self.items.firstIndex(of: url); self.page = targetPage; self.edits = targetEdits
                 self.title = url.lastPathComponent; self.cancelTextRecognition()
+                let vid = ImageEngine.isVideo(url)
+                let live = vid ? nil : LivePhotoDetector.companionVideo(for: url)
+                self.isVideo = vid; self.livePhotoVideoURL = live; self.livePlaybackActive = false
+                if vid {
+                    self.mediaPlayer.load(url: url, autoplay: true)
+                } else if let live {
+                    self.details.rows.append(("实况视频", live.lastPathComponent))
+                }
                 if resetView { self.zoom = nil; self.cropping = false; self.cropRect = nil }
                 self.imageID = UUID(); self.finishImageLoading()
                 self.updateWindowTitle(); self.window?.representedURL = url
@@ -397,6 +413,7 @@ final class ViewerModel: ObservableObject {
     }
 
     func loadMemory(_ cg: CGImage, name: String) {
+        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
         clearAccessRequest(); incomingAccess = nil; pendingPin = nil
         cancelImageLoading(); displayedURL = nil; displayedIndex = nil; requestedPage = 0
         generation = UUID(); scanGeneration = UUID(); ocrGeneration = UUID(); stopSlideshow()
@@ -815,6 +832,7 @@ final class ViewerModel: ObservableObject {
     }
 
     private func clearDisplayedFile() {
+        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
         cancelCrop()
         displayedURL = nil; displayedIndex = nil; image = nil; cgImage = nil; memoryImage = nil
         details = ImageDetails(); title = "WhiteSee"; edits = []; page = 0; zoom = nil; cropping = false; cropRect = nil
@@ -865,6 +883,147 @@ final class ViewerModel: ObservableObject {
             exporting = false; showBatch = false; batchProgress = ""
             if failures.isEmpty { notify("已导出 \(urls.count) 张图片") }
             else { error = "成功 \(urls.count - failures.count) 张，失败 \(failures.count) 张。\n\n" + failures.prefix(8).joined(separator: "\n") }
+        }
+    }
+
+    func toggleLivePlayback() {
+        guard let url = livePhotoVideoURL else { return }
+        if !livePlaybackActive {
+            livePlaybackActive = true
+            mediaPlayer.load(url: url, autoplay: true)
+        } else {
+            livePlaybackActive = false
+            mediaPlayer.stop()
+        }
+    }
+
+    func activateLiveVideoPaused() {
+        guard let url = livePhotoVideoURL, !livePlaybackActive else { return }
+        livePlaybackActive = true
+        mediaPlayer.load(url: url, autoplay: false)
+    }
+
+    func stepVideoFrames(_ count: Int) {
+        if livePhotoVideoURL != nil && !livePlaybackActive { activateLiveVideoPaused() }
+        mediaPlayer.stepFrames(count)
+    }
+
+    func stepVideoSeconds(_ delta: Double) {
+        if livePhotoVideoURL != nil && !livePlaybackActive { activateLiveVideoPaused() }
+        mediaPlayer.stepSeconds(delta)
+    }
+
+    func captureVideoFrame(_ action: FrameCaptureAction) {
+        Task {
+            do {
+                let rawCG: CGImage
+                if isShowingVideoPlayer {
+                    rawCG = try await mediaPlayer.captureCurrentFrame()
+                } else if let cg = cgImage {
+                    rawCG = cg
+                } else { return }
+                let finalCG = try ImageEngine.apply(edits, to: rawCG)
+                let nsImg = NSImage(cgImage: finalCG, size: NSSize(width: finalCG.width, height: finalCG.height))
+                switch action {
+                case .copy:
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.writeObjects([nsImg])
+                    notify("已复制当前画面帧到剪贴板")
+                case .pin:
+                    AppCoordinator.shared.pinImage(nsImg, title: "\(title) · 截帧")
+                    notify("已将当前画面帧贴图置顶")
+                case .save:
+                    let folder = currentURL?.deletingLastPathComponent() ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first!
+                    let stem = currentURL?.deletingPathExtension().lastPathComponent ?? title
+                    let dest = ImageEngine.uniqueURL(in: folder, stem: "\(stem)-帧\(mediaPlayer.currentFrame)", ext: "png")
+                    try ImageEngine.export(finalCG, to: dest, kind: .png)
+                    notify("已截取当前帧：\(dest.lastPathComponent)")
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func exportMedia(target: MediaConversionTarget, quality: Double, maxLength: Int, fps: Int, duration: Double) {
+        let edits = self.edits, preview = self.cgImage, current = self.currentURL, liveVid = self.livePhotoVideoURL
+        let videoSrc = isVideo ? current : liveVid
+        let stem = current?.deletingPathExtension().lastPathComponent ?? title
+
+        if target == .livePair {
+            let panel = NSOpenPanel()
+            panel.title = "选择实况照片组保存文件夹"
+            panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            exporting = true
+            Task {
+                do {
+                    guard let vid = videoSrc else { throw ViewerError.message("当前文件不包含实况或视频轨。") }
+                    let cover = isShowingVideoPlayer ? try await mediaPlayer.captureCurrentFrame() : (preview ?? (try current.map { try ImageEngine.baseImage($0) }))
+                    guard let coverCG = cover else { throw ViewerError.message("无法读取封面画面。") }
+                    let saved = try await MediaConverter.exportLivePair(image: coverCG, videoURL: vid, folder: folder, stem: "\(stem)-实况", quality: quality, maxLength: maxLength)
+                    showExport = false; notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
+                } catch { self.error = error.localizedDescription }
+                exporting = false
+            }
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "转换并导出"
+        panel.nameFieldStringValue = "\(stem)-WhiteSee.\(target.ext)"
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        exporting = true
+        Task {
+            do {
+                switch target {
+                case .png:
+                    guard let cg = isShowingVideoPlayer ? try? await mediaPlayer.captureCurrentFrame() : preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .png, quality: quality, maxLength: maxLength)
+                case .jpeg, .frameJPEG:
+                    guard let cg = isShowingVideoPlayer ? try? await mediaPlayer.captureCurrentFrame() : preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .jpeg, quality: quality, maxLength: maxLength)
+                case .framePNG:
+                    let cg: CGImage
+                    if isShowingVideoPlayer {
+                        cg = try await mediaPlayer.captureCurrentFrame()
+                    } else if let preview {
+                        cg = preview
+                    } else {
+                        throw ViewerError.message("无法读取帧")
+                    }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .png, quality: quality, maxLength: maxLength)
+                case .heic:
+                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .heic, quality: quality, maxLength: maxLength)
+                case .tiff:
+                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .tiff, quality: quality, maxLength: maxLength)
+                case .bmp:
+                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .bmp, quality: quality, maxLength: maxLength)
+                case .pdf:
+                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
+                    try ImageEngine.export(try ImageEngine.apply(edits, to: preview), to: output, kind: .pdf, quality: quality, maxLength: maxLength)
+                case .imageToMP4:
+                    guard let preview else { throw ViewerError.message("没有可导出的画面。") }
+                    let rendered = try ImageEngine.apply(edits, to: preview)
+                    try await MediaConverter.imageToMP4(image: rendered, destination: output, durationSeconds: duration, maxEdge: maxLength)
+                case .videoMP4:
+                    guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
+                    try await MediaConverter.transcodeVideo(source: vid, destination: output, fileType: .mp4)
+                case .videoMOV:
+                    guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
+                    try await MediaConverter.transcodeVideo(source: vid, destination: output, fileType: .mov)
+                case .animatedGIF:
+                    guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
+                    try await MediaConverter.videoToGIF(source: vid, destination: output, fps: fps, maxEdge: maxLength)
+                case .livePair:
+                    break
+                }
+                showExport = false; notify("转换成功：\(output.lastPathComponent)")
+            } catch { self.error = error.localizedDescription }
+            exporting = false
         }
     }
 

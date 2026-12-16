@@ -18,6 +18,7 @@ from .folder_scanner import (
     PSD_EXTENSIONS,
     RAW_EXTENSIONS,
     VECTOR_EXTENSIONS,
+    VIDEO_EXTENSIONS,
 )
 
 if TYPE_CHECKING:
@@ -87,6 +88,25 @@ def load_image_sync(path: str, max_svg_dim: int = 2048) -> LoadedImage:
         return LoadedImage(norm_path, QImage(), 0, 0, fmt_label, error="文件不存在")
 
     try:
+        # 0. Video files (decode poster frame synchronously via PyAV)
+        if ext in VIDEO_EXTENSIONS:
+            from .media_engine import extract_video_frame, probe_video
+
+            qimg = extract_video_frame(norm_path, time_ms=0)
+            if qimg.isNull():
+                return LoadedImage(norm_path, QImage(), 0, 0, f"VIDEO ({fmt_label})", error="无法解码视频首帧")
+            vmeta = probe_video(norm_path)
+            return LoadedImage(
+                path=norm_path,
+                qimage=qimg,
+                original_width=vmeta.width or qimg.width(),
+                original_height=vmeta.height or qimg.height(),
+                format_label=f"VIDEO ({fmt_label})",
+                is_animated=False,
+                frame_count=vmeta.frame_count or 1,
+                has_alpha=False,
+            )
+
         # 1. SVG / SVGZ vector rendering (lazy QSvgRenderer)
         if ext in VECTOR_EXTENSIONS:
             from PySide6.QtSvg import QSvgRenderer
@@ -239,6 +259,11 @@ def load_thumbnail_sync(path: str, size: int = 220) -> QImage:
     ext = Path(norm_path).suffix.lower()
 
     try:
+        if ext in VIDEO_EXTENSIONS:
+            from .media_engine import generate_video_thumbnail
+
+            return generate_video_thumbnail(norm_path, size=size)
+
         if ext in VECTOR_EXTENSIONS:
             from PySide6.QtSvg import QSvgRenderer
 

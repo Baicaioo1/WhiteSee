@@ -103,15 +103,21 @@ def main() -> int:
 
     primary = create_window(initial)
 
-    # Auto-register current WhiteSee.exe path into Windows 'Open With' & right-click menu on first run or moved folder!
+    # Auto-register current WhiteSee.exe path into Windows 'Open With' & right-click menu on first run or upgrade!
     def _auto_register_if_needed() -> None:
         if config_mgr.data.auto_register_openwith and not is_registered_to_current_exe():
-            exts = config_mgr.data.associated_extensions or None
+            from picview.core.folder_scanner import VIDEO_EXTENSIONS
+
+            saved = config_mgr.data.associated_extensions
+            exts = sorted(set(saved) | VIDEO_EXTENSIONS) if saved else None
             register_file_associations(
                 extensions=exts,
                 set_default_progid=True,
                 open_windows_default_ui=False,
             )
+            if exts is not None:
+                config_mgr.data.associated_extensions = exts
+                config_mgr.save()
 
     QTimer.singleShot(180, _auto_register_if_needed)
 

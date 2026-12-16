@@ -4,10 +4,15 @@ import SwiftUI
 struct CanvasHost: NSViewRepresentable {
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings: ViewerSettings
+    var bottomInset: CGFloat = 0
     func makeNSView(context: Context) -> ImageCanvas {
-        let view = ImageCanvas(); view.model = model; view.settings = settings; model.canvas = view; return view
+        let view = ImageCanvas(); view.model = model; view.settings = settings; view.bottomContentInset = bottomInset; model.canvas = view; return view
     }
-    func updateNSView(_ view: ImageCanvas, context: Context) { view.settings = settings; view.refresh() }
+    func updateNSView(_ view: ImageCanvas, context: Context) {
+        view.settings = settings
+        if view.bottomContentInset != bottomInset { view.bottomContentInset = bottomInset }
+        view.refresh()
+    }
     static func dismantleNSView(_ view: ImageCanvas, coordinator: ()) { view.model?.canvas = nil }
 }
 
@@ -25,6 +30,7 @@ final class ImageCanvas: NSView {
     private var dragPoint: CGPoint?
     private var dragButton: Int?
     var isPanning: Bool { dragPoint != nil }
+    var bottomContentInset: CGFloat = 0 { didSet { if oldValue != bottomContentInset { needsLayout = true } } }
     private var lastID: UUID?
     private var lastZoom: CGFloat?
     private var pinchAnchor: CGPoint?
@@ -79,7 +85,8 @@ final class ImageCanvas: NSView {
               bounds.width > 0, bounds.height > 0 else { return nil }
         if let zoom = model.zoom { return zoom }
         let width = max(1, bounds.width - 36) * backingScale / size.width
-        let height = max(1, bounds.height - 36) * backingScale / size.height
+        let availableHeight = max(1, bounds.height - bottomContentInset - 36)
+        let height = availableHeight * backingScale / size.height
         switch model.fitMode {
         case "width": return width
         case "height": return height
@@ -97,6 +104,8 @@ final class ImageCanvas: NSView {
             imageView.frame = .zero; imageRect = .zero; needsDisplay = true; return
         }
         let w = size.width * zoom / backingScale, h = size.height * zoom / backingScale
+        let appliedInset = model.zoom == nil ? bottomContentInset : 0
+        let viewportHeight = max(1, bounds.height - appliedInset)
         func limit(_ offset: CGFloat, image: CGFloat, viewport: CGFloat) -> CGFloat {
             // The 24 pt drag inset must not shift a detail near the window edge when
             // shrinking. Keep just one display pixel reachable for manually zoomed images.
@@ -105,8 +114,9 @@ final class ImageCanvas: NSView {
             return min(max(offset, -maximum), maximum)
         }
         pan.x = limit(pan.x, image: w, viewport: bounds.width)
-        pan.y = limit(pan.y, image: h, viewport: bounds.height)
-        let rect = CGRect(x: bounds.midX - w / 2 + pan.x, y: bounds.midY - h / 2 + pan.y, width: w, height: h)
+        pan.y = limit(pan.y, image: h, viewport: viewportHeight)
+        let centerY = bounds.midY + appliedInset / 2
+        let rect = CGRect(x: bounds.midX - w / 2 + pan.x, y: centerY - h / 2 + pan.y, width: w, height: h)
         if imageRect != rect { imageRect = rect; imageView.frame = rect; needsDisplay = true }
         if textOverlay.frame != bounds || textOverlay.imageRect != rect {
             textOverlay.frame = bounds; textOverlay.imageRect = rect; textOverlay.sync()
@@ -284,6 +294,17 @@ final class ImageCanvas: NSView {
         if model.cropping, [123, 124, 125, 126].contains(event.keyCode) {
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             model.nudgeCrop(x: event.keyCode == 123 ? -step : (event.keyCode == 124 ? step : 0), y: event.keyCode == 125 ? -step : (event.keyCode == 126 ? step : 0)); return
+        }
+        if (model.isVideo || model.livePhotoVideoURL != nil), !model.cropping {
+            if event.charactersIgnoringModifiers == "[" { model.stepVideoFrames(-1); return }
+            if event.charactersIgnoringModifiers == "]" { model.stepVideoFrames(1); return }
+            if event.keyCode == 123, event.modifierFlags.contains(.shift) { model.stepVideoSeconds(-1); return }
+            if event.keyCode == 124, event.modifierFlags.contains(.shift) { model.stepVideoSeconds(1); return }
+            if event.charactersIgnoringModifiers == " " {
+                if model.livePhotoVideoURL != nil && !model.livePlaybackActive { model.toggleLivePlayback() }
+                else { model.mediaPlayer.togglePlay() }
+                return
+            }
         }
         if event.keyCode == 115 { model.select(0); return }
         if event.keyCode == 119 { model.select(model.items.count - 1); return }

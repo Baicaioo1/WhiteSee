@@ -86,6 +86,11 @@ class AppConfig:
     associated_extensions: list[str] = field(default_factory=list)
     ocr_language: str = "auto"  # "auto", "zh-Hans-CN", "en-US", etc.
     gallery_thumb_size: int = 180
+    filmstrip_thumb_size: int = 68
+    info_panel_width: int = 290
+    info_histogram_expanded: bool = True
+    auto_check_updates: bool = True
+    ignored_update_version: str = ""
     window_width: int = 1120
     window_height: int = 740
     recent_files: list[str] = field(default_factory=list)

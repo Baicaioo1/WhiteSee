@@ -16,7 +16,8 @@ struct ImageAssociation: Identifiable {
             ("AVIF", "avif", true), ("BMP", "bmp", true), ("TIF / TIFF", "tif", true),
             ("SVG", "svg", false), ("PSD", "psd", false), ("PDF", "pdf", false),
             ("DNG", "dng", false), ("CR2", "cr2", false), ("CR3", "cr3", false),
-            ("NEF", "nef", false), ("ARW", "arw", false)
+            ("NEF", "nef", false), ("ARW", "arw", false),
+            ("MP4 视频", "mp4", false), ("MOV 实况/视频", "mov", false)
         ]
         var seen = Set<String>()
         return entries.compactMap { title, ext, common in

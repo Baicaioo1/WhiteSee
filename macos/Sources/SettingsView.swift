@@ -73,7 +73,7 @@ struct SettingsView: View {
                     }
                 }.listStyle(.sidebar).disabled(associations.applying)
                 Text("WhiteSee \(version)").font(.caption).foregroundStyle(.secondary).padding(20)
-            }.frame(width: 196).background(.primary.opacity(0.025))
+            }.frame(width: 196).whiteseeGlass(cornerRadius: 0, bordered: false)
             Divider()
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 16) {
@@ -236,10 +236,23 @@ struct SettingsView: View {
                     Text("\(version) · Mac 内部测试通用版").foregroundStyle(.secondary)
                 }
             }
+            GroupBox("软件更新") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("启动时自动检查 GitHub 新版本", isOn: $settings.autoCheckUpdates)
+                    HStack {
+                        Text("发现新版本时自动弹窗提醒并下载通用 .pkg 安装包，保留现有设置。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("检查更新…") {
+                            Task { await UpdateChecker.shared.checkForUpdates(manual: true) }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
             GroupBox("支持范围") {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("适用于 macOS 15 或更新版本，支持 Apple 芯片与 Intel Mac。")
-                    Text("支持范围取决于 macOS 的图像解码器；RAW 依相机型号而异。编辑以副本导出，动画导出为当前首帧。")
+                    Text("支持照片、实况照片 (Live Photo)、常见视频播放（按帧/秒步进与截帧），支持图片/视频/实况互转。")
                 }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
         }

@@ -67,7 +67,7 @@ struct CropControls: View {
             Text(model.cropNotice ?? "拖边角调整 · 框内拖动 · ⌥拖动重画 · 方向键微调，Shift 加速 · Enter 应用")
                 .font(.caption).foregroundStyle(model.cropNotice == nil ? Color.secondary : Color.orange).fixedSize(horizontal: false, vertical: true)
         }.padding(.horizontal, 16).padding(.vertical, 11)
-            .background(.primary.opacity(0.035))
+            .whiteseeGlass(cornerRadius: 0, bordered: false)
             .onAppear { syncSize(); padding = String(model.cropPadding) }
             .onChange(of: model.cropRect) { _, _ in syncSize() }
             .onChange(of: model.cropPixelSize) { _, _ in syncSize() }

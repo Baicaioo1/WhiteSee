@@ -98,9 +98,9 @@ final class BarReveal: ObservableObject {
         guard let point else { scheduleHide(); return }
         let y = point.y, toBottom = size.height - y, toRight = size.width - point.x
         if inspector && visible == .right && toRight <= 304 { show(.right) }
-        else if y <= 38 || (visible == .top && y <= top + 6) { show(.top) }
-        else if toBottom <= 14 || (visible == .bottom && toBottom <= bottom + 6) { show(.bottom) }
-        else if inspector && toRight <= 14 { show(.right) }
+        else if y <= 60 || (visible == .top && y <= top + 18) { show(.top) }
+        else if toBottom <= 48 || (visible == .bottom && toBottom <= bottom + 18) { show(.bottom) }
+        else if inspector && toRight <= 36 { show(.right) }
         else if !waitingForPointer { scheduleHide() }
     }
 }
@@ -124,7 +124,7 @@ struct WindowEdgeTracker: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override init(frame: NSRect) {
             super.init(frame: frame)
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow],
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .activeAlways],
                                            owner: self, userInfo: nil))
         }
         required init?(coder: NSCoder) { fatalError() }

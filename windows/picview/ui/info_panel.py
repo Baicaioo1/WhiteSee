@@ -1,9 +1,9 @@
-"""Collapsible frosted-glass right sidebar displaying RGB/Luminance Histogram and EXIF metadata."""
+"""Collapsible frosted-glass right sidebar displaying scrollable RGB Histogram, video & EXIF metadata."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -19,12 +19,74 @@ from ..core.metadata import HistogramData, ImageMetadata
 from .theme import get_icon
 
 
-class HistogramWidget(QWidget):
-    """Smooth anti-aliased RGB + Luminance histogram curve."""
+class _InfoWidthGrip(QWidget):
+    """Left-edge 6px vertical handle to resize InfoPanel width by dragging."""
+
+    drag_delta_x = Signal(int)
+    drag_finished = Signal()
+    double_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(112)
+        self.setFixedWidth(6)
+        self.setCursor(Qt.CursorShape.SizeHorCursor)
+        self.setToolTip("左右拖动调节信息栏宽度，双击恢复默认")
+        self._dragging = False
+        self._last_x = 0
+
+    def paintEvent(self, event) -> None:
+        if not (self.underMouse() or self._dragging):
+            return
+        p = QPainter(self)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(10, 132, 255, 160))
+        p.drawRect(0, 0, 2, self.height())
+
+    def enterEvent(self, event) -> None:
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._last_x = int(round(event.globalPosition().x()))
+            self.update()
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            cur_x = int(round(event.globalPosition().x()))
+            dx = cur_x - self._last_x
+            if dx != 0:
+                self._last_x = cur_x
+                self.drag_delta_x.emit(dx)
+            event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self.update()
+            self.drag_finished.emit()
+            event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.double_clicked.emit()
+            event.accept()
+
+
+class HistogramWidget(QWidget):
+    """Compact smooth anti-aliased RGB + Luminance histogram curve."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(84)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._data: HistogramData | None = None
 
     def set_data(self, data: HistogramData | None) -> None:
@@ -37,12 +99,11 @@ class HistogramWidget(QWidget):
 
         rect = self.rect().adjusted(1, 1, -1, -1)
         bg_path = QPainterPath()
-        bg_path.addRoundedRect(rect, 10, 10)
+        bg_path.addRoundedRect(rect, 9, 9)
         p.fillPath(bg_path, QColor(14, 16, 21, 210))
         p.setPen(QPen(QColor(255, 255, 255, 22), 1))
         p.drawPath(bg_path)
 
-        # Subtle vertical grid guides
         p.setPen(QPen(QColor(255, 255, 255, 14), 1))
         for frac in (0.25, 0.5, 0.75):
             gx = rect.left() + rect.width() * frac
@@ -54,9 +115,9 @@ class HistogramWidget(QWidget):
             return
 
         pad_x = 8.0
-        pad_y = 8.0
-        w = rect.width() - pad_x * 2
-        h = rect.height() - pad_y * 2
+        pad_y = 6.0
+        w = max(10.0, rect.width() - pad_x * 2)
+        h = max(10.0, rect.height() - pad_y * 2)
         base_y = rect.bottom() - pad_y
 
         channels = [
@@ -68,7 +129,6 @@ class HistogramWidget(QWidget):
 
         p.setClipPath(bg_path)
         for arr, fill_col, stroke_col in channels:
-            # Sample every 2 bins for silky curves
             path = QPainterPath()
             path.moveTo(rect.left() + pad_x, base_y)
             for i in range(0, 256, 2):
@@ -89,16 +149,30 @@ class HistogramWidget(QWidget):
 
 
 class InfoPanel(QWidget):
-    """Right-hand frosted EXIF & file inspector sidebar."""
+    """Right-hand responsive frosted EXIF, media & file inspector sidebar."""
 
     close_requested = Signal()
     reveal_requested = Signal()
     copy_path_requested = Signal()
+    width_changed = Signal(int)
+    width_committed = Signal(int)
+    histogram_toggled = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    DEFAULT_WIDTH = 290
+    MIN_WIDTH = 200
+    MAX_WIDTH = 420
+
+    def __init__(
+        self,
+        preferred_width: int = 290,
+        histogram_expanded: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._preferred_width = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(preferred_width)))
+        self._hist_expanded = bool(histogram_expanded)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(308)
+        self.setMinimumWidth(self.MIN_WIDTH)
         self.setObjectName("InfoPanel")
         self.setStyleSheet(
             """
@@ -109,14 +183,27 @@ class InfoPanel(QWidget):
             """
         )
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 52, 14, 14)
-        root.setSpacing(10)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._grip = _InfoWidthGrip(self)
+        self._grip.drag_delta_x.connect(lambda dx: self.set_preferred_width(self._preferred_width - dx, commit=False))
+        self._grip.drag_finished.connect(lambda: self.width_committed.emit(self._preferred_width))
+        self._grip.double_clicked.connect(lambda: self.set_preferred_width(self.DEFAULT_WIDTH, commit=True))
+        outer.addWidget(self._grip)
+
+        root_host = QWidget(self)
+        root_host.setStyleSheet("background: transparent;")
+        root = QVBoxLayout(root_host)
+        root.setContentsMargins(8, 10, 12, 10)
+        root.setSpacing(8)
+        outer.addWidget(root_host, 1)
 
         # Header
         top = QHBoxLayout()
-        lbl_hdr = QLabel("图片信息与 EXIF")
-        lbl_hdr.setStyleSheet("font-size: 14px; font-weight: 600; color: #F8FAFC; background: transparent;")
+        lbl_hdr = QLabel("媒体信息与 EXIF")
+        lbl_hdr.setStyleSheet("font-size: 13px; font-weight: 600; color: #F8FAFC; background: transparent;")
         top.addWidget(lbl_hdr)
         top.addStretch(1)
 
@@ -129,29 +216,51 @@ class InfoPanel(QWidget):
         top.addWidget(btn_x)
         root.addLayout(top)
 
-        # Histogram
-        self.histogram = HistogramWidget()
-        root.addWidget(self.histogram)
-
-        # Scrollable metadata cards
+        # Scrollable cards (Histogram sits neatly inside so info cards are always reachable)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("background: transparent;")
 
         self._body = QWidget()
         self._body.setStyleSheet("background: transparent;")
+        self._body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setContentsMargins(0, 4, 2, 8)
-        self._body_lay.setSpacing(10)
+        self._body_lay.setContentsMargins(0, 2, 2, 6)
+        self._body_lay.setSpacing(8)
+
+        # Collapsible RGB Histogram card inside scroll area
+        self._hist_card = QWidget()
+        self._hist_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._hist_card.setObjectName("MetaCard")
+        self._hist_card.setStyleSheet(
+            "QWidget#MetaCard { background: rgba(255, 255, 255, 11); border: 1px solid rgba(255, 255, 255, 18); border-radius: 10px; }"
+        )
+        h_lay = QVBoxLayout(self._hist_card)
+        h_lay.setContentsMargins(9, 7, 9, 8)
+        h_lay.setSpacing(6)
+
+        self._btn_hist_toggle = QPushButton()
+        self._btn_hist_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_hist_toggle.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #60A5FA; font-size: 11px; font-weight: 600; text-align: left; padding: 0; }"
+        )
+        self._btn_hist_toggle.clicked.connect(self._toggle_hist)
+        h_lay.addWidget(self._btn_hist_toggle)
+
+        self.histogram = HistogramWidget()
+        h_lay.addWidget(self.histogram)
+        self._body_lay.addWidget(self._hist_card)
         self._body_lay.addStretch(1)
 
         scroll.setWidget(self._body)
         root.addWidget(scroll, 1)
+        self.set_histogram_expanded(self._hist_expanded, emit=False)
 
         # Quick action buttons at bottom
         act_row = QHBoxLayout()
-        act_row.setSpacing(8)
+        act_row.setSpacing(6)
         self.btn_reveal = QPushButton(" 定位文件")
         self.btn_reveal.setIcon(get_icon("external", "#E2E8F0", 14))
         self.btn_reveal.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -168,6 +277,28 @@ class InfoPanel(QWidget):
         act_row.addWidget(self.btn_copy_path)
         root.addLayout(act_row)
 
+    def preferred_width(self) -> int:
+        return self._preferred_width
+
+    def set_preferred_width(self, width: int, commit: bool = False) -> None:
+        clamped = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(width)))
+        if clamped != self._preferred_width:
+            self._preferred_width = clamped
+            self.width_changed.emit(clamped)
+        if commit:
+            self.width_committed.emit(clamped)
+
+    def set_histogram_expanded(self, expanded: bool, emit: bool = False) -> None:
+        self._hist_expanded = bool(expanded)
+        self.histogram.setVisible(self._hist_expanded)
+        arrow = "▾" if self._hist_expanded else "▸"
+        self._btn_hist_toggle.setText(f"{arrow} RGB 直方图（点击折叠/展开）")
+        if emit:
+            self.histogram_toggled.emit(self._hist_expanded)
+
+    def _toggle_hist(self) -> None:
+        self.set_histogram_expanded(not self._hist_expanded, emit=True)
+
     @staticmethod
     def _btn_qss() -> str:
         return """
@@ -175,7 +306,7 @@ class InfoPanel(QWidget):
             background: rgba(255, 255, 255, 16);
             border: 1px solid rgba(255, 255, 255, 22);
             border-radius: 8px;
-            padding: 7px 10px;
+            padding: 6px 8px;
             color: #E2E8F0;
             font-size: 12px;
         }
@@ -183,8 +314,9 @@ class InfoPanel(QWidget):
         """
 
     def _clear_cards(self) -> None:
-        while self._body_lay.count() > 1:
-            item = self._body_lay.takeAt(0)
+        # Preserve index 0 (_hist_card) and last item (stretch)
+        while self._body_lay.count() > 2:
+            item = self._body_lay.takeAt(1)
             w = item.widget()
             if w is not None:
                 w.hide()
@@ -198,7 +330,7 @@ class InfoPanel(QWidget):
         card = QWidget()
         card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         card.setObjectName("MetaCard")
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
         card.setStyleSheet(
             """
             QWidget#MetaCard {
@@ -209,8 +341,8 @@ class InfoPanel(QWidget):
             """
         )
         c_lay = QVBoxLayout(card)
-        c_lay.setContentsMargins(11, 9, 11, 9)
-        c_lay.setSpacing(6)
+        c_lay.setContentsMargins(10, 8, 10, 8)
+        c_lay.setSpacing(5)
 
         hdr = QLabel(title)
         hdr.setStyleSheet("font-size: 11px; font-weight: 600; color: #60A5FA; border: none; background: transparent;")
@@ -218,14 +350,15 @@ class InfoPanel(QWidget):
 
         for label, value in valid:
             row = QHBoxLayout()
-            row.setSpacing(8)
+            row.setSpacing(6)
             lk = QLabel(label)
-            lk.setStyleSheet("font-size: 12px; color: rgba(203, 213, 225, 155); border: none; background: transparent;")
-            lk.setFixedWidth(74)
+            lk.setStyleSheet("font-size: 11px; color: rgba(203, 213, 225, 155); border: none; background: transparent;")
+            lk.setFixedWidth(64)
             lv = QLabel(value)
             lv.setWordWrap(True)
+            lv.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            lv.setStyleSheet("font-size: 12px; color: #F1F5F9; border: none; background: transparent;")
+            lv.setStyleSheet("font-size: 11px; color: #F1F5F9; border: none; background: transparent;")
             row.addWidget(lk, 0, Qt.AlignmentFlag.AlignTop)
             row.addWidget(lv, 1)
             c_lay.addLayout(row)
@@ -233,8 +366,14 @@ class InfoPanel(QWidget):
         self._body_lay.insertWidget(self._body_lay.count() - 1, card)
         card.show()
 
-    def update_metadata(self, meta: ImageMetadata, hist: HistogramData | None) -> None:
+    def update_metadata(
+        self,
+        meta: ImageMetadata,
+        hist: HistogramData | None,
+        media_extra: list[tuple[str, str]] | None = None,
+    ) -> None:
         self.histogram.set_data(hist)
+        self._hist_card.setVisible(hist is not None)
         self._clear_cards()
 
         # Quick photography exposure pills if present
@@ -254,7 +393,7 @@ class InfoPanel(QWidget):
                     background: rgba(10, 132, 255, 36);
                     border: 1px solid rgba(10, 132, 255, 76);
                     border-radius: 7px;
-                    padding: 4px 6px;
+                    padding: 4px 5px;
                     font-size: 11px;
                     font-weight: 600;
                     color: #BFDBFE;
@@ -262,6 +401,9 @@ class InfoPanel(QWidget):
                 )
                 p_lay.addWidget(lbl)
             self._body_lay.insertWidget(self._body_lay.count() - 1, pill_bar)
+
+        if media_extra:
+            self._add_card("视频 / 实况参数", media_extra)
 
         self._add_card(
             "基本属性",
@@ -297,12 +439,11 @@ class InfoPanel(QWidget):
                     ("GPS 坐标", meta.gps_coords),
                 ],
             )
-        else:
-            self._add_card("拍摄参数 (EXIF)", [("状态", "此图片不包含 EXIF 拍摄信息")])
+        elif not media_extra:
+            self._add_card("拍摄参数 (EXIF)", [("状态", "此文件不包含 EXIF 拍摄信息")])
 
         if meta.file_path:
             self._add_card("文件路径", [("位置", meta.file_path)])
         self.btn_reveal.setEnabled(bool(meta.file_path))
         self.btn_copy_path.setEnabled(bool(meta.file_path))
         self._body.updateGeometry()
-        self._body.adjustSize()
