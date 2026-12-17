@@ -11,18 +11,20 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PassThroughVisualEffectView {
         let view = PassThroughVisualEffectView()
-        view.blendingMode = blending
-        view.state = .active
-        view.isEmphasized = false
-        view.material = isLight ? .popover : .underWindowBackground
+        apply(to: view)
         return view
     }
 
     func updateNSView(_ view: PassThroughVisualEffectView, context: Context) {
+        apply(to: view)
+    }
+
+    private func apply(to view: PassThroughVisualEffectView) {
+        view.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
         view.blendingMode = blending
         view.state = .active
         view.isEmphasized = false
-        view.material = isLight ? .popover : .underWindowBackground
+        view.material = .underWindowBackground
     }
 }
 

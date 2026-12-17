@@ -93,13 +93,13 @@ final class BarReveal: ObservableObject {
         }
     }
 
-    func track(_ point: CGPoint?, in size: CGSize, top: CGFloat, bottom: CGFloat, inspector: Bool) {
+    func track(_ point: CGPoint?, in size: CGSize, top: CGFloat, bottom: CGFloat, inspector: Bool, bottomTrigger: CGFloat = 48) {
         guard resizing == nil else { return }
         guard let point else { scheduleHide(); return }
         let y = point.y, toBottom = size.height - y, toRight = size.width - point.x
         if inspector && visible == .right && toRight <= 304 { show(.right) }
         else if y <= 60 || (visible == .top && y <= top + 18) { show(.top) }
-        else if toBottom <= 48 || (visible == .bottom && toBottom <= bottom + 18) { show(.bottom) }
+        else if toBottom <= bottomTrigger || (visible == .bottom && toBottom <= bottom + 18) { show(.bottom) }
         else if inspector && toRight <= 36 { show(.right) }
         else if !waitingForPointer { scheduleHide() }
     }

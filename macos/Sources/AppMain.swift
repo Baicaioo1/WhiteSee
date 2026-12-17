@@ -11,7 +11,17 @@ final class ViewerController: NSObject, NSWindowDelegate {
         model.windowPurpose = purpose; model.sourceViewer = source; model.sourceTitle = source?.title ?? ""
         window.title = "WhiteSee"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 800, height: 530); window.isReleasedWhenClosed = false; window.delegate = self
-        window.backgroundColor = NSColor(white: 0.09, alpha: 1)
+        switch ViewerSettings.shared.theme {
+        case "light":
+            window.appearance = NSAppearance(named: .aqua)
+            window.backgroundColor = NSColor(white: 0.96, alpha: 1)
+        case "dark":
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = NSColor(srgbRed: 0.09, green: 0.095, blue: 0.115, alpha: 1)
+        default:
+            window.appearance = nil
+            window.backgroundColor = .windowBackgroundColor
+        }
         model.window = window
         window.contentView = NSHostingView(rootView: ViewerRoot(model: model))
         window.center(); window.setFrameAutosaveName(purpose == .standard ? "YinglanViewer" : "WhiteSeeAuxiliaryViewer")

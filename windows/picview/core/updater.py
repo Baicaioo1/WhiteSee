@@ -21,11 +21,9 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 新增双端统一「软件更新」弹窗，自动过滤网页表格并清晰展示本次更新内容。\n"
-    "• 已升级到最新版或检查已是最新时，仍可随时在弹窗内查看当前版本的「本次更新内容」。\n"
-    "• 设置新增独立「软件更新」面板，支持一键「检查更新…」「查看本次更新内容」及恢复已忽略版本。\n"
-    "• 更新弹窗与设置双向同步「自动检查更新」与「不提示更新」开关，开启「不提示更新」后不再自动弹窗提醒，仍可随时手动检查。\n"
-    "• 修复设置窗口内检查更新时的反馈与弹窗层级体验。"
+    "• 统一 macOS 主页面与上下栏的毛玻璃和深浅配色，消除切页色差。\n"
+    "• 修复 macOS 自动隐藏模式下，鼠标点击悬浮视频控制条易误触底部缩略图弹出导致位移的问题。\n"
+    "• 升级双端「应用内热更新」机制：支持在 App 内直接静默下载、自动替换旧版并重启拉起新版（仅只读路径或拒绝授权等需手动情况回退向导）。"
 )
 
 
@@ -233,35 +231,27 @@ def download_file(
     return dest
 
 
-def launch_update_install(downloaded_path: Path, is_setup: bool) -> tuple[bool, str]:
-    """Apply downloaded update (Setup silent installer OR Portable atomic swap + relaunch)."""
-    if sys.platform != "win32":
-        return False, "仅支持 Windows 自动安装"
+def get_update_temp_dir() -> Path:
+    """Return a clean temporary staging folder inside system %TEMP%."""
+    d = Path(tempfile.gettempdir()) / "WhiteSeeUpdate"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
-    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    if is_setup:
-        subprocess.Popen(
-            [str(downloaded_path), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
-            creationflags=flags,
-            close_fds=True,
-        )
-        return True, "正在启动安装程序完成更新…"
 
-    if not getattr(sys, "frozen", False):
-        subprocess.Popen(["explorer", "/select,", str(downloaded_path)])
-        return False, f"开发模式请手动运行更新包：{downloaded_path}"
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
-    # Portable build: extract zip and run tiny swapper cmd after current PID exits
-    app_dir = Path(sys.executable).resolve().parent
-    exe_path = Path(sys.executable).resolve()
-    stage = Path(tempfile.gettempdir()) / "WhiteSeeUpdate" / "extracted"
+
+def prepare_portable_extract(zip_path: Path) -> Path:
+    """Extract portable zip archive into staging dir and return root directory containing WhiteSee.exe."""
+    import shutil
+
+    stage = get_update_temp_dir() / "extracted"
     if stage.exists():
-        import shutil
-
         shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True, exist_ok=True)
 
-    with zipfile.ZipFile(downloaded_path, "r") as zf:
+    with zipfile.ZipFile(zip_path, "r") as zf:
         zf.extractall(stage)
 
     src_root = stage
@@ -269,29 +259,103 @@ def launch_update_install(downloaded_path: Path, is_setup: bool) -> tuple[bool, 
     if len(entries) == 1 and entries[0].is_dir():
         src_root = entries[0]
 
-    pid = os.getpid()
-    cmd_path = stage.parent / "apply_update.cmd"
-    cmd_script = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        "set /a count=0\r\n"
-        ":waitloop\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  set /a count+=1\r\n"
-        "  if %count% GEQ 25 goto apply\r\n"
-        "  timeout /t 1 /nobreak >nul\r\n"
-        "  goto waitloop\r\n"
-        ")\r\n"
-        ":apply\r\n"
-        f'xcopy /E /Y /I /Q "{src_root}\\*" "{app_dir}\\" >nul\r\n'
-        f'start "" "{exe_path}"\r\n'
-    )
-    cmd_path.write_text(cmd_script, encoding="mbcs", errors="ignore")
+    if not (src_root / "WhiteSee.exe").exists():
+        for cand in stage.rglob("WhiteSee.exe"):
+            src_root = cand.parent
+            break
+    if not (src_root / "WhiteSee.exe").exists():
+        raise RuntimeError("更新包校验失败：未找到 WhiteSee.exe")
+    return src_root
+
+
+def _spawn_detached_ps1(ps1_path: Path) -> None:
     create_no_window = 0x08000000
+    create_new_group = 0x00000200
     subprocess.Popen(
-        ["cmd.exe", "/c", str(cmd_path)],
-        creationflags=create_no_window | 0x00000200,
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(ps1_path),
+        ],
+        creationflags=create_no_window | create_new_group,
         close_fds=True,
     )
-    return True, "正在替换绿色版文件并自动重启…"
+
+
+def launch_update_install(
+    downloaded_path: Path,
+    is_setup: bool,
+    prepared_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """Apply downloaded update cleanly in background (Setup silent install OR Portable robocopy swap + relaunch)."""
+    if sys.platform != "win32":
+        return False, "仅支持 Windows 自动安装"
+
+    stage_base = get_update_temp_dir()
+    pid = os.getpid()
+
+    if is_setup:
+        if not getattr(sys, "frozen", False):
+            flags = 0x00000008 | 0x00000200
+            subprocess.Popen([str(downloaded_path)], creationflags=flags, close_fds=True)
+            return False, "开发模式已为您启动安装向导"
+
+        exe_path = Path(sys.executable).resolve()
+        ps1_path = stage_base / "apply_setup_update.ps1"
+        setup_q = _ps_single_quote(str(downloaded_path))
+        exe_q = _ps_single_quote(str(exe_path))
+        stage_q = _ps_single_quote(str(stage_base))
+        ps_script = (
+            f"Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue\r\n"
+            "Start-Sleep -Milliseconds 400\r\n"
+            "$code = -1\r\n"
+            "try {\r\n"
+            f"    $p = Start-Process -FilePath {setup_q} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/SP-' -Wait -PassThru\r\n"
+            "    $code = $p.ExitCode\r\n"
+            "} catch {\r\n"
+            "    $code = -1\r\n"
+            "}\r\n"
+            "if ($code -eq 0) {\r\n"
+            f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} }}\r\n"
+            f"    Remove-Item -Path {stage_q} -Recurse -Force -ErrorAction SilentlyContinue\r\n"
+            "} else {\r\n"
+            f"    Start-Process -FilePath {setup_q}\r\n"
+            "}\r\n"
+        )
+        ps1_path.write_text(ps_script, encoding="utf-8-sig")
+        _spawn_detached_ps1(ps1_path)
+        return True, "正在后台静默安装并自动重启 WhiteSee…"
+
+    if not getattr(sys, "frozen", False):
+        subprocess.Popen(["explorer", "/select,", str(downloaded_path)])
+        return False, f"开发模式请手动运行更新包：{downloaded_path}"
+
+    app_dir = Path(sys.executable).resolve().parent
+    exe_path = Path(sys.executable).resolve()
+    src_root = prepared_dir if (prepared_dir is not None and prepared_dir.exists()) else prepare_portable_extract(downloaded_path)
+
+    ps1_path = stage_base / "apply_portable_update.ps1"
+    src_q = _ps_single_quote(str(src_root))
+    dst_q = _ps_single_quote(str(app_dir))
+    exe_q = _ps_single_quote(str(exe_path))
+    stage_q = _ps_single_quote(str(stage_base))
+    ps_script = (
+        f"Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue\r\n"
+        "Start-Sleep -Milliseconds 400\r\n"
+        f"& robocopy {src_q} {dst_q} /E /R:6 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n"
+        "$rc = $LASTEXITCODE\r\n"
+        "if ($rc -lt 8) {\r\n"
+        f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} }}\r\n"
+        f"    Remove-Item -Path {stage_q} -Recurse -Force -ErrorAction SilentlyContinue\r\n"
+        "} else {\r\n"
+        f"    Start-Process explorer.exe -ArgumentList ('/select,' + {_ps_single_quote(str(downloaded_path))})\r\n"
+        "}\r\n"
+    )
+    ps1_path.write_text(ps_script, encoding="utf-8-sig")
+    _spawn_detached_ps1(ps1_path)
+    return True, "正在自动替换更新文件并重启 WhiteSee…"

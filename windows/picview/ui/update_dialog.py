@@ -28,8 +28,10 @@ from ..core.updater import (
     UpdateInfo,
     download_file,
     fetch_latest_release,
+    get_update_temp_dir,
     launch_update_install,
     preferred_download_url,
+    prepare_portable_extract,
 )
 from ..core.win_integration import apply_windows_dwm_style
 from .theme import get_app_icon
@@ -54,13 +56,15 @@ class UpdateCheckThread(QThread):
 
 class _DownloadThread(QThread):
     progress = Signal(int, int)
-    finished_ok = Signal(str)
+    status_changed = Signal(str)
+    finished_ok = Signal(str, str)
     failed = Signal(str)
 
-    def __init__(self, url: str, dest: Path, parent=None) -> None:
+    def __init__(self, url: str, dest: Path, is_setup: bool, parent=None) -> None:
         super().__init__(parent)
         self._url = url
         self._dest = dest
+        self._is_setup = is_setup
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -74,7 +78,11 @@ class _DownloadThread(QThread):
                 progress_cb=lambda d, t: self.progress.emit(d, t),
                 cancel_check=lambda: self._cancelled,
             )
-            self.finished_ok.emit(str(out))
+            prepared = ""
+            if not self._is_setup:
+                self.status_changed.emit("下载完成，正在解压校验更新文件…")
+                prepared = str(prepare_portable_extract(out))
+            self.finished_ok.emit(str(out), prepared)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -231,7 +239,7 @@ class UpdateDialog(QDialog):
         self.btn_close.setStyleSheet(self._sec_qss())
         self.btn_close.clicked.connect(self._on_cancel)
 
-        self.btn_update = QPushButton("立即下载并更新")
+        self.btn_update = QPushButton("立即更新并重启")
         self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_update.setStyleSheet(
             "QPushButton { background: #0A84FF; border: none; border-radius: 8px; padding: 7px 14px; color: #FFF; font-size: 12px; font-weight: 600; }"
@@ -296,11 +304,11 @@ class UpdateDialog(QDialog):
             dl_url, is_setup = preferred_download_url(self._info)
             self._dl_url = dl_url
             self._is_setup = is_setup
-            pkg_type = "安装程序 (Setup.exe)" if is_setup else "绿色便携版 (Portable.zip · 自动替换并重启)"
+            pkg_type = "应用内静默安装并自动重启 (Setup)" if is_setup else "应用内自动替换更新并重启 (绿色版)"
             self.setWindowTitle("发现 WhiteSee 新版本")
             self.lbl_hdr.setText(f"发现新版本 {self._info.tag}（当前 v{self._current_version}）")
             self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
-            self.lbl_banner.setText(f"更新包类型：{pkg_type}")
+            self.lbl_banner.setText(f"更新方式：{pkg_type}")
             self.txt_notes.setPlainText(self._info.notes or f"WhiteSee {self._info.tag} 更新已发布。")
             self.btn_ignore.show()
             self.btn_recheck.hide()
@@ -391,40 +399,44 @@ class UpdateDialog(QDialog):
             return
         self.btn_update.setEnabled(False)
         self.progress.show()
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.lbl_status.show()
-        self.lbl_status.setText("正在连接 GitHub 下载更新包…")
-        dl_dir = Path.home() / "Downloads"
-        if not dl_dir.exists():
-            dl_dir = Path(os.environ.get("TEMP", "."))
-        dest = dl_dir / self._dl_url.rsplit("/", 1)[-1]
-        self._dl_thread = _DownloadThread(self._dl_url, dest, self)
+        self.lbl_status.setText("正在后台拉取更新包…")
+        dest = get_update_temp_dir() / self._dl_url.rsplit("/", 1)[-1]
+        self._dl_thread = _DownloadThread(self._dl_url, dest, self._is_setup, self)
         self._dl_thread.progress.connect(self._on_progress)
+        self._dl_thread.status_changed.connect(self._on_dl_status)
         self._dl_thread.finished_ok.connect(self._on_downloaded)
         self._dl_thread.failed.connect(self._on_failed)
         self._dl_thread.start()
+
+    def _on_dl_status(self, text: str) -> None:
+        self.progress.setRange(0, 0)
+        self.lbl_status.setText(text)
 
     def _on_progress(self, done: int, total: int) -> None:
         if total > 0:
             pct = int(done * 100 / total)
             self.progress.setValue(pct)
-            self.lbl_status.setText(f"正在下载… {done / (1024*1024):.1f} / {total / (1024*1024):.1f} MB ({pct}%)")
+            self.lbl_status.setText(f"正在应用内下载更新… {done / (1024*1024):.1f} / {total / (1024*1024):.1f} MB ({pct}%)")
         else:
             self.progress.setRange(0, 0)
-            self.lbl_status.setText(f"正在下载… {done / (1024*1024):.1f} MB")
+            self.lbl_status.setText(f"正在应用内下载更新… {done / (1024*1024):.1f} MB")
 
-    def _on_downloaded(self, path_str: str) -> None:
+    def _on_downloaded(self, path_str: str, prepared_str: str) -> None:
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         try:
-            should_quit, msg = launch_update_install(Path(path_str), self._is_setup)
+            prepared_dir = Path(prepared_str) if prepared_str else None
+            should_quit, msg = launch_update_install(Path(path_str), self._is_setup, prepared_dir=prepared_dir)
             self.lbl_status.setText(msg)
             if should_quit:
                 QApplication.quit()
             else:
                 self.accept()
         except Exception as exc:
-            self.lbl_status.setText(f"启动更新失败：{exc}")
+            self.lbl_status.setText(f"自动更新失败：{exc}")
             self.btn_update.setEnabled(True)
 
     def _on_failed(self, err: str) -> None:
