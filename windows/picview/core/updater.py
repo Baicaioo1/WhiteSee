@@ -21,8 +21,8 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 优化 macOS 下沿缩略图唤出灵敏度（图片区 96pt / 视频区 48pt），从 App 内自然下移即可轻松呼出，同时保持屏蔽程序坞向上滑入误触。\n"
-    "• 彻底修复 macOS 长视频后半段不显示、缩略图全部相同及点击后半段播不动的问题（改为严格有界的关键帧容差、视频轨真实时长校正、平滑缓冲恢复播放与单击/拖拽分离定位）。"
+    "• 修复 Windows 端「打开文件夹」对话框内不显示受支持图片与视频文件的问题，进入文件夹即可直接看到所有支持格式并支持双击打开。\n"
+    "• 修复 Windows 端从首页直接打开文件夹时底部缩略图与导航状态未同步初始化的问题。"
 )
 
 
