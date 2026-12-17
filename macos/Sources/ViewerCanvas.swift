@@ -58,14 +58,28 @@ final class ImageCanvas: NSView {
     private var pinchAnchor: CGPoint?
     private var fitLabelUpdatePending = false
     private var imageRect = CGRect.zero
+    private var previousImageRect = CGRect.zero
+    private var animatingFit = false
+    private var fitAnimGen = 0
     private var scrollAccumulator: CGFloat = 0
     private var lastScrollTime: TimeInterval = 0
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
 
+    private var imageHasAlpha: Bool {
+        guard let model, !model.isVideo, let cg = model.cgImage else { return false }
+        switch cg.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: return true
+        }
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true; layer?.masksToBounds = true
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layerContentsRedrawPolicy = .duringViewResize
+        layer?.backgroundColor = settings.canvasBackgroundColor.cgColor
         imageView.wantsLayer = true
         imageView.imageScaling = .scaleAxesIndependently; imageView.animates = true
         addSubview(imageView)
@@ -86,6 +100,7 @@ final class ImageCanvas: NSView {
     }
     func refresh() {
         guard let model else { return }
+        layer?.backgroundColor = settings.canvasBackgroundColor.cgColor
         syncImage(model)
         textOverlay.isHidden = !model.mediaKind.supportsOCR || model.isShowingVideoPlayer || !model.textSelectionEnabled || !model.hasImage || model.cropping || model.loadingImage
         if textOverlay.isHidden, window?.firstResponder === textOverlay { window?.makeFirstResponder(self) }
@@ -100,7 +115,7 @@ final class ImageCanvas: NSView {
 
     private func syncImage(_ model: ViewerModel) {
         if lastID != model.imageID {
-            lastID = model.imageID; imageView.layer?.removeAllAnimations(); imageView.image = model.image; animateFitUntil = 0; pan = .zero; pinchAnchor = nil; endPan()
+            lastID = model.imageID; imageView.layer?.removeAllAnimations(); imageView.image = model.image; animateFitUntil = 0; animatingFit = false; fitAnimGen &+= 1; previousImageRect = .zero; pan = .zero; pinchAnchor = nil; endPan()
         }
         if lastZoom != nil && model.zoom == nil { pan = .zero; pinchAnchor = nil; endPan() }
         lastZoom = model.zoom
@@ -148,6 +163,7 @@ final class ImageCanvas: NSView {
         let centerY = appliedBottom + viewportHeight / 2
         let rect = CGRect(x: bounds.midX - w / 2 + pan.x, y: centerY - h / 2 + pan.y, width: w, height: h)
         let currentOrigin = window != nil ? convert(CGPoint.zero, to: nil) : nil
+        layer?.backgroundColor = settings.canvasBackgroundColor.cgColor
         if imageRect != rect {
             let shouldAnimate = animateFitUntil > CFAbsoluteTimeGetCurrent()
                 && model.zoom == nil
@@ -156,9 +172,13 @@ final class ImageCanvas: NSView {
                 && !resizingBars
                 && !(window?.inLiveResize ?? false)
             let previousRect = imageRect
+            previousImageRect = previousRect
             imageRect = rect
             if shouldAnimate {
                 animateFitUntil = 0
+                animatingFit = true
+                fitAnimGen &+= 1
+                let gen = fitAnimGen
                 if let prev = lastWindowOrigin, let cur = currentOrigin {
                     let dx = cur.x - prev.x
                     let dy = cur.y - prev.y
@@ -167,13 +187,21 @@ final class ImageCanvas: NSView {
                         imageView.frame = previousRect.offsetBy(dx: -dx, dy: -dy)
                     }
                 }
-                NSAnimationContext.runAnimationGroup { context in
+                NSAnimationContext.runAnimationGroup({ context in
                     context.duration = 0.34
                     context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     context.allowsImplicitAnimation = true
                     imageView.animator().frame = rect
-                }
+                }, completionHandler: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.fitAnimGen == gen else { return }
+                        self.animatingFit = false
+                        self.needsDisplay = true
+                    }
+                })
             } else {
+                animatingFit = false
+                fitAnimGen &+= 1
                 imageView.layer?.removeAllAnimations()
                 imageView.frame = rect
             }
@@ -205,8 +233,11 @@ final class ImageCanvas: NSView {
         let visible = bounds.intersection(dirtyRect)
         if settings.background == "checker" {
             CheckerTone.draw(in: context, clip: visible, tile: CheckerTone.fullCanvasTile)
-        } else if settings.transparencyCheckerboard && !imageRect.isEmpty {
-            CheckerTone.draw(in: context, clip: visible.intersection(imageRect),
+        } else if settings.transparencyCheckerboard && imageHasAlpha && !imageRect.isEmpty {
+            let clipRect = (animatingFit && !previousImageRect.isEmpty)
+                ? visible.intersection(imageRect).intersection(previousImageRect)
+                : visible.intersection(imageRect)
+            CheckerTone.draw(in: context, clip: clipRect,
                              tile: settings.checkerTone.tile(for: settings.checkerSize))
         }
     }

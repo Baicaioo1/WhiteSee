@@ -352,17 +352,18 @@ struct VideoMetadataInfo: Sendable {
     }
 }
 
-private actor ScrubFrameGenerator {
+/// Dedicated preview frame decoder isolated from filmstrip generation so scrubbing never stalls behind background strip decodes.
+private actor LivePreviewGenerator {
     private var currentURL: URL?
     private var generator: AVAssetImageGenerator?
 
     private func ensureGenerator(for url: URL) -> AVAssetImageGenerator {
         if currentURL == url, let generator { return generator }
         generator?.cancelAllCGImageGeneration()
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 360, height: 240)
+        gen.maximumSize = CGSize(width: 320, height: 200)
         currentURL = url
         generator = gen
         return gen
@@ -374,36 +375,24 @@ private actor ScrubFrameGenerator {
         currentURL = nil
     }
 
-    func generateFilmstrip(url: URL, duration: Double, count: Int) async -> [CGImage] {
-        guard duration.isFinite, duration > 0, count > 0 else { return [] }
-        let asset = AVURLAsset(url: url)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 140, height: 90)
-        let tol = CMTime(seconds: min(0.5, duration / Double(max(4, count * 2))), preferredTimescale: 600)
-        gen.requestedTimeToleranceBefore = tol
-        gen.requestedTimeToleranceAfter = tol
-
-        var frames: [CGImage] = []
-        frames.reserveCapacity(count)
-        for idx in 0..<count {
-            if Task.isCancelled { return [] }
-            let frac = (Double(idx) + 0.5) / Double(count)
-            let t = CMTime(seconds: max(0, min(duration, frac * duration)), preferredTimescale: 600)
-            if let (cg, _) = try? await gen.image(at: t) {
-                frames.append(cg)
-            }
-        }
-        return frames
-    }
-
-    func frame(url: URL, at seconds: Double, exact: Bool) async -> CGImage? {
+    func frame(url: URL, at seconds: Double, duration: Double, exact: Bool) async -> CGImage? {
         guard seconds.isFinite else { return nil }
         let gen = ensureGenerator(for: url)
-        let tol = exact ? CMTime.zero : CMTime(value: 1, timescale: 24)
-        gen.requestedTimeToleranceBefore = tol
-        gen.requestedTimeToleranceAfter = tol
-        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        if exact {
+            let tol = duration > 60 ? CMTime(seconds: 0.15, preferredTimescale: 600) : CMTime(value: 1, timescale: 24)
+            gen.requestedTimeToleranceBefore = tol
+            gen.requestedTimeToleranceAfter = tol
+        } else if duration > 12 {
+            // Keyframe-snapped decode: 3-10ms even near the end of 2-hour 4K videos.
+            gen.requestedTimeToleranceBefore = .positiveInfinity
+            gen.requestedTimeToleranceAfter = .positiveInfinity
+        } else {
+            let tol = CMTime(seconds: 0.12, preferredTimescale: 600)
+            gen.requestedTimeToleranceBefore = tol
+            gen.requestedTimeToleranceAfter = tol
+        }
+        let safeSec = max(0, duration > 0.1 ? min(duration - 0.05, seconds) : seconds)
+        let t = CMTime(seconds: safeSec, preferredTimescale: 600)
         if let (cg, _) = try? await gen.image(at: t) { return cg }
         return nil
     }
@@ -420,7 +409,7 @@ final class VideoPlaybackController: ObservableObject {
     @Published var isMuted = false
     @Published var activeVideoURL: URL?
     @Published var metadata: VideoMetadataInfo?
-    @Published var filmstrip: [NSImage] = []
+    @Published var filmstrip: [NSImage?] = []
     @Published var scrubPreview: NSImage?
 
     var onMetadataReady: ((URL, VideoMetadataInfo) -> Void)?
@@ -431,10 +420,16 @@ final class VideoPlaybackController: ObservableObject {
     private var loadGeneration = UUID()
     private var metadataTask: Task<Void, Never>?
     private var filmstripTask: Task<Void, Never>?
-    private var scrubTask: Task<Void, Never>?
-    private var lastScrubRequest: CFAbsoluteTime = 0
+    private var previewLoopTask: Task<Void, Never>?
+    private var refinePreviewTask: Task<Void, Never>?
+    private var pendingPreviewTarget: (url: URL, seconds: Double, exact: Bool)?
+    private var previewCache: [Int: NSImage] = [:]
+    private var previewCacheOrder: [Int] = []
     private var isScrubbing = false
-    private let frameGenerator = ScrubFrameGenerator()
+    private var isSeekInProgress = false
+    private var chaseSeekTime: CMTime?
+    private var chaseSeekExact = false
+    private let previewGenerator = LivePreviewGenerator()
 
     var currentFrame: Int {
         guard duration > 0, fps > 0 else { return 1 }
@@ -446,14 +441,21 @@ final class VideoPlaybackController: ObservableObject {
         return max(1, Int((duration * fps).rounded()))
     }
 
+    private var maxSeekableSecond: Double {
+        guard duration > 0 else { return 0 }
+        let frameMargin = 1.0 / max(24, fps)
+        return max(0, duration - max(0.03, frameMargin))
+    }
+
     init() {
         player.actionAtItemEnd = .none
+        player.automaticallyWaitsToMinimizeStalling = false
         let interval = CMTime(value: 1, timescale: 30)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             let sec = CMTimeGetSeconds(time)
             Task { @MainActor [weak self] in
                 guard let self, sec.isFinite else { return }
-                if !self.isScrubbing {
+                if !self.isScrubbing && !self.isSeekInProgress {
                     self.currentTime = max(0, sec)
                 }
                 self.isPlaying = self.player.rate > 0.01
@@ -492,8 +494,15 @@ final class VideoPlaybackController: ObservableObject {
         loadGeneration = token
         metadataTask?.cancel(); metadataTask = nil
         filmstripTask?.cancel(); filmstripTask = nil
-        scrubTask?.cancel(); scrubTask = nil
+        previewLoopTask?.cancel(); previewLoopTask = nil
+        refinePreviewTask?.cancel(); refinePreviewTask = nil
+        pendingPreviewTarget = nil
+        previewCache.removeAll()
+        previewCacheOrder.removeAll()
         isScrubbing = false
+        isSeekInProgress = false
+        chaseSeekTime = nil
+        chaseSeekExact = false
         player.pause()
         activeVideoURL = url
         currentTime = 0
@@ -506,7 +515,9 @@ final class VideoPlaybackController: ObservableObject {
         isPlaying = autoplay
         player.isMuted = isMuted
 
-        let item = AVPlayerItem(url: url)
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 2.0
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
@@ -522,7 +533,7 @@ final class VideoPlaybackController: ObservableObject {
             player.playImmediately(atRate: rate)
         }
 
-        let gen = frameGenerator
+        let gen = previewGenerator
         metadataTask = Task { [weak self] in
             await gen.reset()
             let meta = await Self.probeMetadata(url: url)
@@ -533,10 +544,47 @@ final class VideoPlaybackController: ObservableObject {
             self.onMetadataReady?(url, meta)
 
             guard meta.duration > 0.05 else { return }
-            self.filmstripTask = Task { [weak self] in
-                let cgs = await gen.generateFilmstrip(url: url, duration: meta.duration, count: 16)
-                guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
-                self.filmstrip = cgs.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+            self.startProgressiveFilmstrip(url: url, duration: meta.duration, token: token)
+        }
+    }
+
+    private func startProgressiveFilmstrip(url: URL, duration: Double, token: UUID) {
+        let count = 12
+        filmstrip = Array(repeating: nil, count: count)
+        filmstripTask?.cancel()
+        filmstripTask = Task.detached(priority: .utility) { [weak self] in
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 140, height: 84)
+            if duration > 8 {
+                gen.requestedTimeToleranceBefore = .positiveInfinity
+                gen.requestedTimeToleranceAfter = .positiveInfinity
+            } else {
+                let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
+                gen.requestedTimeToleranceBefore = tol
+                gen.requestedTimeToleranceAfter = tol
+            }
+            let safeEnd = max(0.05, duration - 0.05)
+            let times: [CMTime] = (0..<count).map { idx in
+                let frac = (Double(idx) + 0.5) / Double(count)
+                return CMTime(seconds: max(0, min(safeEnd, frac * duration)), preferredTimescale: 600)
+            }
+            var fallbackIndex = 0
+            for await result in gen.images(for: times) {
+                if Task.isCancelled { return }
+                switch result {
+                case .success(requestedTime: let reqTime, image: let cg, actualTime: _):
+                    let slot = times.firstIndex(where: { CMTimeCompare($0, reqTime) == 0 }) ?? fallbackIndex
+                    fallbackIndex += 1
+                    guard slot < count else { continue }
+                    await MainActor.run { [weak self] in
+                        guard let self, self.loadGeneration == token, slot < self.filmstrip.count else { return }
+                        self.filmstrip[slot] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                case .failure:
+                    fallbackIndex += 1
+                }
             }
         }
     }
@@ -545,8 +593,15 @@ final class VideoPlaybackController: ObservableObject {
         loadGeneration = UUID()
         metadataTask?.cancel(); metadataTask = nil
         filmstripTask?.cancel(); filmstripTask = nil
-        scrubTask?.cancel(); scrubTask = nil
+        previewLoopTask?.cancel(); previewLoopTask = nil
+        refinePreviewTask?.cancel(); refinePreviewTask = nil
+        pendingPreviewTarget = nil
+        previewCache.removeAll()
+        previewCacheOrder.removeAll()
         isScrubbing = false
+        isSeekInProgress = false
+        chaseSeekTime = nil
+        chaseSeekExact = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         activeVideoURL = nil
@@ -558,7 +613,7 @@ final class VideoPlaybackController: ObservableObject {
         currentTime = 0
         duration = 0
         fps = 30
-        let gen = frameGenerator
+        let gen = previewGenerator
         Task { await gen.reset() }
     }
 
@@ -592,11 +647,14 @@ final class VideoPlaybackController: ObservableObject {
 
     func seek(to seconds: Double) {
         guard isLoaded, seconds.isFinite else { return }
-        let upper = duration > 0 ? duration : max(0, seconds)
+        let upper = duration > 0 ? maxSeekableSecond : max(0, seconds)
         let clamped = max(0, min(upper, seconds))
         currentTime = clamped
-        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        chaseSeekTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        chaseSeekExact = true
+        if !isSeekInProgress {
+            runChaseSeek()
+        }
     }
 
     func beginScrubbing() {
@@ -606,56 +664,152 @@ final class VideoPlaybackController: ObservableObject {
     func seekScrubbing(to seconds: Double) {
         guard isLoaded, seconds.isFinite else { return }
         isScrubbing = true
-        let upper = duration > 0 ? duration : max(0, seconds)
+        let upper = duration > 0 ? maxSeekableSecond : max(0, seconds)
         let clamped = max(0, min(upper, seconds))
         currentTime = clamped
-        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-        let tol = CMTime(value: 1, timescale: 24)
-        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
+        chaseSeekTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        chaseSeekExact = false
+        if !isSeekInProgress {
+            runChaseSeek()
+        }
         requestScrubPreview(at: clamped, exact: false)
+    }
+
+    private func runChaseSeek() {
+        guard let target = chaseSeekTime else {
+            isSeekInProgress = false
+            return
+        }
+        let exact = chaseSeekExact
+        chaseSeekTime = nil
+        isSeekInProgress = true
+        let token = loadGeneration
+        let tolBefore: CMTime
+        let tolAfter: CMTime
+        if exact {
+            tolBefore = .zero
+            tolAfter = .zero
+        } else if duration > 15 {
+            // Keyframe-snapped seek during drag prevents VideoToolbox stalls on long videos.
+            tolBefore = .positiveInfinity
+            tolAfter = .positiveInfinity
+        } else {
+            tolBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
+            tolAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
+        }
+        player.seek(to: target, toleranceBefore: tolBefore, toleranceAfter: tolAfter) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == token else { return }
+                if self.chaseSeekTime != nil {
+                    self.runChaseSeek()
+                } else {
+                    self.isSeekInProgress = false
+                }
+            }
+        }
     }
 
     func finishScrubbing(at seconds: Double, resumePlaying: Bool) {
         isScrubbing = false
-        seek(to: seconds)
         clearScrubPreview()
-        if resumePlaying && isLoaded {
-            player.playImmediately(atRate: rate)
-            isPlaying = true
+        let upper = duration > 0 ? maxSeekableSecond : max(0, seconds)
+        let clamped = max(0, min(upper, seconds))
+        currentTime = clamped
+        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+        let token = loadGeneration
+        chaseSeekTime = nil
+        isSeekInProgress = true
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == token else { return }
+                self.isSeekInProgress = false
+                if resumePlaying && self.isLoaded {
+                    self.player.playImmediately(atRate: self.rate)
+                    self.isPlaying = true
+                }
+            }
         }
+    }
+
+    private func previewBucket(for seconds: Double) -> Int {
+        guard duration > 0 else { return 0 }
+        let frac = max(0, min(1, seconds / duration))
+        return Int((frac * 140.0).rounded())
     }
 
     func requestScrubPreview(at seconds: Double, exact: Bool = false) {
         guard let url = activeVideoURL, seconds.isFinite else { return }
-        let clamped = max(0, min(duration > 0 ? duration : seconds, seconds))
-        let now = CFAbsoluteTimeGetCurrent()
-        let waitNs: UInt64 = (now - lastScrubRequest) < 0.032 ? 28_000_000 : 0
-        lastScrubRequest = now
-        let token = loadGeneration
-        let gen = frameGenerator
-        scrubTask?.cancel()
-        scrubTask = Task { [weak self] in
-            if waitNs > 0 { try? await Task.sleep(nanoseconds: waitNs) }
-            guard !Task.isCancelled else { return }
-            let cg = await gen.frame(url: url, at: clamped, exact: exact)
-            guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
-            if let cg {
-                self.scrubPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let upper = duration > 0 ? maxSeekableSecond : max(0, seconds)
+        let clamped = max(0, min(upper, seconds))
+        let bucket = previewBucket(for: clamped)
+        if !exact, let cached = previewCache[bucket] {
+            scrubPreview = cached
+            return
+        }
+
+        // Latest-target chase loop: never cancels an active decode on 60Hz mouse movement,
+        // so long-video scrub previews stay responsive and never freeze.
+        pendingPreviewTarget = (url, clamped, exact)
+        if previewLoopTask == nil {
+            let token = loadGeneration
+            let gen = previewGenerator
+            previewLoopTask = Task { [weak self] in
+                while let self, !Task.isCancelled, self.loadGeneration == token {
+                    guard let next = self.pendingPreviewTarget else { break }
+                    self.pendingPreviewTarget = nil
+                    let dur = self.duration
+                    let cg = await gen.frame(url: next.url, at: next.seconds, duration: dur, exact: next.exact)
+                    guard !Task.isCancelled, self.loadGeneration == token else { break }
+                    if let cg {
+                        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                        let b = self.previewBucket(for: next.seconds)
+                        if self.previewCache[b] == nil {
+                            self.previewCacheOrder.append(b)
+                            if self.previewCacheOrder.count > 72 {
+                                let evicted = self.previewCacheOrder.removeFirst()
+                                self.previewCache.removeValue(forKey: evicted)
+                            }
+                        }
+                        self.previewCache[b] = img
+                        self.scrubPreview = img
+                    }
+                }
+                self?.previewLoopTask = nil
+            }
+        }
+
+        // Refine frame accuracy if pointer pauses briefly during drag on short/medium videos.
+        refinePreviewTask?.cancel()
+        if !exact && duration > 0 && duration <= 120 {
+            let token = loadGeneration
+            refinePreviewTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                guard let self, self.loadGeneration == token, self.activeVideoURL == url else { return }
+                self.pendingPreviewTarget = (url, clamped, true)
+                if self.previewLoopTask == nil {
+                    self.requestScrubPreview(at: clamped, exact: true)
+                }
             }
         }
     }
 
     func clearScrubPreview() {
-        scrubTask?.cancel()
-        scrubTask = nil
+        pendingPreviewTarget = nil
+        refinePreviewTask?.cancel(); refinePreviewTask = nil
+        previewLoopTask?.cancel(); previewLoopTask = nil
         scrubPreview = nil
     }
 
     func filmstripFallback(at seconds: Double) -> NSImage? {
-        guard !filmstrip.isEmpty, duration > 0, seconds.isFinite else { return filmstrip.first }
+        guard !filmstrip.isEmpty, duration > 0, seconds.isFinite else { return filmstrip.compactMap { $0 }.first }
         let frac = max(0, min(1, seconds / duration))
-        let idx = min(filmstrip.count - 1, max(0, Int((frac * Double(filmstrip.count)).rounded(.down))))
-        return filmstrip[idx]
+        let target = min(filmstrip.count - 1, max(0, Int((frac * Double(filmstrip.count)).rounded(.down))))
+        if let direct = filmstrip[target] { return direct }
+        for offset in 1..<filmstrip.count {
+            if target - offset >= 0, let img = filmstrip[target - offset] { return img }
+            if target + offset < filmstrip.count, let img = filmstrip[target + offset] { return img }
+        }
+        return nil
     }
 
     func stepFrames(_ count: Int) {
@@ -861,6 +1015,8 @@ struct AVPlayerSurface: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
+            layerContentsRedrawPolicy = .duringViewResize
+            layer?.backgroundColor = NSColor.clear.cgColor
             playerLayer.videoGravity = .resizeAspect
             playerLayer.backgroundColor = nil
             layer?.addSublayer(playerLayer)

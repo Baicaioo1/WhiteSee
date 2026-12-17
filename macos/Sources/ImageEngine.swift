@@ -165,19 +165,10 @@ enum ImageEngine {
         if let date = values?.contentModificationDate { basicRows.append(("修改时间", formatter.string(from: date))) }
 
         if isVideo(url) {
-            var streamRows: [(String, String)] = [
-                ("容器格式", VideoMetadataInfo.containerLabel(for: url))
+            let streamRows: [(String, String)] = [
+                ("容器格式", VideoMetadataInfo.containerLabel(for: url)),
+                ("状态", "正在解析音视频轨道与色彩参数…")
             ]
-            let asset = AVURLAsset(url: url)
-            let gen = AVAssetImageGenerator(asset: asset)
-            gen.appliesPreferredTrackTransform = true
-            if let cg = (try? gen.copyCGImage(at: .zero, actualTime: nil))
-                ?? (try? gen.copyCGImage(at: CMTime(seconds: 0.15, preferredTimescale: 600), actualTime: nil)) {
-                result.width = cg.width
-                result.height = cg.height
-                streamRows.append(("分辨率", "\(cg.width) × \(cg.height)\(VideoMetadataInfo.resolutionTag(width: cg.width, height: cg.height))"))
-            }
-            streamRows.append(("状态", "正在解析音视频轨道与色彩参数…"))
             result.sections = [
                 DetailSection(title: "基本信息", rows: basicRows),
                 DetailSection(title: "视频流", rows: streamRows)
@@ -268,13 +259,15 @@ enum ImageEngine {
 
     static func baseImage(_ url: URL, page: Int = 0, maxDimension: Int? = nil) throws -> CGImage {
         if isVideo(url) {
-            let asset = AVURLAsset(url: url)
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            gen.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 2)
-            gen.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 2)
-            if let maxDimension, maxDimension > 0 { gen.maximumSize = CGSize(width: maxDimension, height: maxDimension) }
-            let probeTimes = [CMTime.zero, CMTime(seconds: 0.15, preferredTimescale: 600), CMTime(seconds: 0.5, preferredTimescale: 600)]
+            // Snap to nearest keyframe so long 4K videos and thumbnail strips decode in milliseconds.
+            gen.requestedTimeToleranceBefore = .positiveInfinity
+            gen.requestedTimeToleranceAfter = .positiveInfinity
+            let capped = min(maxDimension ?? 960, 960)
+            if capped > 0 { gen.maximumSize = CGSize(width: capped, height: capped) }
+            let probeTimes = [CMTime.zero, CMTime(seconds: 0.2, preferredTimescale: 600)]
             for t in probeTimes {
                 if let cg = try? gen.copyCGImage(at: t, actualTime: nil) { return cg }
             }
@@ -376,7 +369,12 @@ enum ImageEngine {
         if edits.isEmpty, ["gif", "webp"].contains(url.pathExtension.lowercased()), let animated = NSImage(contentsOf: url) { image = animated; image.size = NSSize(width: cg.width, height: cg.height) }
         if edits.isEmpty, ["heic", "heif", "avif", "exr", "hdr"].contains(url.pathExtension.lowercased()), let hdr = NSImage(contentsOf: url) { image = hdr; image.size = NSSize(width: cg.width, height: cg.height) }
         if isCancelled() { throw CancellationError() }
-        return RenderedImage(cgImage: cg, displayImage: image, details: details(url, page: page))
+        var detail = details(url, page: page)
+        if isVideo(url), detail.width == 0, cg.width > 0 {
+            detail.width = cg.width
+            detail.height = cg.height
+        }
+        return RenderedImage(cgImage: cg, displayImage: image, details: detail)
     }
 
     static func thumbnail(_ url: URL) -> NSImage? {
