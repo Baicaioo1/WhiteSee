@@ -392,6 +392,7 @@ class VideoControlBar(QWidget):
         lay.setSpacing(4)
 
         self.btn_live = QPushButton("LIVE")
+        self.btn_live.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_live.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_live.setToolTip("播放 / 切换实况动态画面 (Space)")
         self.btn_live.setFixedHeight(26)
@@ -438,6 +439,7 @@ class VideoControlBar(QWidget):
 
         self.btn_capture = QPushButton(" 截帧")
         self._refresh_capture_btn()
+        self.btn_capture.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_capture.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_capture.setToolTip("截取当前画面帧（左键直接保存 PNG，右键选复制/贴图）")
         self.btn_capture.setFixedHeight(28)
@@ -531,6 +533,7 @@ class VideoControlBar(QWidget):
     @staticmethod
     def _step_btn(label: str, tip: str, cb) -> QPushButton:
         b = QPushButton(label)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setToolTip(tip)
         b.setFixedHeight(26)

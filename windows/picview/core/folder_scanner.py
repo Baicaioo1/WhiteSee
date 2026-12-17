@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import deque
 from pathlib import Path
 
 from .config import SortMode
@@ -66,6 +67,67 @@ def is_supported_image(path: str | Path) -> bool:
     return is_supported_media(path)
 
 
+_SKIP_SCAN_DIRS = {"$recycle.bin", "system volume information", "__pycache__", "node_modules"}
+
+
+def _is_skippable_dir(name: str) -> bool:
+    return name.startswith(".") or name.lower() in _SKIP_SCAN_DIRS
+
+
+def find_first_media_in_folder(
+    folder: str | Path,
+    recursive: bool = True,
+    ext_filter: set[str] | None = None,
+) -> str | None:
+    """Quickly find the first supported media file (current folder first, then BFS subfolders)."""
+    root = Path(folder)
+    if not root.exists() or not root.is_dir():
+        return None
+    allowed = ext_filter if ext_filter else SUPPORTED_EXTENSIONS
+    queue: deque[str] = deque([str(root)])
+    while queue:
+        cur_dir = queue.popleft()
+        sub_dirs: list[str] = []
+        candidates: list[str] = []
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if recursive and not _is_skippable_dir(name):
+                                sub_dirs.append(entry.path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if os.path.splitext(name)[1].lower() in allowed:
+                        candidates.append(entry.path)
+        except OSError:
+            continue
+        if candidates:
+            non_mov_stems = {
+                os.path.splitext(os.path.basename(p))[0].lower()
+                for p in candidates
+                if os.path.splitext(p)[1].lower() != ".mov"
+            }
+            pool = [
+                p
+                for p in candidates
+                if not (
+                    os.path.splitext(p)[1].lower() == ".mov"
+                    and os.path.splitext(os.path.basename(p))[0].lower() in non_mov_stems
+                )
+            ] or candidates
+            pool.sort(key=lambda p: natural_sort_key(os.path.basename(p)))
+            return os.path.normpath(pool[0])
+        if recursive and sub_dirs:
+            sub_dirs.sort(key=lambda p: natural_sort_key(os.path.basename(p)))
+            queue.extend(sub_dirs)
+    return None
+
+
 def scan_folder(
     folder: str | Path,
     recursive: bool = False,
@@ -80,36 +142,41 @@ def scan_folder(
 
     allowed = ext_filter if ext_filter else SUPPORTED_EXTENSIONS
     found: list[tuple[str, os.stat_result | None]] = []
+    need_stat = sort_mode in (SortMode.DATE, SortMode.SIZE)
+    root_str = str(root)
+    stack: list[str] = [root_str]
 
-    if recursive:
-        for dirpath, dirnames, filenames in os.walk(root):
-            # Skip hidden/system dirs like .git or __pycache__
-            dirnames[:] = [
-                d for d in dirnames
-                if not d.startswith(".") and d.lower() not in {"$recycle.bin", "system volume information"}
-            ]
-            for name in filenames:
-                ext = os.path.splitext(name)[1].lower()
-                if ext in allowed:
-                    full = os.path.join(dirpath, name)
-                    found.append((full, None))
-    else:
+    while stack:
+        cur_dir = stack.pop()
+        sub_dirs: list[str] = []
         try:
-            with os.scandir(root) as it:
+            with os.scandir(cur_dir) as it:
                 for entry in it:
-                    if not entry.is_file():
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if recursive and not _is_skippable_dir(name):
+                                sub_dirs.append(entry.path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
                         continue
-                    ext = os.path.splitext(entry.name)[1].lower()
+                    ext = os.path.splitext(name)[1].lower()
                     if ext in allowed:
                         stat_res = None
-                        if sort_mode in (SortMode.DATE, SortMode.SIZE):
+                        if need_stat:
                             try:
-                                stat_res = entry.stat()
+                                stat_res = entry.stat(follow_symlinks=False)
                             except OSError:
                                 stat_res = None
                         found.append((entry.path, stat_res))
         except OSError:
-            return []
+            if cur_dir == root_str:
+                return []
+            continue
+        if recursive and sub_dirs:
+            stack.extend(reversed(sub_dirs))
 
     # Collapse companion .mov files when part of a Live Photo pair (same dir + same stem as still photo)
     if not ext_filter and found:

@@ -114,7 +114,7 @@ class FilmstripBar(QWidget):
         self._placeholder = self._make_placeholder()
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedHeight(self._thumb_size + 28)
+        self.setFixedHeight(self._thumb_size + 34)
         self.setObjectName("FilmstripBar")
         self.setStyleSheet("QWidget#FilmstripBar { background: transparent; border: none; }")
 
@@ -129,6 +129,7 @@ class FilmstripBar(QWidget):
         lay.addWidget(self._grip)
 
         self.list_widget = _FilmstripList()
+        self.list_widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list_widget.setFlow(QListWidget.Flow.LeftToRight)
         self.list_widget.setWrapping(False)
         self.list_widget.setViewMode(QListWidget.ViewMode.IconMode)
@@ -185,7 +186,7 @@ class FilmstripBar(QWidget):
             return
         self._thumb_size = clamped
         self._placeholder = self._make_placeholder()
-        self.setFixedHeight(clamped + 28)
+        self.setFixedHeight(clamped + 34)
         self.list_widget.setIconSize(QSize(clamped, clamped))
         self.list_widget.setGridSize(QSize(clamped + 12, clamped + 10))
         hint = QSize(clamped + 8, clamped + 8)
@@ -248,26 +249,30 @@ class FilmstripBar(QWidget):
 
     def set_images(self, paths: list[str], current_index: int = 0) -> None:
         self._suppress_signal = True
-        self.list_widget.clear()
         self._paths = list(paths)
         self._path_to_row.clear()
         self._raw_thumbs.clear()
 
         hint = QSize(self._thumb_size + 8, self._thumb_size + 8)
-        for i, path in enumerate(self._paths):
-            norm = os.path.normpath(path)
-            self._path_to_row[norm] = i
-            item = QListWidgetItem(self._placeholder, "")
-            item.setToolTip(os.path.basename(path))
-            item.setSizeHint(hint)
-            self.list_widget.addItem(item)
+        self.list_widget.setUpdatesEnabled(False)
+        try:
+            self.list_widget.clear()
+            for i, path in enumerate(self._paths):
+                norm = os.path.normpath(path)
+                self._path_to_row[os.path.normcase(norm)] = i
+                item = QListWidgetItem(self._placeholder, "")
+                item.setToolTip(os.path.basename(path))
+                item.setSizeHint(hint)
+                self.list_widget.addItem(item)
 
-        if 0 <= current_index < len(self._paths):
-            self.list_widget.setCurrentRow(current_index)
-            self.list_widget.scrollToItem(
-                self.list_widget.item(current_index),
-                QListWidget.ScrollHint.PositionAtCenter,
-            )
+            if 0 <= current_index < len(self._paths):
+                self.list_widget.setCurrentRow(current_index)
+                self.list_widget.scrollToItem(
+                    self.list_widget.item(current_index),
+                    QListWidget.ScrollHint.PositionAtCenter,
+                )
+        finally:
+            self.list_widget.setUpdatesEnabled(True)
         self._suppress_signal = False
         self._request_visible_thumbs()
 
@@ -287,15 +292,18 @@ class FilmstripBar(QWidget):
             return
         cur = max(0, self.list_widget.currentRow())
         vp = self.list_widget.viewport()
+        vis_count = max(10, (max(200, vp.width()) // max(36, self._thumb_size + 12)) + 2)
         left_item = self.list_widget.itemAt(4, vp.height() // 2)
         right_item = self.list_widget.itemAt(max(4, vp.width() - 4), vp.height() // 2)
-        start = self.list_widget.row(left_item) if left_item else max(0, cur - 10)
-        end = self.list_widget.row(right_item) if right_item else min(len(self._paths) - 1, cur + 10)
+        start = self.list_widget.row(left_item) if left_item else max(0, cur - vis_count)
+        end = self.list_widget.row(right_item) if right_item else min(len(self._paths) - 1, max(cur, start) + vis_count)
         start = max(0, start - 6)
         end = min(len(self._paths) - 1, end + 6)
 
         req_sz = 260 if int(round(self._thumb_size * max(1.0, self.devicePixelRatioF()))) > 160 else 180
         for idx in range(start, end + 1):
+            if idx in self._raw_thumbs:
+                continue
             p = self._paths[idx]
             pix = self._cache.request_thumbnail(p, size=req_sz)
             if pix is not None:
@@ -305,7 +313,7 @@ class FilmstripBar(QWidget):
                     item.setIcon(self._format_square_thumb(pix))
 
     def _on_thumb_ready(self, path: str, pix: QPixmap) -> None:
-        row = self._path_to_row.get(os.path.normpath(path))
+        row = self._path_to_row.get(os.path.normcase(os.path.normpath(path)))
         if row is not None and 0 <= row < self.list_widget.count():
             self._raw_thumbs[row] = pix
             item = self.list_widget.item(row)

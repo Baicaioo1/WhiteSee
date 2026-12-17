@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
-    QDir,
     QEasingCurve,
     QPoint,
     QPointF,
@@ -19,8 +18,8 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     QSize,
-    QStandardPaths,
     Qt,
+    QThread,
     QTimer,
     QUrl,
     Signal,
@@ -39,16 +38,12 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QDialogButtonBox,
     QFileDialog,
-    QFileSystemModel,
     QGraphicsOpacityEffect,
     QInputDialog,
     QLineEdit,
-    QListView,
     QMenu,
     QMessageBox,
-    QTreeView,
     QWidget,
 )
 
@@ -62,6 +57,7 @@ from ..core.config import (
 )
 from ..core.folder_scanner import (
     build_file_dialog_filter,
+    find_first_media_in_folder,
     is_supported_image,
     is_video_file,
     scan_folder,
@@ -103,6 +99,37 @@ class _MONITORINFO(ctypes.Structure):
         ("rcWork", ctypes.wintypes.RECT),
         ("dwFlags", ctypes.wintypes.DWORD),
     ]
+
+
+class _FolderScanWorker(QThread):
+    """Background folder indexer so opening large nested directories stays responsive."""
+
+    finished_scan = Signal(int, str, list)
+
+    def __init__(
+        self,
+        gen: int,
+        folder: str,
+        recursive: bool,
+        sort_mode: str,
+        descending: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.gen = gen
+        self.folder = folder
+        self.recursive = recursive
+        self.sort_mode = sort_mode
+        self.descending = descending
+
+    def run(self) -> None:
+        files = scan_folder(
+            self.folder,
+            recursive=self.recursive,
+            sort_mode=self.sort_mode,
+            descending=self.descending,
+        )
+        self.finished_scan.emit(self.gen, self.folder, files)
 
 
 class PicViewMainWindow(QWidget):
@@ -153,6 +180,12 @@ class PicViewMainWindow(QWidget):
         self._image_list: list[str] = []
         self._current_index: int = -1
         self._current_folder: str = ""
+        self._scan_gen: int = 0
+        self._scan_worker: _FolderScanWorker | None = None
+        self._retired_scan_workers: list[_FolderScanWorker] = []
+        self._scan_target_path: str | None = None
+        self._scan_notify_count: bool = False
+        self._active_recursive: bool = bool(self._cfg.recursive_scan)
         self._current_path: str | None = None
         self._pending_path: str | None = None
         self._current_loaded: LoadedImage | None = None
@@ -272,7 +305,7 @@ class PicViewMainWindow(QWidget):
 
             self._filmstrip = FilmstripBar(self._cache, self._cfg.filmstrip_thumb_size, self)
             self._filmstrip.hide()
-            self._filmstrip.index_selected.connect(self.goto_index)
+            self._filmstrip.index_selected.connect(self._on_filmstrip_selected)
             self._filmstrip.thumb_context_requested.connect(self._show_thumb_context_menu)
             self._filmstrip.size_changed.connect(lambda _s: self._layout_overlays())
             self._filmstrip.size_committed.connect(self._on_filmstrip_size_committed)
@@ -398,6 +431,7 @@ class PicViewMainWindow(QWidget):
             self.setWindowFlags(flags)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(460, 340)
         self.resize(self._cfg.window_width, self._cfg.window_height)
 
@@ -552,15 +586,19 @@ class PicViewMainWindow(QWidget):
         self.update()
 
     def _sync_filmstrip_state(self, repopulate: bool = False) -> None:
+        media_active = (
+            (self.canvas.has_image() or bool(self._pending_path or self._current_path))
+            and not self.canvas.welcome.isVisibleTo(self)
+        )
         want = (
             bool(self._cfg.show_filmstrip)
             and bool(self._image_list)
-            and self.canvas.has_image()
+            and media_active
             and not self._is_gallery_visible()
             and not self._is_crop_visible()
             and not self.canvas.is_cropping()
         )
-        self.toolbar.btn_filmstrip.set_active(bool(self._cfg.show_filmstrip))
+        self.toolbar.btn_filmstrip.set_active(want)
         if want:
             bar = self.filmstrip
             if repopulate or bar.list_widget.count() != len(self._image_list):
@@ -569,9 +607,12 @@ class PicViewMainWindow(QWidget):
                 bar.set_current_index(self._current_index)
             if not bar.isVisible():
                 bar.show()
+            self._layout_overlays()
             QTimer.singleShot(0, bar._request_visible_thumbs)
+            QTimer.singleShot(45, bar._request_visible_thumbs)
         elif self._filmstrip is not None and self._filmstrip.isVisible():
             self._filmstrip.hide()
+            self._layout_overlays()
 
     def _refresh_welcome_recent(self) -> None:
         self.canvas.welcome.set_recent_files(
@@ -603,6 +644,8 @@ class PicViewMainWindow(QWidget):
         self._layout_overlays()
         if self._filmstrip is not None and self._filmstrip.isVisible():
             QTimer.singleShot(0, self._filmstrip._request_visible_thumbs)
+        if not self.canvas.welcome.isVisibleTo(self):
+            QTimer.singleShot(0, self._focus_canvas)
         if not self._startup_update_scheduled:
             self._startup_update_scheduled = True
             from ..core.updater import parse_version
@@ -999,6 +1042,17 @@ class PicViewMainWindow(QWidget):
     # ------------------------------------------------------------------
     # Opening files, folders, clipboard, and drag & drop
     # ------------------------------------------------------------------
+    def _focus_canvas(self) -> None:
+        if self._is_gallery_visible():
+            return
+        if self.isVisible() and QApplication.activeWindow() is None:
+            self.activateWindow()
+        self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _on_filmstrip_selected(self, index: int) -> None:
+        self.goto_index(index)
+        self._focus_canvas()
+
     def open_file_dialog(self) -> None:
         start_dir = self._current_folder or str(Path.home() / "Pictures")
         if not os.path.isdir(start_dir):
@@ -1006,155 +1060,23 @@ class PicViewMainWindow(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "打开图片或视频", start_dir, build_file_dialog_filter())
         if path:
             self.open_path(path)
-
-    def _create_folder_dialog(self, start_dir: str) -> tuple[QFileDialog, dict[str, str | None]]:
-        """Build a folder picker that also displays supported image/video files inside each folder.
-
-        Windows' native FOS_PICKFOLDERS dialog hides all files by OS design; using Qt's
-        directory dialog with ShowDirsOnly=False and our media filter lets users see
-        supported photos & videos inside folders while picking a folder (or double-clicking a file).
-        """
-        class _MediaFolderDialog(QFileDialog):
-            def accept(self) -> None:
-                self.done(QFileDialog.DialogCode.Accepted)
-
-        dlg = _MediaFolderDialog(self, "选择图片或视频文件夹", start_dir)
-        dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
-        dlg.setOption(QFileDialog.Option.HideNameFilterDetails, True)
-        dlg.setFileMode(QFileDialog.FileMode.Directory)
-        dlg.setOption(QFileDialog.Option.ShowDirsOnly, False)
-        dlg.setNameFilter(build_file_dialog_filter())
-        dlg.setViewMode(QFileDialog.ViewMode.Detail)
-        dlg.setLabelText(QFileDialog.DialogLabel.LookIn, "位置：")
-        dlg.setLabelText(QFileDialog.DialogLabel.FileName, "文件夹：")
-        dlg.setLabelText(QFileDialog.DialogLabel.FileType, "显示格式：")
-        dlg.setLabelText(QFileDialog.DialogLabel.Accept, "选择文件夹")
-        dlg.setLabelText(QFileDialog.DialogLabel.Reject, "取消")
-        dlg.resize(860, 560)
-
-        # Populate sidebar with common Windows folders + drives for quick navigation.
-        sidebar: list[QUrl] = []
-        seen_paths: set[str] = set()
-        for loc in (
-            QStandardPaths.StandardLocation.DesktopLocation,
-            QStandardPaths.StandardLocation.PicturesLocation,
-            QStandardPaths.StandardLocation.DownloadLocation,
-            QStandardPaths.StandardLocation.MoviesLocation,
-            QStandardPaths.StandardLocation.DocumentsLocation,
-            QStandardPaths.StandardLocation.HomeLocation,
-        ):
-            p = QStandardPaths.writableLocation(loc)
-            if p and os.path.isdir(p):
-                norm_p = os.path.normcase(os.path.normpath(p))
-                if norm_p not in seen_paths:
-                    seen_paths.add(norm_p)
-                    sidebar.append(QUrl.fromLocalFile(p))
-        for drive in QDir.drives():
-            dp = drive.absoluteFilePath()
-            norm_d = os.path.normcase(os.path.normpath(dp))
-            if norm_d not in seen_paths:
-                seen_paths.add(norm_d)
-                sidebar.append(QUrl.fromLocalFile(dp))
-        if sidebar:
-            dlg.setSidebarUrls(sidebar)
-
-        # Hide unsupported clutter files so only folders and supported media appear.
-        fs_model = dlg.findChild(QFileSystemModel)
-        if fs_model is not None:
-            fs_model.setNameFilterDisables(False)
-
-        picked: dict[str, str | None] = {"file": None}
-        bbox = dlg.findChild(QDialogButtonBox, "buttonBox")
-        ok_btn = bbox.button(QDialogButtonBox.StandardButton.Open) if bbox is not None else None
-
-        def _ensure_accept_enabled() -> None:
-            if ok_btn is not None:
-                ok_btn.setEnabled(True)
-
-        def _on_item_double_clicked(index) -> None:
-            if not index.isValid():
-                return
-            model = index.model()
-            src_index = index
-            if hasattr(model, "mapToSource"):
-                src_index = model.mapToSource(index)
-                model = model.sourceModel()
-            if isinstance(model, QFileSystemModel):
-                fp = model.filePath(src_index)
-                if fp and os.path.isfile(fp) and is_supported_image(fp):
-                    picked["file"] = fp
-                    dlg.accept()
-
-        for view in (dlg.findChild(QListView, "listView"), dlg.findChild(QTreeView, "treeView")):
-            if view is not None:
-                view.doubleClicked.connect(_on_item_double_clicked)
-
-        # Keep "选择文件夹" enabled even when the user clicks a visible media file in the list.
-        def _on_current_changed(path: str) -> None:
-            if path and os.path.isfile(path):
-                edit = dlg.findChild(QLineEdit, "fileNameEdit")
-                if edit is not None:
-                    edit.setText(dlg.directory().absolutePath())
-                QTimer.singleShot(0, _ensure_accept_enabled)
-
-        dlg.currentChanged.connect(_on_current_changed)
-        dlg.directoryEntered.connect(lambda _d: QTimer.singleShot(0, _ensure_accept_enabled))
-
-        dlg.setStyleSheet(
-            """
-            QFileDialog, QDialog { background: #16181E; color: #EAECEF; }
-            QLabel { color: #CBD5E1; background: transparent; }
-            QLineEdit, QComboBox {
-                background: #20232C; color: #F1F5F9;
-                border: 1px solid rgba(255,255,255,30); border-radius: 6px; padding: 4px 8px;
-            }
-            QComboBox QAbstractItemView {
-                background: #1E212A; color: #F1F5F9;
-                selection-background-color: #0A84FF; selection-color: #FFFFFF;
-            }
-            QTreeView, QListView {
-                background: #12141A; color: #EAECEF;
-                border: 1px solid rgba(255,255,255,22); border-radius: 6px;
-                alternate-background-color: #161922;
-            }
-            QTreeView::item:selected, QListView::item:selected {
-                background: rgba(10, 132, 255, 160); color: #FFFFFF;
-            }
-            QHeaderView::section {
-                background: #1B1E27; color: #94A3B8;
-                border: none; border-bottom: 1px solid rgba(255,255,255,18);
-                padding: 4px 8px;
-            }
-            QPushButton {
-                background: #252934; color: #F1F5F9;
-                border: 1px solid rgba(255,255,255,26); border-radius: 6px; padding: 5px 14px;
-            }
-            QPushButton:hover { background: #2F3545; }
-            QPushButton:default { background: #0A84FF; border: none; color: #FFFFFF; }
-            QPushButton:default:hover { background: #1E90FF; }
-            QToolButton {
-                background: transparent; border: none; border-radius: 5px; padding: 3px;
-            }
-            QToolButton:hover { background: rgba(255,255,255,20); }
-            """
-        )
-        return dlg, picked
+        elif not self.canvas.welcome.isVisibleTo(self):
+            self._focus_canvas()
 
     def open_folder_dialog(self) -> None:
         start_dir = self._current_folder or str(Path.home() / "Pictures")
         if not os.path.isdir(start_dir):
             start_dir = str(Path.home())
-        dlg, picked = self._create_folder_dialog(start_dir)
-        if dlg.exec() == QFileDialog.DialogCode.Accepted:
-            if picked["file"]:
-                self.open_path(picked["file"])
-                return
-            selected = dlg.selectedFiles()
-            target = next((p for p in selected if os.path.isdir(p)), "")
-            if not target:
-                target = dlg.directory().absolutePath()
-            if target:
-                self.open_path(target)
+        target = QFileDialog.getExistingDirectory(
+            self,
+            "选择图片或视频文件夹",
+            start_dir,
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if target:
+            self.open_path(target)
+        elif not self.canvas.welcome.isVisibleTo(self):
+            self._focus_canvas()
 
     def _open_initial_fast(self, path: str) -> None:
         """Synchronously decode and stage initial CLI image BEFORE window.show() so Frame 1 shows the photo directly."""
@@ -1167,19 +1089,17 @@ class PicViewMainWindow(QWidget):
 
         if os.path.isdir(norm):
             self._stop_video()
-            self._current_folder = norm
-            self._image_list = scan_folder(
-                norm,
-                recursive=self._cfg.recursive_scan,
-                sort_mode=self._cfg.sort_mode,
-                descending=self._cfg.sort_descending,
-            )
-            if not self._image_list:
+            self._active_recursive = True
+            if self._gallery is not None:
+                self._gallery.sync_controls(self._cfg.sort_mode, self._cfg.sort_descending, True)
+            first = find_first_media_in_folder(norm, recursive=True)
+            if not first:
                 self.canvas.welcome.show()
                 self._set_chrome_visible(not self._cfg.auto_hide_ui, keep_titlebar=True, instant=True)
                 self._refresh_welcome_recent()
                 return
-            first = self._image_list[0]
+            self._current_folder = norm
+            self._image_list = [first]
             self._current_index = 0
             self._current_path = first
             self._pending_path = first
@@ -1187,11 +1107,16 @@ class PicViewMainWindow(QWidget):
             loaded = load_image_sync(first)
             self._cache.put_cached(first, loaded)
             self._display_loaded(loaded, initial_open=True)
+            self._cfg_mgr.add_recent(first)
             self._sync_filmstrip_state(repopulate=True)
             self._layout_overlays()
-            QTimer.singleShot(0, lambda: self._populate_folder_views_after_show(0))
+            QTimer.singleShot(
+                0,
+                lambda f=norm, t=first: self._start_async_folder_scan(f, True, target_path=t, notify_count=True),
+            )
             return
 
+        self._active_recursive = bool(self._cfg.recursive_scan)
         self._current_folder = os.path.dirname(norm)
         self._image_list = [norm]
         self._current_index = 0
@@ -1204,7 +1129,12 @@ class PicViewMainWindow(QWidget):
         self._display_loaded(loaded, initial_open=True)
         self._sync_filmstrip_state(repopulate=True)
         self._layout_overlays()
-        QTimer.singleShot(0, lambda: self._finish_deferred_folder_scan(norm))
+        QTimer.singleShot(
+            0,
+            lambda f=self._current_folder, r=self._active_recursive, t=norm: self._start_async_folder_scan(
+                f, r, target_path=t, notify_count=False
+            ),
+        )
 
     def _populate_folder_views_after_show(self, idx: int) -> None:
         self._sync_filmstrip_state(repopulate=True)
@@ -1213,36 +1143,75 @@ class PicViewMainWindow(QWidget):
         self._layout_overlays()
         self._preload_neighbors(idx)
 
-    def _finish_deferred_folder_scan(self, target_norm: str) -> None:
-        if self._current_path != target_norm or not self._current_folder:
-            return
-        scanned = scan_folder(
-            self._current_folder,
-            recursive=self._cfg.recursive_scan,
+    def _start_async_folder_scan(
+        self,
+        folder: str,
+        recursive: bool,
+        target_path: str | None = None,
+        notify_count: bool = False,
+    ) -> None:
+        self._scan_gen += 1
+        gen = self._scan_gen
+        self._scan_target_path = os.path.normpath(target_path) if target_path else None
+        self._scan_notify_count = notify_count
+        if self._scan_worker is not None and self._scan_worker.isRunning():
+            self._retired_scan_workers.append(self._scan_worker)
+        worker = _FolderScanWorker(
+            gen=gen,
+            folder=folder,
+            recursive=recursive,
             sort_mode=self._cfg.sort_mode,
             descending=self._cfg.sort_descending,
+            parent=self,
         )
-        if target_norm not in scanned:
-            scanned.insert(0, target_norm)
-        self._image_list = scanned
-        self._current_index = scanned.index(target_norm)
-        self._cfg_mgr.add_recent(target_norm)
-        self._sync_filmstrip_state(repopulate=True)
-        if self._gallery is not None:
-            self._gallery.set_images(self._image_list, target_norm)
+        worker.finished_scan.connect(self._on_async_folder_scan_done)
+        worker.finished.connect(lambda w=worker: self._cleanup_scan_worker(w))
+        self._scan_worker = worker
+        worker.start()
 
-        if self._current_loaded and not self._current_loaded.qimage.isNull():
+    def _cleanup_scan_worker(self, worker: _FolderScanWorker) -> None:
+        if worker in self._retired_scan_workers:
+            self._retired_scan_workers.remove(worker)
+        if worker is self._scan_worker and not worker.isRunning():
+            self._scan_worker = None
+        worker.deleteLater()
+
+    def _on_async_folder_scan_done(self, gen: int, folder: str, scanned: list[str]) -> None:
+        if gen != self._scan_gen:
+            return
+        if os.path.normcase(os.path.normpath(folder)) != os.path.normcase(os.path.normpath(self._current_folder)):
+            return
+        cur = os.path.normpath(self._current_path) if self._current_path else self._scan_target_path
+        if cur:
+            norm_map = {os.path.normcase(os.path.normpath(p)): p for p in scanned}
+            cur_match = norm_map.get(os.path.normcase(cur))
+            if cur_match is None and os.path.exists(cur):
+                scanned.insert(0, cur)
+                cur_match = cur
+            self._image_list = scanned
+            if cur_match and cur_match in self._image_list:
+                self._current_index = self._image_list.index(cur_match)
+                self._current_path = cur_match
+                self._pending_path = cur_match
+            else:
+                self._current_index = 0 if self._image_list else -1
+        else:
+            self._image_list = scanned
+            self._current_index = 0 if self._image_list else -1
+
+        self._populate_folder_views_after_show(max(0, self._current_index))
+        if self._current_loaded and not self._current_loaded.qimage.isNull() and 0 <= self._current_index < len(self._image_list):
+            p = self._image_list[self._current_index]
             meta_str = f"{self._current_loaded.original_width} × {self._current_loaded.original_height} · {self._current_loaded.format_label}"
             if self._current_loaded.is_animated:
                 meta_str += f" · {self._current_loaded.frame_count} 帧"
-            self.titlebar.update_info(
-                os.path.basename(target_norm),
-                self._current_index,
-                len(self._image_list),
-                meta_str,
-            )
+            elif self._live_video_path:
+                meta_str += " · LIVE 实况"
+            self.titlebar.update_info(os.path.basename(p), self._current_index, len(self._image_list), meta_str)
         self._update_nav_button_visibility()
-        self._preload_neighbors(self._current_index)
+        self._preload_neighbors(max(0, self._current_index))
+        if self._scan_notify_count and len(self._image_list) > 1:
+            self.show_toast(f"已索引共 {len(self._image_list)} 个媒体文件（含子文件夹）", 1600)
 
     def _preload_neighbors(self, index: int) -> None:
         if not self._image_list:
@@ -1270,62 +1239,86 @@ class PicViewMainWindow(QWidget):
 
         if os.path.isdir(norm):
             self._stop_video()
-            self._current_folder = norm
-            self._image_list = scan_folder(
-                norm,
-                recursive=self._cfg.recursive_scan,
-                sort_mode=self._cfg.sort_mode,
-                descending=self._cfg.sort_descending,
-            )
-            if not self._image_list:
-                self.show_toast("该文件夹内没有找到支持的图片或视频（若在子文件夹中可开启包含子文件夹）")
+            self._active_recursive = True
+            if self._gallery is not None:
+                self._gallery.sync_controls(self._cfg.sort_mode, self._cfg.sort_descending, True)
+            first = find_first_media_in_folder(norm, recursive=True)
+            if not first:
+                self.show_toast("该文件夹及子文件夹中没有找到支持的图片或视频")
                 return
             self.canvas.welcome.hide()
             if self._is_gallery_visible():
                 self.toggle_gallery(False)
-            if self._gallery is not None:
-                self._gallery.set_images(self._image_list, self._image_list[0])
-            self._cfg_mgr.add_recent(self._image_list[0])
-            self.goto_index(0)
+            self._current_folder = norm
+            self._image_list = [first]
+            self._current_index = 0
+            self._current_path = first
+            self._pending_path = first
+            cached = self._cache.get_cached(first)
+            if cached is None:
+                cached = load_image_sync(first)
+                self._cache.put_cached(first, cached)
+            self._display_loaded(cached, initial_open=True)
+            self._cfg_mgr.add_recent(first)
             self._sync_filmstrip_state(repopulate=True)
             self._layout_overlays()
+            self._focus_canvas()
+            QTimer.singleShot(0, self._focus_canvas)
+            self._start_async_folder_scan(norm, True, target_path=first, notify_count=True)
             return
 
         self.canvas.welcome.hide()
         if self._is_gallery_visible():
             self.toggle_gallery(False)
-        self._current_path = norm
-        self._pending_path = norm
-        cached = self._cache.get_cached(norm)
-        if cached is None:
-            cached = load_image_sync(norm)
-            self._cache.put_cached(norm, cached)
-        self._display_loaded(cached, initial_open=True)
-
+        self._active_recursive = bool(self._cfg.recursive_scan)
         folder = os.path.dirname(norm)
         self._current_folder = folder
-        self._image_list = scan_folder(
-            folder,
-            recursive=self._cfg.recursive_scan,
-            sort_mode=self._cfg.sort_mode,
-            descending=self._cfg.sort_descending,
-        )
-        if norm not in self._image_list:
-            self._image_list.insert(0, norm)
+        self._current_path = norm
+        self._pending_path = norm
+        if not self._active_recursive:
+            self._scan_gen += 1
+            scanned = scan_folder(
+                folder,
+                recursive=False,
+                sort_mode=self._cfg.sort_mode,
+                descending=self._cfg.sort_descending,
+            )
+            norm_map = {os.path.normcase(os.path.normpath(p)): p for p in scanned}
+            match = norm_map.get(os.path.normcase(norm))
+            if match is None:
+                scanned.insert(0, norm)
+                match = norm
+            self._image_list = scanned
+            idx = self._image_list.index(match)
+            self._current_index = idx
+            self._current_path = match
+            self._pending_path = match
+        else:
+            self._image_list = [norm]
+            idx = 0
+            self._current_index = 0
 
-        idx = self._image_list.index(norm)
-        self._current_index = idx
-        self._cfg_mgr.add_recent(norm)
+        cached = self._cache.get_cached(self._current_path)
+        if cached is None:
+            cached = load_image_sync(self._current_path)
+            self._cache.put_cached(self._current_path, cached)
+        self._display_loaded(cached, initial_open=True)
+        self._cfg_mgr.add_recent(self._current_path)
         self._sync_filmstrip_state(repopulate=True)
         if self._gallery is not None:
-            self._gallery.set_images(self._image_list, norm)
+            self._gallery.set_images(self._image_list, self._current_path)
         if cached and not cached.qimage.isNull():
             meta_str = f"{cached.original_width} × {cached.original_height} · {cached.format_label}"
             if cached.is_animated:
                 meta_str += f" · {cached.frame_count} 帧"
-            self.titlebar.update_info(os.path.basename(norm), idx, len(self._image_list), meta_str)
+            self.titlebar.update_info(os.path.basename(self._current_path), self._current_index, len(self._image_list), meta_str)
         self._layout_overlays()
-        self._preload_neighbors(idx)
+        self._focus_canvas()
+        QTimer.singleShot(0, self._focus_canvas)
+        if self._active_recursive:
+            self._start_async_folder_scan(folder, True, target_path=self._current_path, notify_count=False)
+        else:
+            self._preload_neighbors(self._current_index)
 
     def paste_from_clipboard(self) -> None:
         if self.canvas.is_cropping() or self._is_crop_visible():
@@ -1342,6 +1335,10 @@ class PicViewMainWindow(QWidget):
         qimg = cb.image()
         if not qimg.isNull():
             self._stop_video()
+            self._scan_gen += 1
+            self._current_folder = ""
+            self._image_list = []
+            self._current_index = -1
             self._current_path = None
             self._pending_path = None
             self._current_loaded = LoadedImage(
@@ -1365,7 +1362,10 @@ class PicViewMainWindow(QWidget):
             self._adapt_window_if_needed(qimg.width(), qimg.height())
             if not self._cfg.auto_hide_ui:
                 self._set_chrome_visible(True, instant=True)
+            self._sync_filmstrip_state()
             self._layout_overlays()
+            self._focus_canvas()
+            QTimer.singleShot(0, self._focus_canvas)
             self.show_toast("已打开剪贴板图片（按 P 可直接贴图到桌面）")
         else:
             self.show_toast("剪贴板中没有图片")
@@ -1485,6 +1485,7 @@ class PicViewMainWindow(QWidget):
         else:
             self._set_chrome_visible(True, instant=True)
 
+        self._sync_filmstrip_state()
         self._layout_overlays()
 
     def _adapt_window_if_needed(self, img_w: int, img_h: int) -> None:
@@ -1857,6 +1858,8 @@ class PicViewMainWindow(QWidget):
                 self.video_bar.show()
             if self._cfg.auto_hide_ui:
                 self._set_chrome_visible(False, instant=True)
+            self._focus_canvas()
+            QTimer.singleShot(0, self._focus_canvas)
         self._layout_overlays()
 
     def _on_gallery_image_selected(self, path: str) -> None:
@@ -1875,6 +1878,7 @@ class PicViewMainWindow(QWidget):
 
     def _on_recursive_changed(self, recursive: bool) -> None:
         self._cfg.recursive_scan = recursive
+        self._active_recursive = recursive
         self._cfg_mgr.save()
         self._rescan_current_folder()
 
@@ -1888,7 +1892,7 @@ class PicViewMainWindow(QWidget):
         cur = self._current_path
         self._image_list = scan_folder(
             self._current_folder,
-            recursive=self._cfg.recursive_scan,
+            recursive=self._active_recursive,
             sort_mode=self._cfg.sort_mode,
             descending=self._cfg.sort_descending,
         )
@@ -2681,6 +2685,7 @@ class PicViewMainWindow(QWidget):
 
     def _on_settings_saved(self) -> None:
         self._cfg_mgr.save()
+        self._active_recursive = bool(self._cfg.recursive_scan)
         self._apply_config_to_ui()
         if self._cfg.auto_hide_ui and self.canvas.has_image() and not self._is_gallery_visible():
             self._set_chrome_visible(False, instant=False)
@@ -2961,6 +2966,10 @@ class PicViewMainWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
+        self._scan_gen += 1
+        for worker in [self._scan_worker, *self._retired_scan_workers]:
+            if worker is not None and worker.isRunning():
+                worker.wait(1200)
         self._stop_video()
         if self._scrub_engine is not None:
             self._scrub_engine.shutdown()
