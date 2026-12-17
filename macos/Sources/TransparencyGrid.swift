@@ -31,9 +31,10 @@ enum CheckerTone: String, CaseIterable, Identifiable {
 
     // A complete Retina-size tile keeps edges crisp even when the compositor filters images.
     private static func makeTile(light: CGFloat, dark: CGFloat, unit: Int) -> CGImage {
-        let pixels = unit * 4
+        let pixels = max(2, unit * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                space: colorSpace,
                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         context.scaleBy(x: CGFloat(pixels) / 2, y: CGFloat(pixels) / 2)
         context.setFillColor(red: light / 255, green: light / 255, blue: light / 255, alpha: 1)

@@ -6,10 +6,11 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • 统一 macOS 全局偏黑毛玻璃色调（深黑玻璃质感取代偏灰底色，修复停靠模式下顶部栏与主画面色差）。
-    • 修复 macOS 仅允许指针从 App 内部向下移动到下沿时触发底部缩略图，避免从屏幕外/程序坞滑入时误触弹出。
-    • 放慢 macOS 缩略图、上下栏唤起以及画布适配缩放的过渡动画节奏（0.34s 柔和缓动）。
-    • macOS 端新增左右边缘隐藏式切图悬浮按钮，鼠标靠近左/右两侧自动浮现，其余时刻完全隐藏不遮挡图片。
+    • macOS 文件夹实时同步：浏览期间往当前文件夹新增或删除图片/视频时自动同步刷新列表，不打断当前画面与视频播放。
+    • macOS 苹果相册风格视频进度条：拖动时自动拉长加高胶片轨道便于精准操控，并在指针上方悬浮当前画面实时缩略图与帧号。
+    • macOS 默认打开方式升级为「不同文件夹新建窗口」：同文件夹复用窗口，跨文件夹打开自动新建窗口（可在设置中切换）。
+    • 修复 macOS 设置左侧栏偶发变灰无法点击的问题，并全面排查加固实况/视频/PDF/缓存/缩放防闪退隐患。
+    • 新增专业视频详情信息（编码、分辨率等级、帧率、码率、色域/HDR/位深、音频流、拍摄设备与 GPS），修复视频右上角详情标题并严格区分各类媒体格式与功能。
     """
 
     struct ReleaseInfo: Equatable {
@@ -39,7 +40,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.5"
     }
 
     func presentWindow() {
@@ -566,7 +567,9 @@ struct UpdateSheetView: View {
                 notesBox(notes)
                 HStack {
                     Button("重新检查") { Task { await checker.checkForUpdates(manual: true) } }
-                    Link("打开发布页", destination: URL(string: "https://github.com/\(UpdateChecker.repo)/releases/latest")!).font(.callout)
+                    if let url = URL(string: "https://github.com/\(UpdateChecker.repo)/releases/latest") {
+                        Link("打开发布页", destination: url).font(.callout)
+                    }
                     Spacer()
                     Button("关闭") { checker.closeWindow() }.buttonStyle(.borderedProminent)
                 }
@@ -578,7 +581,9 @@ struct UpdateSheetView: View {
                 notesBox(notes)
                 HStack {
                     Button("检查更新") { Task { await checker.checkForUpdates(manual: true) } }
-                    Link("发布详情页", destination: URL(string: "https://github.com/\(UpdateChecker.repo)/releases/latest")!).font(.callout)
+                    if let url = URL(string: "https://github.com/\(UpdateChecker.repo)/releases/latest") {
+                        Link("发布详情页", destination: url).font(.callout)
+                    }
                     Spacer()
                     Button("好") { checker.closeWindow() }.buttonStyle(.borderedProminent)
                 }

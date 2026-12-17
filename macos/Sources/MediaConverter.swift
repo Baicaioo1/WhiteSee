@@ -39,8 +39,16 @@ enum MediaConversionTarget: String, CaseIterable, Identifiable {
         [.png, .jpeg, .heic, .tiff, .bmp, .pdf, .imageToMP4]
     }
 
+    static var videoTargets: [MediaConversionTarget] {
+        [.videoMP4, .videoMOV, .animatedGIF, .framePNG, .frameJPEG, .livePair]
+    }
+
+    static var livePhotoTargets: [MediaConversionTarget] {
+        [.animatedGIF, .videoMP4, .videoMOV, .png, .jpeg, .heic, .framePNG, .livePair]
+    }
+
     static var motionTargets: [MediaConversionTarget] {
-        [.animatedGIF, .videoMP4, .videoMOV, .framePNG, .frameJPEG, .livePair]
+        videoTargets
     }
 }
 
@@ -122,21 +130,37 @@ enum MediaConverter {
             writer.startSession(atSourceTime: .zero)
 
             var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32ARGB, attrs as CFDictionary, &pb)
-            guard let pixelBuffer = pb else { throw ViewerError.message("无法分配视频像素缓冲。") }
+            let status = CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32ARGB, attrs as CFDictionary, &pb)
+            guard status == kCVReturnSuccess, let pixelBuffer = pb else { throw ViewerError.message("无法分配视频像素缓冲。") }
             CVPixelBufferLockBaseAddress(pixelBuffer, [])
-            if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pixelBuffer), width: w, height: h, bitsPerComponent: 8,
-                                   bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer), space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) {
+            do {
+                defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+                guard let baseAddr = CVPixelBufferGetBaseAddress(pixelBuffer),
+                      let ctx = CGContext(data: baseAddr, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer), space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) else {
+                    throw ViewerError.message("无法初始化视频绘制上下文。")
+                }
                 ctx.draw(scaled, in: CGRect(x: 0, y: 0, width: w, height: h))
             }
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
             let fps = 24
             let totalFrames = max(12, Int((dur * Double(fps)).rounded()))
             for idx in 0..<totalFrames {
-                while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(10)) }
-                adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(idx), timescale: CMTimeScale(fps)))
+                if Task.isCancelled {
+                    writer.cancelWriting()
+                    throw CancellationError()
+                }
+                while !input.isReadyForMoreMediaData {
+                    if Task.isCancelled || writer.status != .writing { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard writer.status == .writing else {
+                    throw writer.error ?? ViewerError.message("写入 MP4 视频中断。")
+                }
+                if !adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(idx), timescale: CMTimeScale(fps))) {
+                    throw writer.error ?? ViewerError.message("写入 MP4 视频帧失败。")
+                }
             }
             input.markAsFinished()
             await writer.finishWriting()

@@ -19,7 +19,7 @@ enum ViewerAction: String, CaseIterable, Identifiable {
     case next, previous, zoomIn, zoomOut, fit, actual, fullscreen, immersive, gallery, info, ocr, pin, crop, rotate, flip, slideshow
     var id: String { rawValue }
     var title: String {
-        switch self { case .next: return "下一张"; case .previous: return "上一张"; case .zoomIn: return "放大"; case .zoomOut: return "缩小"; case .fit: return "适合窗口"; case .actual: return "实际像素"; case .fullscreen: return "全屏"; case .immersive: return "沉浸模式"; case .gallery: return "缩略图"; case .info: return "图片信息"; case .ocr: return "文字识别"; case .pin: return "贴图置顶"; case .crop: return "裁剪"; case .rotate: return "顺时针旋转"; case .flip: return "水平翻转"; case .slideshow: return "幻灯片播放 / 暂停" }
+        switch self { case .next: return "下一张"; case .previous: return "上一张"; case .zoomIn: return "放大"; case .zoomOut: return "缩小"; case .fit: return "适合窗口"; case .actual: return "实际像素"; case .fullscreen: return "全屏"; case .immersive: return "沉浸模式"; case .gallery: return "缩略图"; case .info: return "媒体信息"; case .ocr: return "文字识别"; case .pin: return "贴图置顶"; case .crop: return "裁剪"; case .rotate: return "顺时针旋转"; case .flip: return "水平翻转"; case .slideshow: return "幻灯片播放 / 暂停" }
     }
     var defaultKey: String {
         switch self { case .next: return "\u{F703}"; case .previous: return "\u{F702}"; case .zoomIn: return "\u{F700}"; case .zoomOut: return "\u{F701}"; case .fit: return "0"; case .actual: return "1"; case .fullscreen: return "f"; case .immersive: return "\t"; case .gallery: return "g"; case .info: return "i"; case .ocr: return "t"; case .pin: return "p"; case .crop: return "c"; case .rotate: return "r"; case .flip: return "h"; case .slideshow: return " " }
@@ -121,7 +121,7 @@ final class ViewerSettings: ObservableObject {
         panButton = defaults.string(forKey: "panButton").flatMap(PanButton.init) ?? .both
         autoHideBars = defaults.bool(forKey: "autoHideBars")
         barHeights = defaults.dictionary(forKey: "barHeights") as? [String: Double] ?? [:]
-        openingMode = defaults.string(forKey: "openingMode") ?? "single"
+        openingMode = defaults.string(forKey: "openingMode") ?? "differentFolder"
         globalShortcut = defaults.string(forKey: "globalShortcut") ?? "optionCommandN"
         autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
         suppressUpdatePrompts = defaults.bool(forKey: "suppressUpdatePrompts")

@@ -149,8 +149,9 @@ final class FolderAccessStore: ObservableObject {
         catch { return isPermissionError(error) ? .needsAuthorization : .unavailable }
     }
     func openSystemFileAccessSettings() {
-        let specific = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
-        if !NSWorkspace.shared.open(specific) { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app")) }
+        if let specific = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"),
+           NSWorkspace.shared.open(specific) { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
     }
 }
 
@@ -203,7 +204,9 @@ struct ClipboardAccessSettings: View {
             HStack {
                 Button("试用剪贴板贴图") { AppCoordinator.shared.pinClipboard(); refresh() }
                 Button("打开系统隐私设置") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy")!)
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             }
         }.onAppear { refresh() }

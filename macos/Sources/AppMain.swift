@@ -28,7 +28,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
         model.updateWindowTitle()
     }
     func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    func windowWillClose(_ notification: Notification) { model.mediaPlayer.stop(); model.clearAccessRequest(); model.cancelTrashConfirmation(); model.stopSlideshow(); model.cancelImageLoading(); model.canvas = nil; AppCoordinator.shared.viewers.removeAll { $0 === self } }
+    func windowWillClose(_ notification: Notification) { model.cleanup(); AppCoordinator.shared.viewers.removeAll { $0 === self } }
 }
 
 @MainActor
@@ -55,6 +55,24 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         if FolderAccessStore.shared.needsOnboarding { showFileAccessGuide(automaticallyAskForFolder: true) }
         UpdateChecker.shared.checkOnLaunchIfNeeded()
     }
+    private static func normalizedFolder(for url: URL) -> URL {
+        var isDirectory: ObjCBool = false
+        let dir = (url.hasDirectoryPath || (FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue))
+            ? url
+            : url.deletingLastPathComponent()
+        return dir.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private static func normalizedFolder(of model: ViewerModel) -> URL? {
+        if let folder = model.folder {
+            return folder.standardizedFileURL.resolvingSymlinksInPath()
+        }
+        if let url = model.currentURL ?? model.requestedURL {
+            return url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        }
+        return nil
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         if FolderAccessStore.shared.needsOnboarding { pendingOpenURLs.append(contentsOf: urls); return }
         let mode = ViewerSettings.shared.openingMode
@@ -62,24 +80,56 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             for url in urls {
                 FolderAccessStore.shared.activateRememberedAccess(to: url)
                 let access = IncomingFileAccess([url])
-                if url.isFileURL, let image = NSImage(contentsOf: url) {
+                if url.isFileURL, !ImageEngine.isVideo(url), let image = NSImage(contentsOf: url) {
                     withExtendedLifetime(access) { pinImage(image, title: url.lastPathComponent) }
-                } else { newViewer().open([url], pinWhenReady: true) }
+                } else { newViewer().open([url], pinWhenReady: !ImageEngine.isVideo(url)) }
             }
-        } else if mode == "multiple" { for url in urls { newViewer(urls: [url]) } }
-        else if let current { current.open(urls); current.window?.makeKeyAndOrderFront(nil) } else { newViewer(urls: urls) }
+        } else if mode == "multiple" {
+            for url in urls { newViewer(urls: [url]) }
+        } else if mode == "single" {
+            if let current { current.open(urls); current.window?.makeKeyAndOrderFront(nil) }
+            else { newViewer(urls: urls) }
+        } else {
+            // Default ("differentFolder"): reuse the window for the same folder (or an empty Home window);
+            // open a new WhiteSee window when opening media from another folder.
+            let targetDir = urls.first.map(Self.normalizedFolder(for:))
+            if let targetDir, let current, Self.normalizedFolder(of: current) == targetDir {
+                current.open(urls)
+                current.window?.makeKeyAndOrderFront(nil)
+            } else if let targetDir, let existing = viewers.first(where: {
+                $0.model.windowPurpose == .standard && Self.normalizedFolder(of: $0.model) == targetDir
+            }) {
+                existing.model.open(urls)
+                existing.show()
+            } else if let current, current.windowPurpose == .standard, !current.hasImage, current.folder == nil, current.items.isEmpty, !current.busy {
+                current.open(urls)
+                current.window?.makeKeyAndOrderFront(nil)
+            } else {
+                newViewer(urls: urls)
+            }
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if !flag { newViewer() }; return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     @discardableResult func newViewer(urls: [URL] = [], image: CGImage? = nil, title: String = "图片", purpose: ViewerWindowPurpose = .standard, source: ViewerModel? = nil) -> ViewerModel {
-        let controller = ViewerController(purpose: purpose, source: source); viewers.append(controller); controller.show()
+        let anchorFrame = (viewers.first { $0.window === NSApp.keyWindow } ?? viewers.last)?.window.frame
+        let controller = ViewerController(purpose: purpose, source: source)
+        if let anchor = anchorFrame, let screen = controller.window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            var origin = NSPoint(x: anchor.origin.x + 28, y: anchor.origin.y - 28)
+            if origin.x + controller.window.frame.width > visible.maxX { origin.x = visible.minX + 40 }
+            if origin.y < visible.minY { origin.y = visible.maxY - controller.window.frame.height - 24 }
+            controller.window.setFrameOrigin(origin)
+        }
+        viewers.append(controller); controller.show()
         if let image { controller.model.loadMemory(image, name: title) }
         else if !urls.isEmpty { controller.model.open(urls) }
         return controller.model
     }
 
     func pinImage(_ image: NSImage, title: String) {
+        guard image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0 else { return }
         let maxSize = CGSize(width: 480, height: 480)
         let ratio = min(maxSize.width / max(1, image.size.width), maxSize.height / max(1, image.size.height))
         let size = CGSize(width: max(100, image.size.width * ratio), height: max(70, image.size.height * ratio))
@@ -128,12 +178,16 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
     }
     func fitWindow(_ model: ViewerModel) {
-        guard let image = model.image, let window = model.window, let screen = window.screen ?? NSScreen.main else { return }
+        guard model.mediaKind != .video, let image = model.image,
+              image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0,
+              let window = model.window, let screen = window.screen ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame.insetBy(dx: 60, dy: 60)
         let bars = ViewerSettings.shared
         let extra: CGFloat = model.autoHidingBars || model.immersive ? 0
             : bars[.top] + bars[.bottom] + 2 + (model.showGallery && !model.items.isEmpty ? bars[.thumbnails] + 1 : 0)
-        let ratio = min(bounds.width / image.size.width, (bounds.height - extra) / image.size.height, 1)
+        let availableHeight = max(120, bounds.height - extra)
+        let ratio = min(max(120, bounds.width) / image.size.width, availableHeight / image.size.height, 1)
+        guard ratio.isFinite, ratio > 0 else { return }
         window.setContentSize(NSSize(width: max(800, image.size.width * ratio), height: max(530, image.size.height * ratio + extra)))
         model.zoom = nil; window.center()
     }
@@ -171,10 +225,28 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         NSApp.mainMenu = root
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        let needsImage: [Selector] = [#selector(exportImage), #selector(printImage), #selector(copyImage), #selector(rotate), #selector(flip), #selector(flipVertical), #selector(crop), #selector(subject), #selector(pin), #selector(ocr)]
-        if needsImage.contains(menuItem.action ?? #selector(about)) { return current?.hasImage == true && current?.loadingImage == false }
-        if menuItem.action == #selector(undo) || menuItem.action == #selector(resetEdits) { return current?.edits.isEmpty == false && current?.loadingImage == false }
-        if menuItem.action == #selector(rename) || menuItem.action == #selector(trash) { return current.flatMap { model in model.currentURL.map { model.canManageFile($0) } } ?? false }
+        if menuItem.action == #selector(info) {
+            menuItem.title = current?.mediaKind.inspectorTitle ?? "图片信息"
+            return current?.hasImage == true
+        }
+        if menuItem.action == #selector(exportImage) {
+            switch current?.mediaKind {
+            case .video: menuItem.title = "视频转换与截帧…"
+            case .livePhoto: menuItem.title = "实况转换与导出…"
+            default: menuItem.title = "导出副本…"
+            }
+            return current?.hasImage == true && current?.loadingImage == false
+        }
+        let imageOnly: [Selector] = [#selector(printImage), #selector(copyImage), #selector(rotate), #selector(flip), #selector(flipVertical), #selector(crop), #selector(subject), #selector(pin), #selector(ocr), #selector(fitWindowAction)]
+        if imageOnly.contains(menuItem.action ?? #selector(about)) {
+            return current?.hasImage == true && current?.loadingImage == false && current?.mediaKind != .video
+        }
+        if menuItem.action == #selector(undo) || menuItem.action == #selector(resetEdits) {
+            return current?.edits.isEmpty == false && current?.loadingImage == false && current?.mediaKind != .video
+        }
+        if menuItem.action == #selector(rename) || menuItem.action == #selector(trash) {
+            return current.flatMap { model in model.currentURL.map { model.canManageFile($0) } } ?? false
+        }
         if menuItem.action == #selector(reveal) || menuItem.action == #selector(openInPreview) { return current?.currentURL != nil }
         return true
     }
@@ -226,9 +298,11 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         else { current?.notify("剪贴板中没有可贴出的图片或文字") }
     }
     @objc func printImage() {
-        guard let image = current?.image else { return }
+        guard current?.mediaKind != .video, let image = current?.image,
+              image.size.width > 0, image.size.height > 0 else { return }
         let view = NSImageView(frame: NSRect(origin: .zero, size: image.size)); view.image = image; view.imageScaling = .scaleProportionallyUpOrDown
-        let info = NSPrintInfo.shared.copy() as! NSPrintInfo; info.horizontalPagination = .fit; info.verticalPagination = .fit
+        let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        info.horizontalPagination = .fit; info.verticalPagination = .fit
         NSPrintOperation(view: view, printInfo: info).run()
     }
     @objc func openInPreview() { current?.openInPreview() }

@@ -87,13 +87,15 @@ final class ImageCanvas: NSView {
     func refresh() {
         guard let model else { return }
         syncImage(model)
-        textOverlay.isHidden = !model.textSelectionEnabled || !model.hasImage || model.cropping || model.loadingImage
+        textOverlay.isHidden = !model.mediaKind.supportsOCR || model.isShowingVideoPlayer || !model.textSelectionEnabled || !model.hasImage || model.cropping || model.loadingImage
         if textOverlay.isHidden, window?.firstResponder === textOverlay { window?.makeFirstResponder(self) }
         textOverlay.sync()
         cropOverlay.isHidden = !model.cropping
         cropOverlay.sync()
         needsLayout = true; needsDisplay = true
-        DispatchQueue.main.async { [weak model] in model?.prepareImageText() }
+        if model.mediaKind.supportsOCR && !model.isShowingVideoPlayer {
+            DispatchQueue.main.async { [weak model] in model?.prepareImageText() }
+        }
     }
 
     private func syncImage(_ model: ViewerModel) {
@@ -301,9 +303,10 @@ final class ImageCanvas: NSView {
         syncImage(model)
         // Finish pending moves and resizes before finding the detail under this particular pointer.
         layoutSubtreeIfNeeded()
-        guard let old = currentPixelZoom, let size = model.image?.size, !imageRect.isEmpty else { return }
+        guard let old = currentPixelZoom, let size = model.image?.size,
+              !imageRect.isEmpty, imageRect.width > 0, imageRect.height > 0 else { return }
         let value = min(40, max(0.01, old * factor))
-        guard value != old else { return }
+        guard value != old, value.isFinite else { return }
         let anchor = CGPoint(x: min(imageRect.maxX, max(imageRect.minX, point.x)),
                              y: min(imageRect.maxY, max(imageRect.minY, point.y)))
         let u = (anchor.x - imageRect.minX) / imageRect.width
@@ -325,7 +328,8 @@ final class ImageCanvas: NSView {
             moveImage(by: CGPoint(x: event.scrollingDeltaX, y: -event.scrollingDeltaY)); return
         }
         if model.cropping {
-            let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.008 : event.scrollingDeltaY * 0.1
+            let raw = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.008 : event.scrollingDeltaY * 0.1
+            let delta = min(4, max(-4, raw))
             zoom(by: exp(delta), at: convert(event.locationInWindow, from: nil)); return
         }
         let pageMode = (command && mode != "page") || (mode == "page" && !command) || (mode == "zoom" && event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 1.5)
@@ -338,7 +342,9 @@ final class ImageCanvas: NSView {
             let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 65 : 1
             if abs(scrollAccumulator) >= threshold { model.navigate(scrollAccumulator < 0 ? 1 : -1); scrollAccumulator = 0 }
         } else {
-            let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.008 : event.scrollingDeltaY * 0.1
+            guard model.mediaKind != .video else { return }
+            let raw = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.008 : event.scrollingDeltaY * 0.1
+            let delta = min(4, max(-4, raw))
             zoom(by: exp(delta), at: convert(event.locationInWindow, from: nil))
         }
     }
@@ -368,8 +374,8 @@ final class ImageCanvas: NSView {
                 return
             }
         }
-        if event.keyCode == 115 { model.select(0); return }
-        if event.keyCode == 119 { model.select(model.items.count - 1); return }
+        if event.keyCode == 115 { if !model.items.isEmpty { model.select(0) }; return }
+        if event.keyCode == 119 { if !model.items.isEmpty { model.select(model.items.count - 1) }; return }
         if event.charactersIgnoringModifiers == "+" || event.charactersIgnoringModifiers == "=" { model.perform(.zoomIn); return }
         if event.charactersIgnoringModifiers == "-" { model.perform(.zoomOut); return }
         if let action = settings.action(for: event) { model.perform(action) }
@@ -377,12 +383,22 @@ final class ImageCanvas: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        if model?.mediaKind == .video { return model?.videoContextMenu() }
         let menu = NSMenu(); menu.autoenablesItems = false
         if model?.selectedText.isEmpty == false {
             let copy = NSMenuItem(title: "复制选中文字", action: #selector(copySelected), keyEquivalent: "c")
             copy.target = self; menu.addItem(copy); menu.addItem(.separator())
         }
-        for (title, action) in [("复制图片", #selector(copyCurrent)), ("贴图置顶", #selector(pinCurrent)), ("查看识别全文…", #selector(ocrCurrent)), ("提取主体", #selector(subjectCurrent)), ("导出副本…", #selector(exportCurrent))] {
+        var actions: [(String, Selector)] = [
+            ("复制图片", #selector(copyCurrent)),
+            ("贴图置顶", #selector(pinCurrent)),
+            ("查看识别全文…", #selector(ocrCurrent))
+        ]
+        if model?.mediaKind.supportsSubjectExtraction == true {
+            actions.append(("提取主体", #selector(subjectCurrent)))
+        }
+        actions.append((model?.mediaKind == .livePhoto ? "实况转换与导出…" : "导出副本…", #selector(exportCurrent)))
+        for (title, action) in actions {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; item.isEnabled = model?.hasImage == true && model?.loadingImage == false; menu.addItem(item)
         }
         if let url = model?.currentURL {
