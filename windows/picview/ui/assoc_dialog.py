@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -42,11 +43,12 @@ class FileAssociationDialog(QDialog):
 
         self.setWindowTitle("WhiteSee - 关联图片格式与设为系统默认")
         self.setWindowIcon(get_app_icon(64))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(650, 645)
         self.setStyleSheet(
             """
             QDialog {
-                background-color: #15171E;
+                background: transparent;
                 color: #EAECEF;
             }
             QWidget#StatusBanner {
@@ -257,9 +259,18 @@ class FileAssociationDialog(QDialog):
         self._sync_group_headers()
         self._refresh_status()
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(), QColor(10, 11, 15, 206 if self._cfg.enable_frosted_glass else 255))
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        apply_windows_dwm_style(int(self.winId()), rounded=True)
+        apply_windows_dwm_style(
+            int(self.winId()),
+            rounded=True,
+            backdrop="acrylic" if self._cfg.enable_frosted_glass else "none",
+        )
         self._refresh_status()
 
     @staticmethod

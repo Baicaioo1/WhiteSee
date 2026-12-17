@@ -50,11 +50,86 @@ KEY_CHECK_EXTENSIONS = [".jpg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp4"
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMWCP_DONOTROUND = 1
 DWMWCP_ROUND = 2
+DWMSBT_AUTO = 0
+DWMSBT_NONE = 1
+DWMSBT_MAINWINDOW = 2
+DWMSBT_TRANSIENTWINDOW = 3
+DWMSBT_TABBEDWINDOW = 4
+DWMWA_COLOR_NONE = 0xFFFFFFFE
+
+_WCA_ACCENT_POLICY = 19
+_ACCENT_DISABLED = 0
+_ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 
 
-def apply_windows_dwm_style(hwnd: int, rounded: bool = True, border_color_bgr: int | None = None) -> None:
-    """Apply Windows 11 native rounded corners, dark mode, and optional hairline border."""
+class _MARGINS(ctypes.Structure):
+    _fields_ = [
+        ("cxLeftWidth", ctypes.c_int),
+        ("cxRightWidth", ctypes.c_int),
+        ("cyTopHeight", ctypes.c_int),
+        ("cyBottomHeight", ctypes.c_int),
+    ]
+
+
+class _ACCENT_POLICY(ctypes.Structure):
+    _fields_ = [
+        ("AccentState", ctypes.c_uint32),
+        ("AccentFlags", ctypes.c_uint32),
+        ("GradientColor", ctypes.c_uint32),
+        ("AnimationId", ctypes.c_uint32),
+    ]
+
+
+class _WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
+    _fields_ = [
+        ("Attribute", ctypes.c_int),
+        ("Data", ctypes.POINTER(_ACCENT_POLICY)),
+        ("SizeOfData", ctypes.c_size_t),
+    ]
+
+
+def is_windows_11() -> bool:
+    """Return True on Windows 11 (build >= 22000)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return sys.getwindowsversion().build >= 22000
+    except Exception:
+        return False
+
+
+def _set_win10_acrylic(hwnd: int, enabled: bool, abgr_tint: int = 0x990D0B0A) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        fn = getattr(user32, "SetWindowCompositionAttribute", None)
+        if fn is None:
+            return
+        policy = _ACCENT_POLICY(
+            _ACCENT_ENABLE_ACRYLICBLURBEHIND if enabled else _ACCENT_DISABLED,
+            2 if enabled else 0,
+            abgr_tint if enabled else 0,
+            0,
+        )
+        data = _WINDOWCOMPOSITIONATTRIBDATA(
+            _WCA_ACCENT_POLICY,
+            ctypes.pointer(policy),
+            ctypes.sizeof(policy),
+        )
+        fn(ctypes.c_void_p(hwnd), ctypes.byref(data))
+    except Exception:
+        pass
+
+
+def apply_windows_dwm_style(
+    hwnd: int,
+    rounded: bool = True,
+    border_color_bgr: int | None = None,
+    backdrop: str = "acrylic",
+) -> None:
+    """Apply Windows 11 native rounded corners, dark mode, subtle border, and DWM Acrylic backdrop."""
     if sys.platform != "win32" or not hwnd:
         return
     try:
@@ -63,16 +138,31 @@ def apply_windows_dwm_style(hwnd: int, rounded: bool = True, border_color_bgr: i
         dwmapi.DwmSetWindowAttribute(
             hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark), ctypes.sizeof(dark)
         )
-        if rounded:
-            corner = ctypes.c_int(DWMWCP_ROUND)
-            dwmapi.DwmSetWindowAttribute(
-                hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner), ctypes.sizeof(corner)
+        corner = ctypes.c_int(DWMWCP_ROUND if rounded else DWMWCP_DONOTROUND)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner), ctypes.sizeof(corner)
+        )
+        bcol = border_color_bgr if border_color_bgr is not None else (0x0034312E if rounded else DWMWA_COLOR_NONE)
+        color = ctypes.c_uint32(bcol)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd, DWMWA_BORDER_COLOR, ctypes.byref(color), ctypes.sizeof(color)
+        )
+        if backdrop == "acrylic":
+            margins = _MARGINS(-1, -1, -1, -1)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+            bd = ctypes.c_int(DWMSBT_TRANSIENTWINDOW)
+            hr = dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(bd), ctypes.sizeof(bd)
             )
-        if border_color_bgr is not None:
-            color = ctypes.c_uint32(border_color_bgr)
-            dwmapi.DwmSetWindowAttribute(
-                hwnd, DWMWA_BORDER_COLOR, ctypes.byref(color), ctypes.sizeof(color)
+            if hr != 0:
+                _set_win10_acrylic(hwnd, True)
+        elif backdrop == "none":
+            bd = ctypes.c_int(DWMSBT_NONE)
+            hr = dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(bd), ctypes.sizeof(bd)
             )
+            if hr != 0:
+                _set_win10_acrylic(hwnd, False)
     except Exception:
         pass
 

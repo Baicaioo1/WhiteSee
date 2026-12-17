@@ -21,8 +21,10 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 修复 Windows 端「打开文件夹」对话框内不显示受支持图片与视频文件的问题，进入文件夹即可直接看到所有支持格式并支持双击打开。\n"
-    "• 修复 Windows 端从首页直接打开文件夹时底部缩略图与导航状态未同步初始化的问题。"
+    "• Windows 新增苹果相册风格可扩展视频进度条、顶部实时画面浮窗预览及异步流畅追赶解码。\n"
+    "• 修复 Windows 底部缩略图与画廊视频无缩略图问题，以及开启缩略图重启后未真正展开的记忆问题。\n"
+    "• Windows 新增默认「不同文件夹新建窗口」多窗口路由，将过长右键菜单整理为二级分类，并重构为 Mac 同款双栏设置页。\n"
+    "• 统一 Windows 端黑曜石毛玻璃透明质感（DWM Acrylic + 栏背景透视模糊），全面消除缩放线条与圆形边框毛边。"
 )
 
 

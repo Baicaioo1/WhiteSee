@@ -55,10 +55,25 @@ class DoubleClickAction:
     }
 
 
+class OpeningMode:
+    """Multi-window behavior when opening media from another folder or Explorer."""
+
+    DIFFERENT_FOLDER = "different_folder"
+    SINGLE_WINDOW = "single"
+    MULTI_WINDOW = "multiple"
+
+    LABELS = {
+        DIFFERENT_FOLDER: "不同文件夹新建窗口（推荐）",
+        SINGLE_WINDOW: "单窗口（始终替换当前窗口）",
+        MULTI_WINDOW: "多窗口（每次打开新建窗口）",
+    }
+
+
 @dataclass
 class AppConfig:
     window_strategy: str = WindowStrategy.SMART_FIT
     double_click_action: str = DoubleClickAction.FULLSCREEN
+    opening_mode: str = OpeningMode.DIFFERENT_FOLDER
     sort_mode: str = SortMode.NAME
     sort_descending: bool = False
     recursive_scan: bool = False
@@ -68,6 +83,7 @@ class AppConfig:
     auto_hide_delay_ms: int = 1800
     canvas_bg_mode: str = "dark"  # "dark", "light", "custom"
     custom_canvas_color: str = "#202124"
+    enable_frosted_glass: bool = True
     show_checkerboard: bool = True
     checker_tone: str = "soft"  # "soft", "graphite", "classic"
     checker_size: int = 12  # 8 (small), 12 (medium), 18 (large)
@@ -79,7 +95,7 @@ class AppConfig:
     loop_navigation: bool = True
     slideshow_interval_sec: float = 3.0
     always_on_top: bool = False
-    background_opacity: int = 242  # 180..255
+    background_opacity: int = 216  # 150..255
     confirm_delete: bool = False
     enable_recent_files: bool = True
     auto_register_openwith: bool = True

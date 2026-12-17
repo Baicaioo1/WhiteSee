@@ -31,7 +31,19 @@ from ..core.crop_engine import (
     trim_transparent_bounds,
 )
 from ..core.ocr_engine import OcrLineBox
-from .theme import get_app_icon, get_icon
+from .theme import get_app_icon, get_icon, paint_frosted_panel
+
+
+class _GlassWelcomeCard(QWidget):
+    """Anti-aliased obsidian frosted-glass card on the welcome screen."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=20.0, tint=QColor(12, 13, 17, 172), border_alpha=32)
 
 
 class EmptyWelcomeWidget(QWidget):
@@ -51,18 +63,8 @@ class EmptyWelcomeWidget(QWidget):
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(14)
 
-        card = QWidget()
-        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card = _GlassWelcomeCard()
         card.setFixedWidth(440)
-        card.setStyleSheet(
-            """
-            QWidget#WelcomeCard {
-                background-color: rgba(26, 28, 36, 210);
-                border: 1px solid rgba(255, 255, 255, 24);
-                border-radius: 20px;
-            }
-            """
-        )
         card.setObjectName("WelcomeCard")
         c_lay = QVBoxLayout(card)
         c_lay.setContentsMargins(32, 34, 32, 28)
@@ -83,7 +85,7 @@ class EmptyWelcomeWidget(QWidget):
         title.setStyleSheet("font-size: 24px; font-weight: 600; color: #F8FAFC; background: transparent;")
         c_lay.addWidget(title)
 
-        sub = QLabel("拖放图片或文件夹到此处开始浏览\n支持滚轮缩放 · 方向键翻页 · 桌面贴图 · 离线 OCR")
+        sub = QLabel("拖放图片、视频或文件夹到此处开始浏览\n支持滚轮缩放 · 实况与视频 · 桌面贴图 · 离线 OCR")
         sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setStyleSheet("font-size: 13px; color: rgba(230, 232, 236, 155); line-height: 1.5; background: transparent;")
@@ -276,6 +278,8 @@ class ImageCanvas(QWidget):
 
         self._base_qimage: QImage = QImage()
         self._transformed_pixmap: QPixmap = QPixmap()
+        self._mipmaps: list[QPixmap] = []
+        self._visual_rev: int = 0
         self._undo_stack: list[QImage] = []
         self._movie: QMovie | None = None
         self._is_animated: bool = False
@@ -299,7 +303,11 @@ class ImageCanvas(QWidget):
         self._show_checkerboard: bool = True
         self._checker_tone: str = "soft"
         self._checker_size: int = 12
-        self._bg_color: QColor = QColor("#111216")
+        self._bg_mode: str = "dark"
+        self._custom_bg_color: str = "#202124"
+        self._frosted_glass: bool = True
+        self._backdrop_alpha: int = 216
+        self._bg_color: QColor = QColor(10, 11, 14, 216)
         self._wheel_action: str = "zoom"
         self._pan_button: str = "both"  # "left", "middle", "both"
 
@@ -395,15 +403,27 @@ class ImageCanvas(QWidget):
             next_z = math.exp(cur_log + (tgt_log - cur_log) * 0.34)
             self.set_zoom(next_z, anchor=anchor)
 
-    def set_canvas_background(self, mode: str, custom_hex: str = "#202124") -> None:
-        if mode == "light":
+    def _update_bg_color(self) -> None:
+        if self._bg_mode == "light":
             self._bg_color = QColor("#EAECEF")
-        elif mode == "custom":
-            c = QColor(custom_hex)
+        elif self._bg_mode == "custom":
+            c = QColor(self._custom_bg_color)
             self._bg_color = c if c.isValid() else QColor("#202124")
         else:
-            self._bg_color = QColor("#111216")
+            alpha = max(140, min(255, int(self._backdrop_alpha))) if self._frosted_glass else 255
+            self._bg_color = QColor(10, 11, 14, alpha)
+        self._visual_rev += 1
         self.update()
+
+    def set_canvas_background(self, mode: str, custom_hex: str = "#202124") -> None:
+        self._bg_mode = mode if mode in ("dark", "light", "custom") else "dark"
+        self._custom_bg_color = custom_hex or "#202124"
+        self._update_bg_color()
+
+    def set_canvas_backdrop_alpha(self, alpha: int, frosted: bool) -> None:
+        self._backdrop_alpha = max(140, min(255, int(alpha)))
+        self._frosted_glass = bool(frosted)
+        self._update_bg_color()
 
     def get_canvas_background_color(self) -> QColor:
         return QColor(self._bg_color)
@@ -437,6 +457,8 @@ class ImageCanvas(QWidget):
         self._undo_stack.clear()
         self._base_qimage = QImage()
         self._transformed_pixmap = QPixmap()
+        self._mipmaps = []
+        self._visual_rev += 1
         self._error_message = message
         self._loading = False
         self.welcome.setVisible(False)
@@ -450,6 +472,8 @@ class ImageCanvas(QWidget):
         self._undo_stack.clear()
         self._base_qimage = QImage()
         self._transformed_pixmap = QPixmap()
+        self._mipmaps = []
+        self._visual_rev += 1
         self._ocr_boxes = []
         self._show_ocr_boxes = False
         self._error_message = ""
@@ -521,7 +545,7 @@ class ImageCanvas(QWidget):
         cur = self._movie.currentImage()
         if not cur.isNull():
             self._base_qimage = cur
-            self._rebuild_transformed_pixmap()
+            self._rebuild_transformed_pixmap(build_mipmaps=False)
             self.anim_frame_changed.emit(frame_no, max(1, self._movie.frameCount()))
             self.update()
 
@@ -574,9 +598,30 @@ class ImageCanvas(QWidget):
             tr.rotate(self._rotation)
         return self._base_qimage.transformed(tr, Qt.TransformationMode.SmoothTransformation)
 
-    def _rebuild_transformed_pixmap(self) -> None:
-        qimg = self.get_current_transformed_qimage()
-        self._transformed_pixmap = QPixmap.fromImage(qimg) if not qimg.isNull() else QPixmap()
+    def _rebuild_transformed_pixmap(self, build_mipmaps: bool = True) -> None:
+        if self._base_qimage.isNull():
+            self._transformed_pixmap = QPixmap()
+            self._mipmaps = []
+            self._visual_rev += 1
+            return
+
+        if self._rotation == 0 and not self._flip_h and not self._flip_v:
+            qimg = self._base_qimage
+        else:
+            qimg = self.get_current_transformed_qimage()
+
+        self._transformed_pixmap = QPixmap.fromImage(qimg)
+        self._mipmaps = []
+        if build_mipmaps and not self._is_video_mode and not self._is_animated:
+            w, h = qimg.width(), qimg.height()
+            if max(w, h) >= 640:
+                cur = qimg
+                while max(cur.width(), cur.height()) >= 640 and len(self._mipmaps) < 3:
+                    nw = max(1, cur.width() // 2)
+                    nh = max(1, cur.height() // 2)
+                    cur = cur.scaled(nw, nh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    self._mipmaps.append(QPixmap.fromImage(cur))
+        self._visual_rev += 1
 
     def image_size(self) -> QSize:
         if self._transformed_pixmap.isNull():
@@ -646,7 +691,7 @@ class ImageCanvas(QWidget):
         self._error_message = ""
         self._base_qimage = qimg
         self.welcome.setVisible(False)
-        self._rebuild_transformed_pixmap()
+        self._rebuild_transformed_pixmap(build_mipmaps=False)
         new_sz = self.image_size()
         if reset_view or not had_img or (self._fit_mode and new_sz != prev_sz):
             self.apply_initial_zoom()
@@ -1042,6 +1087,7 @@ class ImageCanvas(QWidget):
         self._zoom = new_zoom
         self._fit_mode = False
         self._clamp_offset()
+        self._visual_rev += 1
         self.zoom_changed.emit(self._zoom)
         self.update()
 
@@ -1121,16 +1167,24 @@ class ImageCanvas(QWidget):
             painter.fillRect(target, self._checker_brush)
             painter.restore()
 
-        # Crisp nearest-neighbor at >= 500% zoom so pixel boundaries are razor sharp
+        # Crisp mipmapped anti-aliasing for zoomed-out images; nearest-neighbor at >= 500% zoom
         smooth = self._zoom < 5.0
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
-        painter.drawPixmap(target, self._transformed_pixmap, QRectF(self._transformed_pixmap.rect()))
+        src_pm = self._transformed_pixmap
+        if smooth and self._mipmaps:
+            phys_w = target.width() * max(1.0, self.devicePixelRatioF())
+            for mip in reversed(self._mipmaps):
+                if mip.width() >= phys_w * 0.95:
+                    src_pm = mip
+                    break
+        painter.drawPixmap(target, src_pm, QRectF(src_pm.rect()))
 
         # Draw subtle pixel grid when zoomed >= 1000%
         if self._zoom >= 10.0:
             painter.save()
             painter.setClipRect(target)
-            pen = QPen(QColor(255, 255, 255, 28), 1)
+            pen = QPen(QColor(255, 255, 255, 28), 0.0)
+            pen.setCosmetic(True)
             painter.setPen(pen)
             step = self._zoom
             x = target.left()
@@ -1154,14 +1208,20 @@ class ImageCanvas(QWidget):
             painter.fillPath(mask_path.subtracted(hole), QColor(0, 0, 0, 148))
 
             # Dual-stroke high-contrast crop border (visible on white and black backgrounds)
-            painter.setPen(QPen(QColor(0, 0, 0, 185), 2.5))
+            outer_pen = QPen(QColor(0, 0, 0, 185), 2.4)
+            outer_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(outer_pen)
             painter.drawRect(rc)
-            painter.setPen(QPen(QColor(255, 255, 255, 242), 1.4))
+            inner_pen = QPen(QColor(255, 255, 255, 242), 1.3)
+            inner_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(inner_pen)
             painter.drawRect(rc)
 
             # Optional rule-of-thirds grid
             if self._crop_grid and rc.width() >= 24 and rc.height() >= 24:
-                painter.setPen(QPen(QColor(255, 255, 255, 115), 1.0))
+                grid_pen = QPen(QColor(255, 255, 255, 118), 0.0)
+                grid_pen.setCosmetic(True)
+                painter.setPen(grid_pen)
                 for i in (1, 2):
                     gx = rc.left() + rc.width() * i / 3.0
                     gy = rc.top() + rc.height() * i / 3.0
@@ -1169,7 +1229,9 @@ class ImageCanvas(QWidget):
                     painter.drawLine(QPointF(rc.left(), gy), QPointF(rc.right(), gy))
 
             # 8 crisp resize handles
-            painter.setPen(QPen(QColor(10, 132, 255, 235), 1.5))
+            h_pen = QPen(QColor(10, 132, 255, 235), 1.5)
+            h_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(h_pen)
             painter.setBrush(QColor(255, 255, 255, 248))
             for pt in self._crop_handle_points(rc).values():
                 painter.drawRoundedRect(QRectF(pt.x() - 4.5, pt.y() - 4.5, 9.0, 9.0), 2.2, 2.2)
@@ -1191,7 +1253,9 @@ class ImageCanvas(QWidget):
                 path = QPainterPath()
                 path.addRoundedRect(r.adjusted(-2, -2, 2, 2), 4, 4)
                 painter.fillPath(path, fill)
-                painter.setPen(QPen(border, 1.5 if is_hover else 1.0))
+                o_pen = QPen(border, 1.5 if is_hover else 1.0)
+                o_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(o_pen)
                 painter.drawPath(path)
             painter.restore()
 

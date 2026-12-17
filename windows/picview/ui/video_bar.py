@@ -1,19 +1,27 @@
-"""Floating frosted playback & frame-stepping control bar for Videos and Live Photos."""
+"""Apple Photos-style expandable frosted playback scrubber, floating frame preview, and control bar."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
-    QSlider,
     QWidget,
 )
 
 from .overlays import IconButton
-from .theme import make_glass_panel_style
+from .theme import get_icon, paint_frosted_panel
 
 
 def _fmt_ms(ms: int) -> str:
@@ -23,28 +31,364 @@ def _fmt_ms(ms: int) -> str:
     return f"{m:02d}:{s:05.2f}"
 
 
+class VideoPreviewPopup(QWidget):
+    """Floating anti-aliased frame preview card displayed above the video scrubber playhead."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._qimg: QImage | None = None
+        self._time_ms: int = 0
+        self._frame_no: int = 1
+        self._scrubbing: bool = False
+        self.resize(172, 104)
+        self.hide()
+
+    def show_preview(
+        self,
+        qimg: QImage | None,
+        time_ms: int,
+        frame_no: int,
+        anchor_x_in_parent: int,
+        bar_top_y_in_parent: int,
+        parent_canvas_w: int,
+        scrubbing: bool,
+    ) -> None:
+        w, h = (208, 126) if scrubbing else (172, 104)
+        if self.width() != w or self.height() != h:
+            self.resize(w, h)
+        if qimg is not None and not qimg.isNull():
+            self._qimg = qimg
+        elif self._qimg is None:
+            self._qimg = None
+        self._time_ms = max(0, int(time_ms))
+        self._frame_no = max(1, int(frame_no))
+        self._scrubbing = bool(scrubbing)
+
+        x = max(12, min(max(12, parent_canvas_w - w - 12), anchor_x_in_parent - w // 2))
+        y = max(52, bar_top_y_in_parent - h - 10)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def update_frame(self, qimg: QImage) -> None:
+        if qimg is not None and not qimg.isNull():
+            self._qimg = qimg
+            if self.isVisible():
+                self.update()
+
+    def clear_image(self) -> None:
+        self._qimg = None
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 10.0, 10.0)
+        p.fillPath(clip, QColor(11, 12, 16, 242))
+
+        p.save()
+        p.setClipPath(clip)
+        if self._qimg is not None and not self._qimg.isNull():
+            iw = max(1, self._qimg.width())
+            ih = max(1, self._qimg.height())
+            scale = min(rect.width() / iw, rect.height() / ih)
+            dw = iw * scale
+            dh = ih * scale
+            dst = QRectF(
+                rect.left() + (rect.width() - dw) * 0.5,
+                rect.top() + (rect.height() - dh) * 0.5,
+                dw,
+                dh,
+            )
+            p.drawImage(dst, self._qimg, QRectF(self._qimg.rect()))
+        else:
+            ico = get_icon("film", "#94A3B8", 28)
+            cx = int(rect.center().x()) - 14
+            cy = int(rect.center().y()) - 18
+            ico.paint(p, cx, cy, 28, 28)
+
+        label_text = f"{_fmt_ms(self._time_ms)} · 帧 {self._frame_no}"
+        font = QFont("Consolas", 9)
+        font.setBold(True)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        pill_w = min(rect.width() - 14.0, float(fm.horizontalAdvance(label_text) + 16))
+        pill_h = float(fm.height() + 6)
+        pill_rect = QRectF(
+            rect.center().x() - pill_w * 0.5,
+            rect.bottom() - pill_h - 6.0,
+            pill_w,
+            pill_h,
+        )
+        p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+        p.setBrush(QColor(8, 9, 12, 204))
+        p.drawRoundedRect(pill_rect, pill_h * 0.5, pill_h * 0.5)
+        p.setPen(QColor(248, 250, 252))
+        p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label_text)
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 110 if self._scrubbing else 62), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(clip)
+
+
+class VideoScrubberWidget(QWidget):
+    """Apple Photos-style progressive 12-tile filmstrip scrubber that stretches while dragging."""
+
+    FILMSTRIP_SLOTS = 12
+
+    scrub_pressed = Signal(int)
+    scrub_moved = Signal(int, int)
+    scrub_finished = Signal(int)
+    scrubbing_changed = Signal(bool)
+    hover_preview_requested = Signal(int, int)
+    hover_preview_cleared = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMinimumWidth(145)
+        self.setFixedHeight(28)
+
+        self._duration_ms: int = 0
+        self._pos_ms: int = 0
+        self._track_h: float = 26.0
+        self._slots: list[QImage | None] = [None] * self.FILMSTRIP_SLOTS
+
+        self._is_pressing: bool = False
+        self._scrubbing: bool = False
+        self._press_start_x: float = 0.0
+        self._press_start_frac: float = 0.0
+        self._scrub_frac: float = 0.0
+        self._hover_frac: float | None = None
+
+    def set_track_height(self, height: float) -> None:
+        self._track_h = max(24.0, float(height))
+        self.setFixedHeight(max(28, int(round(self._track_h + 6.0))))
+        self.update()
+
+    def set_duration_ms(self, dur_ms: int) -> None:
+        self._duration_ms = max(0, int(dur_ms))
+        self.update()
+
+    def set_position_ms(self, pos_ms: int) -> None:
+        self._pos_ms = max(0, int(pos_ms))
+        if not self._is_pressing and not self._scrubbing:
+            self.update()
+
+    def clear_filmstrip(self) -> None:
+        self._slots = [None] * self.FILMSTRIP_SLOTS
+        self.update()
+
+    def set_filmstrip_slot(self, slot_idx: int, qimg: QImage) -> None:
+        if 0 <= slot_idx < self.FILMSTRIP_SLOTS and not qimg.isNull():
+            self._slots[slot_idx] = qimg
+            self.update()
+
+    def filmstrip_fallback(self, time_ms: int) -> QImage | None:
+        dur = max(1, self._duration_ms)
+        frac = min(1.0, max(0.0, time_ms / float(dur)))
+        target = min(self.FILMSTRIP_SLOTS - 1, max(0, int(frac * self.FILMSTRIP_SLOTS)))
+        if self._slots[target] is not None:
+            return self._slots[target]
+        best: QImage | None = None
+        best_dist = 999
+        for i, img in enumerate(self._slots):
+            if img is not None and abs(i - target) < best_dist:
+                best = img
+                best_dist = abs(i - target)
+        return best
+
+    def _displayed_fraction(self) -> float:
+        if self._is_pressing or self._scrubbing:
+            return self._scrub_frac
+        if self._duration_ms <= 0:
+            return 0.0
+        return min(1.0, max(0.0, self._pos_ms / float(self._duration_ms)))
+
+    def playhead_x(self, time_ms: int | None = None) -> int:
+        if time_ms is None:
+            frac = self._displayed_fraction()
+        else:
+            frac = min(1.0, max(0.0, time_ms / float(max(1, self._duration_ms))))
+        return int(round(frac * max(1, self.width())))
+
+    def _x_to_frac(self, x: float) -> float:
+        return min(1.0, max(0.0, x / max(1.0, float(self.width()))))
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_start_x = float(event.position().x())
+            frac = self._x_to_frac(self._press_start_x)
+            self._press_start_frac = frac
+            self._scrub_frac = frac
+            self._is_pressing = True
+            self._hover_frac = frac
+            t_ms = int(round(frac * max(0, self._duration_ms)))
+            self.scrub_pressed.emit(t_ms)
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        pos_x = float(event.position().x())
+        frac = self._x_to_frac(pos_x)
+        if self._is_pressing and (event.buttons() & Qt.MouseButton.LeftButton):
+            if not self._scrubbing and abs(pos_x - self._press_start_x) >= 4.0:
+                self._scrubbing = True
+                self.scrubbing_changed.emit(True)
+            if self._scrubbing:
+                self._scrub_frac = frac
+                self._hover_frac = frac
+                t_ms = int(round(frac * max(0, self._duration_ms)))
+                anchor_x = int(round(frac * max(1, self.width())))
+                self.scrub_moved.emit(t_ms, anchor_x)
+                self.update()
+            event.accept()
+            return
+
+        self._hover_frac = frac
+        if not self._scrubbing and self._duration_ms > 0:
+            t_ms = int(round(frac * max(0, self._duration_ms)))
+            anchor_x = int(round(frac * max(1, self.width())))
+            self.hover_preview_requested.emit(t_ms, anchor_x)
+        self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._is_pressing:
+            final_frac = (
+                self._x_to_frac(float(event.position().x()))
+                if self._scrubbing
+                else self._press_start_frac
+            )
+            final_ms = int(round(final_frac * max(0, self._duration_ms)))
+            was_scrub = self._scrubbing
+            self._is_pressing = False
+            self._scrubbing = False
+            self._scrub_frac = final_frac
+            if was_scrub:
+                self.scrubbing_changed.emit(False)
+            self.scrub_finished.emit(final_ms)
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_frac = None
+        if not self._scrubbing:
+            self.hover_preview_cleared.emit()
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        w = float(self.width())
+        h_total = float(self.height())
+        th = min(h_total - 4.0, self._track_h)
+        top_y = (h_total - th) * 0.5
+        track_rect = QRectF(0.5, top_y, max(4.0, w - 1.0), th)
+        radius = 8.0 if self._scrubbing else 6.0
+
+        clip = QPainterPath()
+        clip.addRoundedRect(track_rect, radius, radius)
+
+        p.save()
+        p.setClipPath(clip)
+        p.fillRect(track_rect, QColor(255, 255, 255, 22))
+
+        tile_w = track_rect.width() / float(self.FILMSTRIP_SLOTS)
+        for i in range(self.FILMSTRIP_SLOTS):
+            tx = track_rect.left() + i * tile_w
+            tile_rect = QRectF(tx, track_rect.top(), tile_w + 0.6, track_rect.height())
+            img = self._slots[i]
+            if img is not None and not img.isNull():
+                iw = max(1.0, float(img.width()))
+                ih = max(1.0, float(img.height()))
+                tile_aspect = max(0.1, tile_rect.width() / max(1.0, tile_rect.height()))
+                img_aspect = iw / ih
+                if img_aspect > tile_aspect:
+                    crop_w = ih * tile_aspect
+                    src = QRectF((iw - crop_w) * 0.5, 0.0, crop_w, ih)
+                else:
+                    crop_h = iw / tile_aspect
+                    src = QRectF(0.0, (ih - crop_h) * 0.5, iw, crop_h)
+                p.drawImage(tile_rect, img, src)
+            else:
+                p.fillRect(tile_rect, QColor(255, 255, 255, 18 if i % 2 == 0 else 12))
+
+        frac = self._displayed_fraction()
+        play_x = track_rect.left() + frac * track_rect.width()
+        unplayed = QRectF(play_x, track_rect.top(), max(0.0, track_rect.right() - play_x), track_rect.height())
+        if unplayed.width() > 0.5:
+            p.fillRect(unplayed, QColor(0, 0, 0, 74 if self._scrubbing else 112))
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 165 if self._scrubbing else 46), 1.4 if self._scrubbing else 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(clip)
+
+        # Hover hairline
+        if self._hover_frac is not None and not self._scrubbing:
+            hx = max(track_rect.left() + 1.0, min(track_rect.right() - 1.0, track_rect.left() + self._hover_frac * track_rect.width()))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 165))
+            p.drawRoundedRect(QRectF(hx - 0.75, track_rect.top() + 2.0, 1.5, track_rect.height() - 4.0), 0.75, 0.75)
+
+        # Crisp Apple Photos white vertical playhead bar with dark drop halo
+        bar_w = 3.5 if self._scrubbing else 2.5
+        bar_h = track_rect.height() + (6.0 if self._scrubbing else 2.0)
+        bx = max(track_rect.left(), min(track_rect.right() - bar_w, play_x - bar_w * 0.5))
+        by = (h_total - bar_h) * 0.5
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 145))
+        p.drawRoundedRect(QRectF(bx - 0.6, by - 0.4, bar_w + 1.2, bar_h + 1.2), (bar_w + 1.2) * 0.5, (bar_w + 1.2) * 0.5)
+        p.setBrush(QColor(255, 255, 255, 250))
+        p.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), bar_w * 0.5, bar_w * 0.5)
+
+
 class VideoControlBar(QWidget):
-    """Dark frosted floating control bar for Videos & Live Photos (play, step frame/sec, capture, convert)."""
+    """Obsidian frosted floating control bar with Apple Photos expandable filmstrip scrubber."""
 
     live_toggled = Signal()
     play_pause_clicked = Signal()
     step_seconds_requested = Signal(float)
     step_frames_requested = Signal(int)
-    seek_requested = Signal(int)  # ms
+    scrub_pressed = Signal(int)
+    scrub_moved = Signal(int, int)
+    scrub_finished = Signal(int)
+    scrubbing_changed = Signal(bool)
+    hover_preview_requested = Signal(int, int)
+    hover_preview_cleared = Signal()
     rate_changed = Signal(float)
     mute_toggled = Signal()
     capture_frame_requested = Signal(str)  # "save", "copy", "pin"
     convert_requested = Signal()
+    layout_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("VideoControlBar")
-        self.setStyleSheet(f"QWidget#VideoControlBar {{ {make_glass_panel_style(radius=14, alpha=228)} }}")
-        self.setFixedHeight(44)
+        self.setStyleSheet("QWidget#VideoControlBar { background: transparent; border: none; }")
+        self.setFixedHeight(46)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setContentsMargins(11, 5, 11, 5)
         lay.setSpacing(4)
 
         self.btn_live = QPushButton("LIVE")
@@ -64,15 +408,18 @@ class VideoControlBar(QWidget):
         self.btn_f1 = self._step_btn("+1s", "前进 1 秒 (Shift+→)", lambda: self.step_seconds_requested.emit(1.0))
         self.btn_f5 = self._step_btn("+5s", "前进 5 秒", lambda: self.step_seconds_requested.emit(5.0))
 
+        self._left_step_btns = (self.btn_b5, self.btn_b1, self.btn_f_prev, self.btn_f_next, self.btn_f1, self.btn_f5)
         for w in (self.btn_b5, self.btn_b1, self.btn_f_prev, self.btn_play, self.btn_f_next, self.btn_f1, self.btn_f5):
             lay.addWidget(w)
 
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setMinimumWidth(120)
-        self.slider.setRange(0, 1000)
-        self.slider.sliderMoved.connect(self._on_slider_moved)
-        self.slider.sliderReleased.connect(lambda: self.seek_requested.emit(self.slider.value()))
-        lay.addWidget(self.slider, 1)
+        self.scrubber = VideoScrubberWidget(self)
+        self.scrubber.scrub_pressed.connect(self.scrub_pressed.emit)
+        self.scrubber.scrub_moved.connect(self._on_scrub_moved)
+        self.scrubber.scrub_finished.connect(self._on_scrub_finished)
+        self.scrubber.scrubbing_changed.connect(self._on_scrubbing_changed)
+        self.scrubber.hover_preview_requested.connect(self._on_hover_preview)
+        self.scrubber.hover_preview_cleared.connect(self.hover_preview_cleared.emit)
+        lay.addWidget(self.scrubber, 1)
 
         self.lbl_time = QLabel("00:00.00 / 00:00.00 · 帧 0/0")
         self.lbl_time.setStyleSheet(
@@ -90,7 +437,6 @@ class VideoControlBar(QWidget):
         lay.addWidget(self.btn_mute)
 
         self.btn_capture = QPushButton(" 截帧")
-        self.btn_capture.setIcon(self.btn_play.icon())
         self._refresh_capture_btn()
         self.btn_capture.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_capture.setToolTip("截取当前画面帧（左键直接保存 PNG，右键选复制/贴图）")
@@ -98,7 +444,7 @@ class VideoControlBar(QWidget):
         self.btn_capture.setStyleSheet(
             """
             QPushButton {
-                background: rgba(10, 132, 255, 190);
+                background: rgba(10, 132, 255, 200);
                 border: none; border-radius: 8px;
                 padding: 0 10px; color: #FFF; font-size: 11px; font-weight: 600;
             }
@@ -114,15 +460,72 @@ class VideoControlBar(QWidget):
         self.btn_convert.setFixedWidth(44)
         lay.addWidget(self.btn_convert)
 
+        self._right_extra_btns = (self.btn_rate, self.btn_mute, self.btn_capture, self.btn_convert)
+
         self._fps = 30.0
         self._duration_ms = 0
         self._total_frames = 1
-        self._updating = False
+        self._is_scrubbing = False
+        self._anim_progress = 0.0
+        self._stretch_anim = QVariantAnimation(self)
+        self._stretch_anim.setDuration(220)
+        self._stretch_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._stretch_anim.valueChanged.connect(self._on_anim_value)
         self.set_live_state(is_live=False, active=False)
 
-    def _refresh_capture_btn(self) -> None:
-        from .theme import get_icon
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=14.0, tint=QColor(12, 13, 17, 184), border_alpha=34)
 
+    def _on_anim_value(self, val) -> None:
+        t = max(0.0, min(1.0, float(val)))
+        self._anim_progress = t
+        self.setFixedHeight(int(round(46.0 + 18.0 * t)))
+        self.scrubber.set_track_height(26.0 + 18.0 * t)
+        self.layout_changed.emit()
+
+    def _on_scrubbing_changed(self, active: bool) -> None:
+        self._is_scrubbing = bool(active)
+        for w in self._left_step_btns:
+            w.setVisible(not active)
+        for w in self._right_extra_btns:
+            w.setVisible(not active)
+        self._stretch_anim.stop()
+        self._stretch_anim.setStartValue(self._anim_progress)
+        self._stretch_anim.setEndValue(1.0 if active else 0.0)
+        self._stretch_anim.start()
+        self.scrubbing_changed.emit(active)
+        self.layout_changed.emit()
+
+    def _on_scrub_moved(self, pos_ms: int, anchor_x_in_scrubber: int) -> None:
+        self._update_label(pos_ms)
+        mapped = self.scrubber.mapToParent(QPointF(float(anchor_x_in_scrubber), 0.0))
+        self.scrub_moved.emit(pos_ms, int(round(mapped.x())))
+
+    def _on_scrub_finished(self, pos_ms: int) -> None:
+        self._update_label(pos_ms)
+        self.scrub_finished.emit(pos_ms)
+
+    def _on_hover_preview(self, pos_ms: int, anchor_x_in_scrubber: int) -> None:
+        mapped = self.scrubber.mapToParent(QPointF(float(anchor_x_in_scrubber), 0.0))
+        self.hover_preview_requested.emit(pos_ms, int(round(mapped.x())))
+
+    def target_width(self, canvas_w: int) -> int:
+        base_w = min(max(self.sizeHint().width(), 820), max(380, canvas_w - 28))
+        max_w = min(1080, max(380, canvas_w - 28))
+        return int(round(base_w + (max_w - base_w) * self._anim_progress))
+
+    def frame_number_for_ms(self, pos_ms: int) -> int:
+        if self._duration_ms <= 0:
+            return 1
+        return min(self._total_frames, max(1, int(round((max(0, pos_ms) / 1000.0) * self._fps)) + 1))
+
+    def playhead_x_in_parent(self, pos_ms: int) -> int:
+        sx = self.scrubber.playhead_x(pos_ms)
+        pt = self.scrubber.mapTo(self.parentWidget(), QPointF(float(sx), 0.0))
+        return int(round(pt.x()))
+
+    def _refresh_capture_btn(self) -> None:
         self.btn_capture.setIcon(get_icon("camera", "#FFFFFF", 14))
 
     @staticmethod
@@ -135,14 +538,14 @@ class VideoControlBar(QWidget):
             """
             QPushButton {
                 background: rgba(255, 255, 255, 16);
-                border: 1px solid rgba(255, 255, 255, 20);
+                border: 1px solid rgba(255, 255, 255, 24);
                 border-radius: 7px;
                 padding: 0 7px;
                 color: #E2E8F0;
                 font-size: 11px;
                 font-weight: 500;
             }
-            QPushButton:hover { background: rgba(255, 255, 255, 32); color: #FFF; }
+            QPushButton:hover { background: rgba(255, 255, 255, 34); color: #FFF; }
             """
         )
         b.clicked.connect(cb)
@@ -162,13 +565,8 @@ class VideoControlBar(QWidget):
         menu.addAction("将当前帧贴图到桌面", lambda: self.capture_frame_requested.emit("pin"))
         menu.exec(self.btn_capture.mapToGlobal(pos))
 
-    def _on_slider_moved(self, val: int) -> None:
-        if not self._updating:
-            self._update_label(val)
-            self.seek_requested.emit(val)
-
     def _update_label(self, pos_ms: int) -> None:
-        cur_frame = min(self._total_frames, max(1, int(round((pos_ms / 1000.0) * self._fps)) + 1)) if self._duration_ms > 0 else 1
+        cur_frame = self.frame_number_for_ms(pos_ms)
         self.lbl_time.setText(
             f"{_fmt_ms(pos_ms)} / {_fmt_ms(self._duration_ms)} · 帧 {cur_frame}/{max(1, self._total_frames)}"
         )
@@ -177,12 +575,19 @@ class VideoControlBar(QWidget):
         self._duration_ms = max(0, int(duration_ms))
         self._fps = max(1.0, float(fps or 30.0))
         self._total_frames = max(1, int(frame_count or 1))
-        self._updating = True
-        self.slider.setRange(0, max(1, self._duration_ms))
-        self.slider.setValue(0)
-        self._updating = False
+        self.scrubber.set_duration_ms(self._duration_ms)
+        self.scrubber.set_position_ms(0)
         self._update_label(0)
         self.set_live_state(is_live=is_live, active=False)
+
+    def clear_filmstrip(self) -> None:
+        self.scrubber.clear_filmstrip()
+
+    def set_filmstrip_slot(self, slot_idx: int, qimg: QImage) -> None:
+        self.scrubber.set_filmstrip_slot(slot_idx, qimg)
+
+    def filmstrip_fallback(self, time_ms: int) -> QImage | None:
+        return self.scrubber.filmstrip_fallback(time_ms)
 
     def set_live_state(self, is_live: bool, active: bool) -> None:
         self.btn_live.setVisible(is_live)
@@ -202,8 +607,6 @@ class VideoControlBar(QWidget):
         self.btn_mute.set_icon_name("volume_off" if muted else "volume_on")
 
     def set_position(self, pos_ms: int) -> None:
-        if not self.slider.isSliderDown():
-            self._updating = True
-            self.slider.setValue(max(0, min(self._duration_ms, int(pos_ms))))
-            self._updating = False
-        self._update_label(pos_ms)
+        self.scrubber.set_position_ms(pos_ms)
+        if not self._is_scrubbing and not self.scrubber._is_pressing:
+            self._update_label(pos_ms)

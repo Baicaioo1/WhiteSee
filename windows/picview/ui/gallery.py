@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -46,7 +46,7 @@ class GalleryView(QWidget):
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("GalleryView")
-        self.setStyleSheet("QWidget#GalleryView { background-color: #111216; }")
+        self.setStyleSheet("QWidget#GalleryView { background-color: rgba(10, 11, 15, 224); }")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 54, 16, 16)
@@ -59,8 +59,8 @@ class GalleryView(QWidget):
         hdr.setStyleSheet(
             """
             QWidget#GalleryHeader {
-                background-color: rgba(26, 28, 36, 232);
-                border: 1px solid rgba(255, 255, 255, 22);
+                background-color: rgba(18, 19, 25, 222);
+                border: 1px solid rgba(255, 255, 255, 26);
                 border-radius: 12px;
             }
             """
@@ -237,19 +237,41 @@ class GalleryView(QWidget):
         self.grid.setGridSize(QSize(s + 26, s + 44))
 
     def _make_placeholder(self) -> QIcon:
-        pm = QPixmap(self._thumb_size, self._thumb_size)
-        pm.fill(QColor(30, 33, 42))
+        s = self._thumb_size
+        dpr = max(1.0, self.devicePixelRatioF())
+        px = max(s, int(round(s * dpr)))
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        r = 8.0 * dpr
+        path.addRoundedRect(QRectF(0.0, 0.0, float(px), float(px)), r, r)
+        p.fillPath(path, QColor(28, 30, 38, 210))
+        p.end()
+        pm.setDevicePixelRatio(dpr)
         return QIcon(pm)
 
     def _format_thumb(self, pix: QPixmap) -> QIcon:
         s = self._thumb_size
-        out = QPixmap(s, s)
+        dpr = max(1.0, self.devicePixelRatioF())
+        px = max(s, int(round(s * dpr)))
+        out = QPixmap(px, px)
         out.fill(Qt.GlobalColor.transparent)
-        scaled = pix.scaled(s, s, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        scaled = pix.scaled(px, px, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        scaled.setDevicePixelRatio(1.0)
         p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        p.drawPixmap((s - scaled.width()) // 2, (s - scaled.height()) // 2, scaled)
+        dx = (px - scaled.width()) * 0.5
+        dy = (px - scaled.height()) * 0.5
+        clip = QPainterPath()
+        r = 8.0 * dpr
+        clip.addRoundedRect(QRectF(dx, dy, float(scaled.width()), float(scaled.height())), r, r)
+        p.setClipPath(clip)
+        p.drawPixmap(QRectF(dx, dy, float(scaled.width()), float(scaled.height())), scaled, QRectF(scaled.rect()))
         p.end()
+        out.setDevicePixelRatio(dpr)
         return QIcon(out)
 
     def set_images(self, paths: list[str], current_path: str | None = None) -> None:

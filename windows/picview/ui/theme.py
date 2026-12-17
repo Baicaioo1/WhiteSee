@@ -6,8 +6,8 @@ from functools import lru_cache
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QByteArray, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QLineF, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 # Crisp 24x24 pixel-grid-aligned Lucide / SF-Symbols-inspired vector paths
@@ -31,7 +31,7 @@ _ICON_PATHS: dict[str, str] = {
     "trash": '<line x1="4" y1="6" x2="20" y2="6"/><path d="M18 6l-1 13a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 6"/><line x1="10" y1="10.5" x2="10" y2="16.5"/><line x1="14" y1="10.5" x2="14" y2="16.5"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
     "fullscreen": '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
     "exit_fullscreen": '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
-    "settings": '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/><circle cx="12" cy="12" r="7.4" stroke-dasharray="3.2 2.7"/>',
+    "settings": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
     "folder": '<path d="M21 19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2z"/>',
     "image": '<rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.6"/><polyline points="21 15 16 10 5 21"/>',
     "play": '<polygon points="7 5 19 12 7 19 7 5"/>',
@@ -59,6 +59,8 @@ _ICON_PATHS: dict[str, str] = {
     "volume_on": '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
     "volume_off": '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>',
     "update": '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+    "film": '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="8" x2="7" y2="8"/><line x1="2" y1="16" x2="7" y2="16"/><line x1="17" y1="8" x2="22" y2="8"/><line x1="17" y1="16" x2="22" y2="16"/>',
+    "check": '<polyline points="20 6 9 17 4 12"/>',
 }
 
 # Keep Python references alive so C++ QIcon never outlives Python QIconEngine wrapper
@@ -118,7 +120,7 @@ def get_icon(name: str, color: str = "#F1F5F9", size: int = 18) -> QIcon:
     paths = _ICON_PATHS.get(name, _ICON_PATHS["image"])
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
-        f'fill="none" color="{color}" stroke="{color}" stroke-width="1.95" '
+        f'fill="none" color="{color}" stroke="{color}" stroke-width="1.8" '
         f'stroke-linecap="round" stroke-linejoin="round">'
         f"{paths}</svg>"
     ).encode("utf-8")
@@ -199,26 +201,26 @@ QWidget {
 }
 
 QToolTip {
-    background-color: rgba(24, 26, 32, 240);
+    background-color: rgba(14, 15, 20, 240);
     color: #F3F4F6;
-    border: 1px solid rgba(255, 255, 255, 30);
-    border-radius: 7px;
-    padding: 5px 9px;
+    border: 1px solid rgba(255, 255, 255, 32);
+    border-radius: 8px;
+    padding: 5px 10px;
     font-size: 12px;
 }
 
 QMenu {
-    background-color: rgba(26, 28, 35, 244);
-    border: 1px solid rgba(255, 255, 255, 28);
+    background-color: rgba(15, 16, 21, 242);
+    border: 1px solid rgba(255, 255, 255, 30);
     border-radius: 10px;
-    padding: 6px;
+    padding: 5px;
 }
 
 QMenu::item {
-    padding: 7px 26px 7px 12px;
+    padding: 6px 26px 6px 12px;
     border-radius: 6px;
     color: #E6E8EC;
-    font-size: 13px;
+    font-size: 12.5px;
 }
 
 QMenu::item:selected {
@@ -226,9 +228,20 @@ QMenu::item:selected {
     color: #FFFFFF;
 }
 
+QMenu::item:disabled {
+    color: rgba(148, 163, 184, 145);
+    background-color: transparent;
+}
+
+QMenu::right-arrow {
+    width: 10px;
+    height: 10px;
+    margin-right: 6px;
+}
+
 QMenu::separator {
     height: 1px;
-    background: rgba(255, 255, 255, 20);
+    background: rgba(255, 255, 255, 22);
     margin: 5px 8px;
 }
 
@@ -313,12 +326,87 @@ QSlider::handle:horizontal {
 """
 
 
-def make_glass_panel_style(radius: int = 14, alpha: int = 208) -> str:
+def make_glass_panel_style(radius: int = 14, alpha: int = 184) -> str:
     return (
-        f"background-color: rgba(24, 26, 33, {alpha});"
-        f"border: 1px solid rgba(255, 255, 255, 24);"
+        f"background-color: rgba(12, 13, 17, {alpha});"
+        f"border: 1px solid rgba(255, 255, 255, 28);"
         f"border-radius: {radius}px;"
     )
+
+
+def paint_frosted_panel(
+    widget,
+    painter: QPainter,
+    radius: float = 14.0,
+    tint: QColor | None = None,
+    border_alpha: int = 34,
+    circle: bool = False,
+    edge_mode: str = "all",
+) -> None:
+    """Paint crisp anti-aliased obsidian frosted glass sampling the window's blurred canvas backdrop."""
+    w = float(widget.width())
+    h = float(widget.height())
+    if w <= 1.0 or h <= 1.0:
+        return
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    path = QPainterPath()
+    if circle:
+        side = max(1.0, min(w, h) - 1.0)
+        sq = QRectF((w - side) * 0.5, (h - side) * 0.5, side, side)
+        path.addEllipse(sq)
+    elif radius > 0.0 and edge_mode == "all":
+        rect_f = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        path.addRoundedRect(rect_f, float(radius), float(radius))
+    else:
+        path.addRect(QRectF(0.0, 0.0, w, h))
+
+    win = widget.window() if hasattr(widget, "window") else None
+    if win is not None and hasattr(win, "get_blurred_backdrop"):
+        backdrop = win.get_blurred_backdrop()
+        canvas = getattr(win, "canvas", None)
+        if (
+            backdrop is not None
+            and not backdrop.isNull()
+            and canvas is not None
+            and canvas.width() > 0
+            and canvas.height() > 0
+        ):
+            tl = canvas.mapFrom(widget, QPoint(0, 0))
+            sx = backdrop.width() / float(canvas.width())
+            sy = backdrop.height() / float(canvas.height())
+            src = QRectF(tl.x() * sx, tl.y() * sy, w * sx, h * sy)
+            painter.save()
+            painter.setClipPath(path)
+            painter.drawPixmap(QRectF(0.0, 0.0, w, h), backdrop, src)
+            painter.restore()
+
+    fill_col = tint if tint is not None else QColor(12, 13, 17, 168)
+    painter.fillPath(path, fill_col)
+
+    if h >= 16.0 and edge_mode == "all":
+        sheen = QLinearGradient(0.0, 0.0, 0.0, min(h * 0.35, 16.0))
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 18))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillPath(path, sheen)
+
+    if border_alpha > 0:
+        pen = QPen(QColor(255, 255, 255, border_alpha), 1.0)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if edge_mode == "bottom":
+            painter.drawLine(QLineF(0.0, h - 0.5, w, h - 0.5))
+        elif edge_mode == "top":
+            painter.drawLine(QLineF(0.0, 0.5, w, 0.5))
+        elif edge_mode == "left":
+            painter.drawLine(QLineF(0.5, 0.0, 0.5, h))
+        else:
+            painter.drawPath(path)
+
+    painter.restore()
 
 
 def make_icon_btn_style(radius: int = 8, active: bool = False, danger: bool = False) -> str:
