@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
+    QDir,
     QEasingCurve,
     QPoint,
     QPointF,
     QPropertyAnimation,
     QRect,
+    QStandardPaths,
     Qt,
     QTimer,
     QUrl,
@@ -32,12 +34,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialogButtonBox,
     QFileDialog,
+    QFileSystemModel,
     QGraphicsOpacityEffect,
     QInputDialog,
     QLineEdit,
+    QListView,
     QMenu,
     QMessageBox,
+    QTreeView,
     QWidget,
 )
 
@@ -815,15 +821,160 @@ class PicViewMainWindow(QWidget):
     # ------------------------------------------------------------------
     def open_file_dialog(self) -> None:
         start_dir = self._current_folder or str(Path.home() / "Pictures")
-        path, _ = QFileDialog.getOpenFileName(self, "打开图片", start_dir, build_file_dialog_filter())
+        if not os.path.isdir(start_dir):
+            start_dir = str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "打开图片或视频", start_dir, build_file_dialog_filter())
         if path:
             self.open_path(path)
 
+    def _create_folder_dialog(self, start_dir: str) -> tuple[QFileDialog, dict[str, str | None]]:
+        """Build a folder picker that also displays supported image/video files inside each folder.
+
+        Windows' native FOS_PICKFOLDERS dialog hides all files by OS design; using Qt's
+        directory dialog with ShowDirsOnly=False and our media filter lets users see
+        supported photos & videos inside folders while picking a folder (or double-clicking a file).
+        """
+        class _MediaFolderDialog(QFileDialog):
+            def accept(self) -> None:
+                self.done(QFileDialog.DialogCode.Accepted)
+
+        dlg = _MediaFolderDialog(self, "选择图片或视频文件夹", start_dir)
+        dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dlg.setOption(QFileDialog.Option.HideNameFilterDetails, True)
+        dlg.setFileMode(QFileDialog.FileMode.Directory)
+        dlg.setOption(QFileDialog.Option.ShowDirsOnly, False)
+        dlg.setNameFilter(build_file_dialog_filter())
+        dlg.setViewMode(QFileDialog.ViewMode.Detail)
+        dlg.setLabelText(QFileDialog.DialogLabel.LookIn, "位置：")
+        dlg.setLabelText(QFileDialog.DialogLabel.FileName, "文件夹：")
+        dlg.setLabelText(QFileDialog.DialogLabel.FileType, "显示格式：")
+        dlg.setLabelText(QFileDialog.DialogLabel.Accept, "选择文件夹")
+        dlg.setLabelText(QFileDialog.DialogLabel.Reject, "取消")
+        dlg.resize(860, 560)
+
+        # Populate sidebar with common Windows folders + drives for quick navigation.
+        sidebar: list[QUrl] = []
+        seen_paths: set[str] = set()
+        for loc in (
+            QStandardPaths.StandardLocation.DesktopLocation,
+            QStandardPaths.StandardLocation.PicturesLocation,
+            QStandardPaths.StandardLocation.DownloadLocation,
+            QStandardPaths.StandardLocation.MoviesLocation,
+            QStandardPaths.StandardLocation.DocumentsLocation,
+            QStandardPaths.StandardLocation.HomeLocation,
+        ):
+            p = QStandardPaths.writableLocation(loc)
+            if p and os.path.isdir(p):
+                norm_p = os.path.normcase(os.path.normpath(p))
+                if norm_p not in seen_paths:
+                    seen_paths.add(norm_p)
+                    sidebar.append(QUrl.fromLocalFile(p))
+        for drive in QDir.drives():
+            dp = drive.absoluteFilePath()
+            norm_d = os.path.normcase(os.path.normpath(dp))
+            if norm_d not in seen_paths:
+                seen_paths.add(norm_d)
+                sidebar.append(QUrl.fromLocalFile(dp))
+        if sidebar:
+            dlg.setSidebarUrls(sidebar)
+
+        # Hide unsupported clutter files so only folders and supported media appear.
+        fs_model = dlg.findChild(QFileSystemModel)
+        if fs_model is not None:
+            fs_model.setNameFilterDisables(False)
+
+        picked: dict[str, str | None] = {"file": None}
+        bbox = dlg.findChild(QDialogButtonBox, "buttonBox")
+        ok_btn = bbox.button(QDialogButtonBox.StandardButton.Open) if bbox is not None else None
+
+        def _ensure_accept_enabled() -> None:
+            if ok_btn is not None:
+                ok_btn.setEnabled(True)
+
+        def _on_item_double_clicked(index) -> None:
+            if not index.isValid():
+                return
+            model = index.model()
+            src_index = index
+            if hasattr(model, "mapToSource"):
+                src_index = model.mapToSource(index)
+                model = model.sourceModel()
+            if isinstance(model, QFileSystemModel):
+                fp = model.filePath(src_index)
+                if fp and os.path.isfile(fp) and is_supported_image(fp):
+                    picked["file"] = fp
+                    dlg.accept()
+
+        for view in (dlg.findChild(QListView, "listView"), dlg.findChild(QTreeView, "treeView")):
+            if view is not None:
+                view.doubleClicked.connect(_on_item_double_clicked)
+
+        # Keep "选择文件夹" enabled even when the user clicks a visible media file in the list.
+        def _on_current_changed(path: str) -> None:
+            if path and os.path.isfile(path):
+                edit = dlg.findChild(QLineEdit, "fileNameEdit")
+                if edit is not None:
+                    edit.setText(dlg.directory().absolutePath())
+                QTimer.singleShot(0, _ensure_accept_enabled)
+
+        dlg.currentChanged.connect(_on_current_changed)
+        dlg.directoryEntered.connect(lambda _d: QTimer.singleShot(0, _ensure_accept_enabled))
+
+        dlg.setStyleSheet(
+            """
+            QFileDialog, QDialog { background: #16181E; color: #EAECEF; }
+            QLabel { color: #CBD5E1; background: transparent; }
+            QLineEdit, QComboBox {
+                background: #20232C; color: #F1F5F9;
+                border: 1px solid rgba(255,255,255,30); border-radius: 6px; padding: 4px 8px;
+            }
+            QComboBox QAbstractItemView {
+                background: #1E212A; color: #F1F5F9;
+                selection-background-color: #0A84FF; selection-color: #FFFFFF;
+            }
+            QTreeView, QListView {
+                background: #12141A; color: #EAECEF;
+                border: 1px solid rgba(255,255,255,22); border-radius: 6px;
+                alternate-background-color: #161922;
+            }
+            QTreeView::item:selected, QListView::item:selected {
+                background: rgba(10, 132, 255, 160); color: #FFFFFF;
+            }
+            QHeaderView::section {
+                background: #1B1E27; color: #94A3B8;
+                border: none; border-bottom: 1px solid rgba(255,255,255,18);
+                padding: 4px 8px;
+            }
+            QPushButton {
+                background: #252934; color: #F1F5F9;
+                border: 1px solid rgba(255,255,255,26); border-radius: 6px; padding: 5px 14px;
+            }
+            QPushButton:hover { background: #2F3545; }
+            QPushButton:default { background: #0A84FF; border: none; color: #FFFFFF; }
+            QPushButton:default:hover { background: #1E90FF; }
+            QToolButton {
+                background: transparent; border: none; border-radius: 5px; padding: 3px;
+            }
+            QToolButton:hover { background: rgba(255,255,255,20); }
+            """
+        )
+        return dlg, picked
+
     def open_folder_dialog(self) -> None:
         start_dir = self._current_folder or str(Path.home() / "Pictures")
-        folder = QFileDialog.getExistingDirectory(self, "选择图片文件夹", start_dir)
-        if folder:
-            self.open_path(folder)
+        if not os.path.isdir(start_dir):
+            start_dir = str(Path.home())
+        dlg, picked = self._create_folder_dialog(start_dir)
+        if dlg.exec() == QFileDialog.DialogCode.Accepted:
+            if picked["file"]:
+                self.open_path(picked["file"])
+                return
+            selected = dlg.selectedFiles()
+            target = next((p for p in selected if os.path.isdir(p)), "")
+            if not target:
+                target = dlg.directory().absolutePath()
+            if target:
+                self.open_path(target)
 
     def _open_initial_fast(self, path: str) -> None:
         """Synchronously decode and stage initial CLI image BEFORE window.show() so Frame 1 shows the photo directly."""
@@ -946,12 +1097,21 @@ class PicViewMainWindow(QWidget):
                 descending=self._cfg.sort_descending,
             )
             if not self._image_list:
-                self.show_toast("该文件夹内没有找到支持的图片")
+                self.show_toast("该文件夹内没有找到支持的图片或视频（若在子文件夹中可开启包含子文件夹）")
                 return
-            if self._filmstrip is not None:
+            self.canvas.welcome.hide()
+            if self._is_gallery_visible():
+                self.toggle_gallery(False)
+            if self._cfg.show_filmstrip:
+                self.filmstrip.set_images(self._image_list, 0)
+                if not self._cfg.auto_hide_ui:
+                    self.filmstrip.show()
+            elif self._filmstrip is not None:
                 self._filmstrip.set_images(self._image_list, 0)
             if self._gallery is not None:
                 self._gallery.set_images(self._image_list, self._image_list[0])
+            self._cfg_mgr.add_recent(self._image_list[0])
+            self._update_nav_button_visibility()
             self.goto_index(0)
             return
 
