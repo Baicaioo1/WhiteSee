@@ -91,71 +91,87 @@ class EmptyWelcomeWidget(QWidget):
         sub.setStyleSheet("font-size: 13px; color: rgba(230, 232, 236, 155); line-height: 1.5; background: transparent;")
         c_lay.addWidget(sub)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(10)
-        btn_row.setContentsMargins(0, 10, 0, 4)
+        open_row = QHBoxLayout()
+        open_row.setContentsMargins(0, 12, 0, 2)
+        open_row.addStretch(1)
 
-        btn_open = QPushButton("打开图片")
-        btn_open.setIcon(get_icon("image", "#FFFFFF", 16))
+        btn_open = QPushButton(" 打开图片")
+        btn_open.setIcon(get_icon("image", "#FFFFFF", 17))
+        btn_open.setIconSize(QSize(17, 17))
         btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_open.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_open.setMinimumWidth(216)
         btn_open.setStyleSheet(
             """
             QPushButton {
                 background: #0A84FF;
                 color: #FFFFFF;
                 border: none;
-                border-radius: 9px;
-                padding: 9px 18px;
-                font-size: 13px;
-                font-weight: 500;
+                border-radius: 10px;
+                padding: 10px 26px;
+                font-size: 14px;
+                font-weight: 600;
             }
             QPushButton:hover { background: #1E90FF; }
             QPushButton:pressed { background: #0070E0; }
             """
         )
         btn_open.clicked.connect(self.open_file_clicked.emit)
+        open_row.addWidget(btn_open)
+        open_row.addStretch(1)
+        c_lay.addLayout(open_row)
 
-        btn_folder = QPushButton("打开文件夹")
-        btn_folder.setIcon(get_icon("folder", "#EAECEF", 16))
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(8)
+        sub_row.setContentsMargins(0, 6, 0, 4)
+        sub_row.addStretch(1)
+
+        btn_folder = QPushButton(" 打开文件夹")
+        btn_folder.setIcon(get_icon("folder", "#CBD5E1", 14))
+        btn_folder.setIconSize(QSize(14, 14))
         btn_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_folder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_folder.setStyleSheet(
             """
             QPushButton {
-                background: rgba(255, 255, 255, 20);
-                color: #EAECEF;
-                border: 1px solid rgba(255, 255, 255, 24);
-                border-radius: 9px;
-                padding: 9px 16px;
-                font-size: 13px;
+                background: rgba(255, 255, 255, 14);
+                color: rgba(226, 232, 240, 215);
+                border: 1px solid rgba(255, 255, 255, 22);
+                border-radius: 8px;
+                padding: 6px 13px;
+                font-size: 12px;
+                font-weight: 500;
             }
-            QPushButton:hover { background: rgba(255, 255, 255, 32); }
+            QPushButton:hover { background: rgba(255, 255, 255, 26); color: #FFFFFF; }
             """
         )
         btn_folder.clicked.connect(self.open_folder_clicked.emit)
 
-        btn_row.addWidget(btn_open)
-        btn_row.addWidget(btn_folder)
-        c_lay.addLayout(btn_row)
-
         btn_assoc = QPushButton(" 关联图片格式 / 设为系统默认")
-        btn_assoc.setIcon(get_icon("window_mode", "#93C5FD", 15))
+        btn_assoc.setIcon(get_icon("window_mode", "#93C5FD", 14))
+        btn_assoc.setIconSize(QSize(14, 14))
         btn_assoc.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_assoc.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_assoc.setStyleSheet(
             """
             QPushButton {
-                background: rgba(10, 132, 255, 22);
+                background: rgba(10, 132, 255, 18);
                 color: #BFDBFE;
-                border: 1px solid rgba(10, 132, 255, 68);
+                border: 1px solid rgba(10, 132, 255, 56);
                 border-radius: 8px;
-                padding: 7px 14px;
+                padding: 6px 13px;
                 font-size: 12px;
                 font-weight: 500;
             }
-            QPushButton:hover { background: rgba(10, 132, 255, 58); color: #FFFFFF; }
+            QPushButton:hover { background: rgba(10, 132, 255, 48); color: #FFFFFF; }
             """
         )
         btn_assoc.clicked.connect(self.associate_clicked.emit)
-        c_lay.addWidget(btn_assoc)
+
+        sub_row.addWidget(btn_folder)
+        sub_row.addWidget(btn_assoc)
+        sub_row.addStretch(1)
+        c_lay.addLayout(sub_row)
 
         hint = QLabel("提示：按 Ctrl+V 可直接粘贴剪贴板截图，按 P 可贴图置顶")
         hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -215,6 +231,7 @@ class EmptyWelcomeWidget(QWidget):
         hdr_row.addStretch(1)
 
         btn_clr = QPushButton("清空")
+        btn_clr.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_clr.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clr.setStyleSheet(
             """
@@ -232,6 +249,7 @@ class EmptyWelcomeWidget(QWidget):
         for p in existing:
             name = os.path.basename(p)
             btn = QPushButton(f"  {name}")
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(p)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(

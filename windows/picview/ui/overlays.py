@@ -48,6 +48,7 @@ class IconButton(QPushButton):
         self._active = False
         self.setFixedSize(size, size)
         self.setIconSize(QSize(icon_px, icon_px))
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tooltip)
         self.set_active(False)
@@ -106,6 +107,7 @@ class FloatingTitleBar(QWidget):
         self.btn_logo.setIcon(get_app_icon(24))
         self.btn_logo.setIconSize(QSize(20, 20))
         self.btn_logo.setFixedSize(28, 28)
+        self.btn_logo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_logo.setToolTip("打开图片 (Ctrl+O)")
         self.btn_logo.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_logo.setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; } QPushButton:hover { background: rgba(255,255,255,18); }")
@@ -513,6 +515,7 @@ class EdgeNavButton(QPushButton):
         self._hovered = False
         self._pressed = False
         self.setFixedSize(44, 44)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("上一张 (←)" if direction == "prev" else "下一张 (→)")
         self.setStyleSheet("QPushButton { background: transparent; border: none; }")

@@ -285,28 +285,32 @@ class GalleryView(QWidget):
         else:
             self._visible_paths = list(self._all_paths)
 
-        self.grid.clear()
         self._path_to_row.clear()
         placeholder = self._make_placeholder()
-        sel_norm = os.path.normpath(select_path) if select_path else None
+        sel_norm = os.path.normcase(os.path.normpath(select_path)) if select_path else None
         sel_row = -1
 
-        for idx, p in enumerate(self._visible_paths):
-            norm = os.path.normpath(p)
-            self._path_to_row[norm] = idx
-            name = os.path.basename(p)
-            display = name if len(name) <= 22 else name[:19] + "…"
-            item = QListWidgetItem(placeholder, display)
-            item.setData(Qt.ItemDataRole.UserRole, norm)
-            item.setToolTip(p)
-            self.grid.addItem(item)
-            if sel_norm and norm == sel_norm:
-                sel_row = idx
+        self.grid.setUpdatesEnabled(False)
+        try:
+            self.grid.clear()
+            for idx, p in enumerate(self._visible_paths):
+                norm = os.path.normpath(p)
+                self._path_to_row[os.path.normcase(norm)] = idx
+                name = os.path.basename(p)
+                display = name if len(name) <= 22 else name[:19] + "…"
+                item = QListWidgetItem(placeholder, display)
+                item.setData(Qt.ItemDataRole.UserRole, norm)
+                item.setToolTip(p)
+                self.grid.addItem(item)
+                if sel_norm and os.path.normcase(norm) == sel_norm:
+                    sel_row = idx
 
-        self.lbl_count.setText(f"{len(self._visible_paths)} / {len(self._all_paths)} 张图片")
-        if sel_row >= 0:
-            self.grid.setCurrentRow(sel_row)
-            self.grid.scrollToItem(self.grid.item(sel_row), QListWidget.ScrollHint.PositionAtCenter)
+            self.lbl_count.setText(f"{len(self._visible_paths)} / {len(self._all_paths)} 张图片")
+            if sel_row >= 0:
+                self.grid.setCurrentRow(sel_row)
+                self.grid.scrollToItem(self.grid.item(sel_row), QListWidget.ScrollHint.PositionAtCenter)
+        finally:
+            self.grid.setUpdatesEnabled(True)
 
         self._request_visible_thumbs()
 
@@ -330,7 +334,7 @@ class GalleryView(QWidget):
                     item.setIcon(self._format_thumb(pix))
 
     def _on_thumb_ready(self, path: str, pix: QPixmap) -> None:
-        row = self._path_to_row.get(os.path.normpath(path))
+        row = self._path_to_row.get(os.path.normcase(os.path.normpath(path)))
         if row is not None and 0 <= row < self.grid.count():
             item = self.grid.item(row)
             if item:
