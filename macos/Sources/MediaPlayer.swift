@@ -360,7 +360,7 @@ private actor LivePreviewGenerator {
     private func ensureGenerator(for url: URL) -> AVAssetImageGenerator {
         if currentURL == url, let generator { return generator }
         generator?.cancelAllCGImageGeneration()
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        let asset = AVURLAsset(url: url)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 320, height: 200)
@@ -378,21 +378,23 @@ private actor LivePreviewGenerator {
     func frame(url: URL, at seconds: Double, duration: Double, exact: Bool) async -> CGImage? {
         guard seconds.isFinite else { return nil }
         let gen = ensureGenerator(for: url)
+        // Always use strictly bounded tolerance (NEVER .positiveInfinity on both sides, which lets AVFoundation return frame 0 for all times!).
+        let tolSec: Double
         if exact {
-            let tol = duration > 60 ? CMTime(seconds: 0.15, preferredTimescale: 600) : CMTime(value: 1, timescale: 24)
-            gen.requestedTimeToleranceBefore = tol
-            gen.requestedTimeToleranceAfter = tol
-        } else if duration > 12 {
-            // Keyframe-snapped decode: 3-10ms even near the end of 2-hour 4K videos.
-            gen.requestedTimeToleranceBefore = .positiveInfinity
-            gen.requestedTimeToleranceAfter = .positiveInfinity
+            tolSec = duration > 120 ? 0.20 : 0.04
         } else {
-            let tol = CMTime(seconds: 0.12, preferredTimescale: 600)
-            gen.requestedTimeToleranceBefore = tol
-            gen.requestedTimeToleranceAfter = tol
+            tolSec = min(1.5, max(0.08, duration * 0.008))
         }
+        let tol = CMTime(seconds: tolSec, preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = tol
+        gen.requestedTimeToleranceAfter = tol
         let safeSec = max(0, duration > 0.1 ? min(duration - 0.05, seconds) : seconds)
         let t = CMTime(seconds: safeSec, preferredTimescale: 600)
+        if let (cg, _) = try? await gen.image(at: t) { return cg }
+        // One bounded wider retry if the nearest GOP is sparse.
+        let retryTol = CMTime(seconds: min(4.0, max(0.5, duration * 0.03)), preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = retryTol
+        gen.requestedTimeToleranceAfter = retryTol
         if let (cg, _) = try? await gen.image(at: t) { return cg }
         return nil
     }
@@ -429,6 +431,7 @@ final class VideoPlaybackController: ObservableObject {
     private var isSeekInProgress = false
     private var chaseSeekTime: CMTime?
     private var chaseSeekExact = false
+    private var seekWatchdogTask: Task<Void, Never>?
     private let previewGenerator = LivePreviewGenerator()
 
     var currentFrame: Int {
@@ -442,14 +445,21 @@ final class VideoPlaybackController: ObservableObject {
     }
 
     private var maxSeekableSecond: Double {
-        guard duration > 0 else { return 0 }
+        var upper = duration > 0 ? duration : 0
+        if let ranges = player.currentItem?.seekableTimeRanges, let last = ranges.last?.timeRangeValue {
+            let end = CMTimeGetSeconds(CMTimeRangeGetEnd(last))
+            if end.isFinite && end > 0.1 {
+                upper = upper > 0 ? min(upper, end) : end
+            }
+        }
+        guard upper > 0 else { return 0 }
         let frameMargin = 1.0 / max(24, fps)
-        return max(0, duration - max(0.03, frameMargin))
+        return max(0, upper - max(0.05, frameMargin))
     }
 
     init() {
         player.actionAtItemEnd = .none
-        player.automaticallyWaitsToMinimizeStalling = false
+        player.automaticallyWaitsToMinimizeStalling = true
         let interval = CMTime(value: 1, timescale: 30)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             let sec = CMTimeGetSeconds(time)
@@ -496,6 +506,7 @@ final class VideoPlaybackController: ObservableObject {
         filmstripTask?.cancel(); filmstripTask = nil
         previewLoopTask?.cancel(); previewLoopTask = nil
         refinePreviewTask?.cancel(); refinePreviewTask = nil
+        seekWatchdogTask?.cancel(); seekWatchdogTask = nil
         pendingPreviewTarget = nil
         previewCache.removeAll()
         previewCacheOrder.removeAll()
@@ -515,22 +526,21 @@ final class VideoPlaybackController: ObservableObject {
         isPlaying = autoplay
         player.isMuted = isMuted
 
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 2.0
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, self.player.currentItem === item, !self.isScrubbing else { return }
                 await self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
                 if self.isPlaying {
-                    self.player.playImmediately(atRate: self.rate)
+                    self.player.rate = self.rate
                 }
             }
         }
         player.replaceCurrentItem(with: item)
         if autoplay {
-            player.playImmediately(atRate: rate)
+            player.rate = rate
         }
 
         let gen = previewGenerator
@@ -553,19 +563,18 @@ final class VideoPlaybackController: ObservableObject {
         filmstrip = Array(repeating: nil, count: count)
         filmstripTask?.cancel()
         filmstripTask = Task.detached(priority: .utility) { [weak self] in
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            let asset = AVURLAsset(url: url)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 140, height: 84)
-            if duration > 8 {
-                gen.requestedTimeToleranceBefore = .positiveInfinity
-                gen.requestedTimeToleranceAfter = .positiveInfinity
-            } else {
-                let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
-                gen.requestedTimeToleranceBefore = tol
-                gen.requestedTimeToleranceAfter = tol
-            }
-            let safeEnd = max(0.05, duration - 0.05)
+            // Keep per-slot tolerance strictly smaller than half a slot interval so every thumbnail is unique across the full duration.
+            let step = duration / Double(count)
+            let tolSec = min(2.0, max(0.08, step * 0.30))
+            let tol = CMTime(seconds: tolSec, preferredTimescale: 600)
+            gen.requestedTimeToleranceBefore = tol
+            gen.requestedTimeToleranceAfter = tol
+
+            let safeEnd = max(0.05, duration - 0.1)
             let times: [CMTime] = (0..<count).map { idx in
                 let frac = (Double(idx) + 0.5) / Double(count)
                 return CMTime(seconds: max(0, min(safeEnd, frac * duration)), preferredTimescale: 600)
@@ -595,6 +604,7 @@ final class VideoPlaybackController: ObservableObject {
         filmstripTask?.cancel(); filmstripTask = nil
         previewLoopTask?.cancel(); previewLoopTask = nil
         refinePreviewTask?.cancel(); refinePreviewTask = nil
+        seekWatchdogTask?.cancel(); seekWatchdogTask = nil
         pendingPreviewTarget = nil
         previewCache.removeAll()
         previewCacheOrder.removeAll()
@@ -622,7 +632,7 @@ final class VideoPlaybackController: ObservableObject {
         if player.rate > 0.01 {
             pause()
         } else {
-            player.playImmediately(atRate: rate)
+            player.rate = rate
             isPlaying = true
         }
     }
@@ -675,8 +685,18 @@ final class VideoPlaybackController: ObservableObject {
         requestScrubPreview(at: clamped, exact: false)
     }
 
+    private func armSeekWatchdog(token: UUID) {
+        seekWatchdogTask?.cancel()
+        seekWatchdogTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            guard let self, self.loadGeneration == token else { return }
+            self.isSeekInProgress = false
+        }
+    }
+
     private func runChaseSeek() {
         guard let target = chaseSeekTime else {
+            seekWatchdogTask?.cancel(); seekWatchdogTask = nil
             isSeekInProgress = false
             return
         }
@@ -684,25 +704,20 @@ final class VideoPlaybackController: ObservableObject {
         chaseSeekTime = nil
         isSeekInProgress = true
         let token = loadGeneration
-        let tolBefore: CMTime
-        let tolAfter: CMTime
-        if exact {
-            tolBefore = .zero
-            tolAfter = .zero
-        } else if duration > 15 {
-            // Keyframe-snapped seek during drag prevents VideoToolbox stalls on long videos.
-            tolBefore = .positiveInfinity
-            tolAfter = .positiveInfinity
-        } else {
-            tolBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
-            tolAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
-        }
-        player.seek(to: target, toleranceBefore: tolBefore, toleranceAfter: tolAfter) { [weak self] _ in
+        armSeekWatchdog(token: token)
+
+        // Strictly bounded tolerance: fast keyframe jump without ever allowing AVFoundation to stay at t=0.
+        let tolSec: Double = exact
+            ? (duration > 120 ? 0.25 : 0.0)
+            : min(0.8, max(0.05, duration * 0.004))
+        let tol = tolSec == 0 ? CMTime.zero : CMTime(seconds: tolSec, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == token else { return }
                 if self.chaseSeekTime != nil {
                     self.runChaseSeek()
                 } else {
+                    self.seekWatchdogTask?.cancel(); self.seekWatchdogTask = nil
                     self.isSeekInProgress = false
                 }
             }
@@ -719,12 +734,30 @@ final class VideoPlaybackController: ObservableObject {
         let token = loadGeneration
         chaseSeekTime = nil
         isSeekInProgress = true
-        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        armSeekWatchdog(token: token)
+        let tol = duration > 120 ? CMTime(seconds: 0.25, preferredTimescale: 600) : CMTime.zero
+        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == token else { return }
+                if !finished && !self.isScrubbing {
+                    let relaxed = CMTime(seconds: 1.5, preferredTimescale: 600)
+                    self.player.seek(to: cm, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.loadGeneration == token else { return }
+                            self.seekWatchdogTask?.cancel(); self.seekWatchdogTask = nil
+                            self.isSeekInProgress = false
+                            if resumePlaying && self.isLoaded {
+                                self.player.rate = self.rate
+                                self.isPlaying = true
+                            }
+                        }
+                    }
+                    return
+                }
+                self.seekWatchdogTask?.cancel(); self.seekWatchdogTask = nil
                 self.isSeekInProgress = false
                 if resumePlaying && self.isLoaded {
-                    self.player.playImmediately(atRate: self.rate)
+                    self.player.rate = self.rate
                     self.isPlaying = true
                 }
             }
@@ -868,6 +901,17 @@ final class VideoPlaybackController: ObservableObject {
         }
 
         if let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
+            if let timeRange = try? await videoTrack.load(.timeRange) {
+                let vidEnd = CMTimeGetSeconds(CMTimeRangeGetEnd(timeRange))
+                if vidEnd.isFinite && vidEnd > 0.5 {
+                    if info.duration <= 0 || info.duration > vidEnd + 1.5 {
+                        info.duration = vidEnd
+                        if info.fileSizeBytes > 0 {
+                            info.totalBitrateBps = Double(info.fileSizeBytes) * 8.0 / info.duration
+                        }
+                    }
+                }
+            }
             if let r = try? await videoTrack.load(.nominalFrameRate), r.isFinite, r > 0 {
                 info.fps = Double(r)
             }

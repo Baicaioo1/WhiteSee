@@ -230,11 +230,11 @@ struct ViewerRoot: View {
             WindowEdgeTracker(
                 hideWindowButtons: floating && !showTop,
                 isBottomVisible: reveal.visible == .bottom,
-                bottomTrigger: hasVideoBar ? 16 : 48
+                bottomTrigger: hasVideoBar ? 48 : 96
             ) { point, size in
                 updateEdgeNav(point: point, in: size)
                 guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, !scrubbingVideo, model.canvas?.isPanning != true else { return }
-                reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 16 : 48)
+                reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 48 : 96)
             }
         }
         // Extend top chrome cleanly behind the transparent titlebar in both docked and floating modes.

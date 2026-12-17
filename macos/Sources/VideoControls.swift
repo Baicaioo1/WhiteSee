@@ -183,15 +183,17 @@ private struct VideoScrubberView: View {
     @State private var scrubFraction: Double = 0
     @State private var hoverFraction: Double? = nil
     @State private var wasPlayingBeforeScrub = false
+    @State private var isPressing = false
+    @State private var pressStartFraction: Double = 0
 
     private var safeDuration: Double { max(0.05, player.duration) }
     private var displayedFraction: Double {
-        if scrubbing { return scrubFraction }
+        if isPressing || scrubbing { return scrubFraction }
         guard player.duration > 0 else { return 0 }
         return min(1, max(0, player.currentTime / player.duration))
     }
     private var previewFraction: Double? {
-        scrubbing ? scrubFraction : hoverFraction
+        (isPressing || scrubbing) ? scrubFraction : hoverFraction
     }
 
     var body: some View {
@@ -262,31 +264,42 @@ private struct VideoScrubberView: View {
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
                         let frac = min(1, max(0, Double(value.location.x / width)))
-                        let targetTime = frac * safeDuration
-                        if !scrubbing {
+                        if !isPressing {
+                            isPressing = true
+                            pressStartFraction = frac
+                            scrubFraction = frac
                             wasPlayingBeforeScrub = player.isPlaying
                             if model.livePhotoVideoURL != nil && !model.livePlaybackActive {
                                 model.activateLiveVideoPaused()
                             }
                             player.pause()
                             player.beginScrubbing()
-                            scrubFraction = frac
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                scrubbing = true
-                            }
                             onScrubbingChanged(true)
+                            player.seekScrubbing(to: frac * safeDuration)
                         } else {
-                            scrubFraction = frac
+                            // Expand into the stretched Apple Photos scrubber only once actual dragging begins,
+                            // so simple clicks jump cleanly to the clicked timestamp without width-shift coordinate drift.
+                            if !scrubbing && abs(value.translation.width) >= 4 {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    scrubbing = true
+                                }
+                            }
+                            if scrubbing {
+                                scrubFraction = frac
+                                player.seekScrubbing(to: frac * safeDuration)
+                            }
                         }
-                        player.seekScrubbing(to: targetTime)
                     }
                     .onEnded { value in
-                        let frac = min(1, max(0, Double(value.location.x / width)))
-                        let finalTime = frac * safeDuration
+                        let finalFrac = scrubbing ? min(1, max(0, Double(value.location.x / width))) : pressStartFraction
+                        let finalTime = finalFrac * safeDuration
                         let resume = wasPlayingBeforeScrub
-                        scrubFraction = frac
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            scrubbing = false
+                        isPressing = false
+                        scrubFraction = finalFrac
+                        if scrubbing {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                scrubbing = false
+                            }
                         }
                         onScrubbingChanged(false)
                         player.finishScrubbing(at: finalTime, resumePlaying: resume)

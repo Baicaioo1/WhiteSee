@@ -259,15 +259,14 @@ enum ImageEngine {
 
     static func baseImage(_ url: URL, page: Int = 0, maxDimension: Int? = nil) throws -> CGImage {
         if isVideo(url) {
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            let asset = AVURLAsset(url: url)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            // Snap to nearest keyframe so long 4K videos and thumbnail strips decode in milliseconds.
-            gen.requestedTimeToleranceBefore = .positiveInfinity
-            gen.requestedTimeToleranceAfter = .positiveInfinity
+            gen.requestedTimeToleranceBefore = CMTime(seconds: 1.0, preferredTimescale: 600)
+            gen.requestedTimeToleranceAfter = CMTime(seconds: 1.0, preferredTimescale: 600)
             let capped = min(maxDimension ?? 960, 960)
             if capped > 0 { gen.maximumSize = CGSize(width: capped, height: capped) }
-            let probeTimes = [CMTime.zero, CMTime(seconds: 0.2, preferredTimescale: 600)]
+            let probeTimes = [CMTime.zero, CMTime(seconds: 0.25, preferredTimescale: 600)]
             for t in probeTimes {
                 if let cg = try? gen.copyCGImage(at: t, actualTime: nil) { return cg }
             }
