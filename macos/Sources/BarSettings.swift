@@ -93,7 +93,7 @@ final class BarReveal: ObservableObject {
         }
     }
 
-    func track(_ point: CGPoint?, in size: CGSize, top: CGFloat, bottom: CGFloat, inspector: Bool, bottomTrigger: CGFloat = 48) {
+    func track(_ point: CGPoint?, in size: CGSize, top: CGFloat, bottom: CGFloat, inspector: Bool, bottomTrigger: CGFloat = 96) {
         guard resizing == nil else { return }
         guard let point else { scheduleHide(); return }
         let y = point.y, toBottom = size.height - y, toRight = size.width - point.x
@@ -108,7 +108,7 @@ final class BarReveal: ObservableObject {
 struct WindowEdgeTracker: NSViewRepresentable {
     let hideWindowButtons: Bool
     var isBottomVisible: Bool = false
-    var bottomTrigger: CGFloat = 48
+    var bottomTrigger: CGFloat = 96
     let onMove: (CGPoint?, CGSize) -> Void
 
     func makeNSView(context: Context) -> TrackingView { TrackingView() }
@@ -124,7 +124,7 @@ struct WindowEdgeTracker: NSViewRepresentable {
         var onMove: ((CGPoint?, CGSize) -> Void)?
         var hideButtons = false
         var isBottomVisible = false
-        var bottomTrigger: CGFloat = 48
+        var bottomTrigger: CGFloat = 96
         private var armedBottomFromInterior = false
         private var lastY: CGFloat?
         private var hiddenButtons: [NSButton] = []
@@ -155,7 +155,7 @@ struct WindowEdgeTracker: NSViewRepresentable {
             let point = convert(event.locationInWindow, from: nil)
             let toBottom = bounds.height - point.y
             lastY = point.y
-            let armThreshold = max(64, bottomTrigger + 16)
+            let armThreshold = bottomTrigger + 18
             if toBottom > armThreshold {
                 armedBottomFromInterior = true
                 onMove?(point, bounds.size)
@@ -172,13 +172,13 @@ struct WindowEdgeTracker: NSViewRepresentable {
             guard NSEvent.pressedMouseButtons == 0 else { return }
             let point = convert(event.locationInWindow, from: nil)
             let toBottom = bounds.height - point.y
-            let armThreshold = max(64, bottomTrigger + 16)
+            let armThreshold = bottomTrigger + 18
             if toBottom > armThreshold {
                 armedBottomFromInterior = true
             }
-            let movingDown = lastY.map { point.y > $0 } ?? false
+            let movingUp = lastY.map { point.y < $0 - 1.5 } ?? false
             lastY = point.y
-            if !isBottomVisible && toBottom <= bottomTrigger && !(armedBottomFromInterior && movingDown) {
+            if !isBottomVisible && toBottom <= bottomTrigger && (!armedBottomFromInterior || movingUp) {
                 return
             }
             onMove?(point, bounds.size)

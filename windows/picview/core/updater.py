@@ -21,9 +21,8 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 优化 macOS 长视频预览与进度条拖拽性能：采用关键帧追赶式定位、独立预览解码与流式胶片条，彻底解决长视频拉到后段卡死与缩略图延迟。\n"
-    "• 修复 macOS 固定缩略图与自动隐藏缩略图切换画面占比时出现白边的问题。\n"
-    "• 新增 macOS 按钮悬停功能注释气泡：鼠标停留在顶栏、底栏、视频栏及侧边按钮上时清晰提示功能与快捷键。"
+    "• 优化 macOS 下沿缩略图唤出灵敏度（图片区 96pt / 视频区 48pt），从 App 内自然下移即可轻松呼出，同时保持屏蔽程序坞向上滑入误触。\n"
+    "• 彻底修复 macOS 长视频后半段不显示、缩略图全部相同及点击后半段播不动的问题（改为严格有界的关键帧容差、视频轨真实时长校正、平滑缓冲恢复播放与单击/拖拽分离定位）。"
 )
 
 
