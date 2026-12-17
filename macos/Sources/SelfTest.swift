@@ -103,7 +103,70 @@ enum SelfTest {
         try CropTest.run(directory: dir)
         try TextRecognitionTest.run(directory: dir)
         try ViewerInteractionTest.run(directory: dir, image: base, file: png)
+        try runMediaAndWatchTests(directory: dir, image: base)
         print("OCR \(text)")
         print("ALL TESTS PASSED")
+    }
+
+    @MainActor private static func runMediaAndWatchTests(directory: URL, image: CGImage) throws {
+        // 1. Default openingMode is differentFolder
+        let suite = "local.baicai.yinglan.v1115-test." + UUID().uuidString
+        if let defaults = UserDefaults(suiteName: suite) {
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = ViewerSettings(defaults: defaults)
+            try check(settings.openingMode == "differentFolder", "Default openingMode opens a new window for different folders")
+        }
+
+        // 2. MediaKind titles and feature separation
+        try check(MediaKind.video.inspectorTitle == "视频信息" && !MediaKind.video.supportsImageEditing && !MediaKind.video.supportsOCR,
+                  "Video media kind exposes video inspector title and blocks image-only edits")
+        try check(MediaKind.livePhoto.inspectorTitle == "实况照片信息" && MediaKind.animatedImage.inspectorTitle == "动图信息" && MediaKind.document.inspectorTitle == "文档信息",
+                  "Each media kind uses its own inspector title")
+
+        // 3. Async video metadata & live folder sync tests
+        var outcome: Result<Void, Error>?
+        let task = Task {
+            do {
+                let watchDir = directory.appendingPathComponent("实时监听测试", isDirectory: true)
+                try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+                let first = watchDir.appendingPathComponent("a.png")
+                try ImageEngine.export(image, to: first, kind: .png)
+                let model = ViewerModel(imageLoader: ImageLoadService())
+                defer { model.cleanup() }
+                model.scan(watchDir, selected: first)
+                let canonicalFirst = first.standardizedFileURL.resolvingSymlinksInPath()
+                let waitLoaded = Date(timeIntervalSinceNow: 5)
+                while (model.busy || model.loadingImage || model.currentURL?.standardizedFileURL.resolvingSymlinksInPath() != canonicalFirst) && Date() < waitLoaded {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                let stableID = model.imageID
+                try check(model.items.count == 1 && model.mediaKind == .image, "Initial folder scan loads image and starts folder watcher")
+
+                // Add a new image while viewing the folder; FolderWatcher should sync it without reloading current photo.
+                let added = watchDir.appendingPathComponent("b.png")
+                try ImageEngine.export(image, to: added, kind: .png)
+                let waitSync = Date(timeIntervalSinceNow: 5)
+                while model.items.count < 2 && Date() < waitSync {
+                    try await Task.sleep(nanoseconds: 40_000_000)
+                }
+                try check(model.items.count == 2 && model.imageID == stableID && model.currentURL?.standardizedFileURL.resolvingSymlinksInPath() == canonicalFirst,
+                          "FolderWatcher adds newly created image without flickering current display")
+
+                // Generate a short MP4 and verify professional video metadata extraction
+                let mp4 = watchDir.appendingPathComponent("clip.mp4")
+                try await MediaConverter.imageToMP4(image: image, destination: mp4, durationSeconds: 1.0, maxEdge: 480)
+                let meta = await VideoPlaybackController.probeMetadata(url: mp4)
+                let (sections, _) = meta.detailSections(for: mp4)
+                try check(meta.width == 480 && meta.height == 320 && meta.duration >= 0.8 && !meta.videoCodec.isEmpty && sections.count >= 3,
+                          "Professional video metadata reports codec, dimensions, duration, and grouped sections")
+                outcome = .success(())
+            } catch {
+                outcome = .failure(error)
+            }
+        }
+        let deadline = Date(timeIntervalSinceNow: 25)
+        while outcome == nil && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        guard let outcome else { task.cancel(); throw ViewerError.message("Media & watch tests timed out") }
+        try outcome.get()
     }
 }

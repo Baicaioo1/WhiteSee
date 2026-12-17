@@ -111,6 +111,7 @@ final class ViewerModel: ObservableObject {
     @Published var isVideo = false
     @Published var livePhotoVideoURL: URL?
     @Published var livePlaybackActive = false
+    @Published var mediaKind: MediaKind = .none
     var isShowingVideoPlayer: Bool { isVideo || (livePhotoVideoURL != nil && livePlaybackActive) }
     enum FrameCaptureAction { case save, copy, pin }
     @Published var showSettings = false
@@ -159,15 +160,183 @@ final class ViewerModel: ObservableObject {
     private var cropToken = UUID()
     private var cropPreparation: Task<CGImage, Error>?
     private var cropScan: Task<CGRect?, Error>?
-    init(imageLoader: ImageLoadService = .shared) { self.imageLoader = imageLoader }
+    private let folderWatcher = FolderWatcher()
+    private var folderSyncTask: Task<Void, Never>?
+    private var liveMetadataTask: Task<Void, Never>?
+    nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
+
+    init(imageLoader: ImageLoadService = .shared) {
+        self.imageLoader = imageLoader
+        mediaPlayer.onMetadataReady = { [weak self] url, meta in
+            self?.applyVideoMetadata(meta, for: url)
+        }
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncFolderChanges()
+            }
+        }
+    }
+
+    deinit {
+        folderWatcher.stop()
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+        }
+    }
+
+    func cleanup() {
+        stopWatchingFolder()
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+            self.appActiveObserver = nil
+        }
+        liveMetadataTask?.cancel(); liveMetadataTask = nil
+        mediaPlayer.teardown()
+        clearAccessRequest()
+        cancelTrashConfirmation()
+        stopSlideshow()
+        cancelImageLoading()
+        canvas = nil
+    }
+
     var requestedURL: URL? { items.indices.contains(index) ? items[index] : nil }
     var currentURL: URL? { displayedURL }
     var hasImage: Bool { image != nil }
     var countLabel: String {
         if let displayedIndex, items.indices.contains(displayedIndex), items[displayedIndex] == displayedURL { return "\(displayedIndex + 1) / \(items.count)" }
-        return loadingImage ? "载入中…" : (hasImage ? "剪贴板图片" : "尚未打开图片")
+        return loadingImage ? "载入中…" : (hasImage ? "剪贴板图片" : "尚未打开文件")
     }
-    var pixelLabel: String { guard let cgImage else { return "" }; return "\(cgImage.width) × \(cgImage.height)" }
+    var pixelLabel: String {
+        if details.width > 0 && details.height > 0 { return "\(details.width) × \(details.height)" }
+        guard let cgImage else { return "" }
+        return "\(cgImage.width) × \(cgImage.height)"
+    }
+    var videoDetailLabel: String {
+        if !details.videoSummary.isEmpty { return details.videoSummary }
+        return pixelLabel
+    }
+
+    private func resolveMediaKind(details: ImageDetails, isVideo: Bool, liveURL: URL?, hasContent: Bool) -> MediaKind {
+        if isVideo { return .video }
+        if liveURL != nil { return .livePhoto }
+        if details.isAnimated { return .animatedImage }
+        if details.isDocument || details.pages > 1 { return .document }
+        return hasContent ? .image : .none
+    }
+
+    func applyVideoMetadata(_ meta: VideoMetadataInfo, for url: URL) {
+        let targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        if isVideo, displayedURL?.standardizedFileURL.resolvingSymlinksInPath().path == targetPath {
+            let (sections, flat) = meta.detailSections(for: url)
+            details.sections = sections
+            details.rows = flat
+            if meta.width > 0 && meta.height > 0 {
+                details.width = meta.width
+                details.height = meta.height
+            }
+            details.videoSummary = meta.shortSummary
+        } else if let liveURL = livePhotoVideoURL, liveURL.standardizedFileURL.resolvingSymlinksInPath().path == targetPath {
+            let section = meta.liveCompanionSection(for: liveURL)
+            if let existingIdx = details.sections.firstIndex(where: { $0.title == "实况视频轨" }) {
+                details.sections[existingIdx] = section
+            } else {
+                details.sections.append(section)
+            }
+            details.rows = details.sections.flatMap(\.rows)
+        }
+    }
+
+    func startWatchingFolder(_ folderURL: URL) {
+        folderWatcher.watch(folder: folderURL, recursive: recursive) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.syncFolderChanges()
+            }
+        }
+    }
+
+    func stopWatchingFolder() {
+        folderSyncTask?.cancel(); folderSyncTask = nil
+        folderWatcher.stop()
+    }
+
+    func syncFolderChanges() {
+        guard let folder, !busy, !exporting, !presentingFileAction, accessRequest == nil else { return }
+        let token = scanGeneration
+        let recursive = self.recursive, filter = extensionFilter, order = sortOrder, descending = self.descending
+        folderSyncTask?.cancel()
+        folderSyncTask = Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) {
+                Result { try ImageEngine.readableFiles(in: folder, recursive: recursive, filter: filter) }
+            }.value
+            guard !Task.isCancelled, let self, self.scanGeneration == token, self.folder == folder,
+                  !self.busy, !self.exporting, !self.presentingFileAction else { return }
+            guard case .success(let scanned) = outcome else { return }
+
+            let canonical: (URL) -> String = { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+            let oldSet = Set(self.items.map(canonical))
+            let newSet = Set(scanned.map(canonical))
+
+            if oldSet == newSet {
+                // Still check if a companion MOV arrived for the currently displayed still photo.
+                if !self.isVideo, self.livePhotoVideoURL == nil, let current = self.displayedURL,
+                   let live = LivePhotoDetector.companionVideo(for: current) {
+                    self.livePhotoVideoURL = live
+                    self.mediaKind = .livePhoto
+                    self.probeLiveMetadata(live)
+                }
+                return
+            }
+
+            let updated: [URL]
+            if order == .random {
+                let byPath = Dictionary(scanned.map { (canonical($0), $0) }, uniquingKeysWith: { first, _ in first })
+                let kept = self.items.compactMap { byPath[canonical($0)] }
+                let keptSet = Set(kept.map(canonical))
+                let added = scanned.filter { !keptSet.contains(canonical($0)) }
+                updated = kept + added
+            } else {
+                updated = order.sorted(scanned, descending: descending)
+            }
+
+            let current = self.displayedURL ?? self.requestedURL
+            let currentPath = current.map(canonical)
+            self.items = updated
+
+            if let currentPath, let newPos = updated.firstIndex(where: { canonical($0) == currentPath }) {
+                self.index = newPos
+                if self.displayedURL != nil {
+                    self.displayedIndex = newPos
+                }
+                if !self.isVideo, self.livePhotoVideoURL == nil,
+                   let live = LivePhotoDetector.companionVideo(for: updated[newPos]) {
+                    self.livePhotoVideoURL = live
+                    self.mediaKind = .livePhoto
+                    self.probeLiveMetadata(live)
+                }
+                if !self.loadingImage { self.preloadNeighbors() }
+            } else if updated.isEmpty {
+                self.cancelImageLoading()
+                self.index = 0
+                self.clearDisplayedFile()
+            } else {
+                self.index = min(max(0, self.index), updated.count - 1)
+                self.loadCurrent(resetEdits: true)
+            }
+        }
+    }
+
+    private func probeLiveMetadata(_ url: URL) {
+        liveMetadataTask?.cancel()
+        liveMetadataTask = Task { [weak self] in
+            let meta = await VideoPlaybackController.probeMetadata(url: url)
+            guard !Task.isCancelled, let self else { return }
+            self.applyVideoMetadata(meta, for: url)
+        }
+    }
 
     func openPanel(folderOnly: Bool = false) {
         let panel = NSOpenPanel()
@@ -193,23 +362,25 @@ final class ViewerModel: ObservableObject {
                 scan(first, selected: nil)
             }
             else {
-                if pinWhenReady { folder = nil; items = [first]; index = 0; loadCurrent(resetEdits: true) }
+                if pinWhenReady { stopWatchingFolder(); folder = nil; items = [first]; index = 0; loadCurrent(resetEdits: true) }
                 else { scan(first.deletingLastPathComponent(), selected: first, includeSelected: true) }
             }
         } else {
-            let supported = urls.filter(ImageEngine.isSupported)
-            guard !supported.isEmpty else { error = "所选文件中没有可读取的图片。"; return }
-            folder = nil; items = sortOrder.sorted(supported, descending: descending); index = 0; loadCurrent(resetEdits: true)
+            var seen = Set<String>()
+            let supported = urls.filter { ImageEngine.isSupported($0) && seen.insert($0.standardizedFileURL.resolvingSymlinksInPath().path).inserted }
+            guard !supported.isEmpty else { error = "所选文件中没有可读取的图片或视频。"; return }
+            stopWatchingFolder(); folder = nil; items = sortOrder.sorted(supported, descending: descending); index = 0; loadCurrent(resetEdits: true)
         }
     }
 
     func scan(_ folderURL: URL, selected: URL?, includeSelected: Bool = false, afterConfirmation: Bool = false) {
         clearAccessRequest()
         cancelImageLoading()
+        stopWatchingFolder()
         let token = UUID(); scanGeneration = token
         let recursive = self.recursive, filter = extensionFilter, order = sortOrder, descending = self.descending
         FolderAccessStore.shared.activateRememberedAccess(to: folderURL)
-        busy = true; busyText = "正在读取图片文件夹…"
+        busy = true; busyText = "正在读取文件夹…"
         Task {
             let outcome = await Task.detached(priority: .userInitiated) { Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: recursive, filter: filter), descending: descending) } }.value
             guard token == scanGeneration else { return }
@@ -237,9 +408,10 @@ final class ViewerModel: ObservableObject {
                 else { files.append(selected); files = order.sorted(files, descending: descending) }
             }
             self.folder = folderURL; self.items = files; self.index = selected.flatMap { files.firstIndex(of: $0) } ?? 0
+            self.startWatchingFolder(folderURL)
             if files.isEmpty {
-                image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); title = folderURL.lastPathComponent; imageID = UUID()
-                busy = false; notify("文件夹里没有符合筛选条件的图片")
+                image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); mediaKind = .none; title = folderURL.lastPathComponent; imageID = UUID()
+                busy = false; notify("文件夹里没有符合筛选条件的图片或视频")
             } else {
                 busy = false
                 if let url = requestedURL { requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation) }
@@ -309,6 +481,7 @@ final class ViewerModel: ObservableObject {
     }
 
     private func requestImage(_ url: URL, page targetPage: Int, edits targetEdits: [ImageEdit], resetView: Bool, afterConfirmation: Bool = false) {
+        liveMetadataTask?.cancel(); liveMetadataTask = nil
         mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
         if accessRequest?.image != url { clearAccessRequest() }
         if pendingPin != url { pendingPin = nil }
@@ -345,10 +518,12 @@ final class ViewerModel: ObservableObject {
                 let vid = ImageEngine.isVideo(url)
                 let live = vid ? nil : LivePhotoDetector.companionVideo(for: url)
                 self.isVideo = vid; self.livePhotoVideoURL = live; self.livePlaybackActive = false
+                self.mediaKind = self.resolveMediaKind(details: result.details, isVideo: vid, liveURL: live, hasContent: true)
                 if vid {
+                    if self.inspector == .text { self.inspector = nil }
                     self.mediaPlayer.load(url: url, autoplay: true)
                 } else if let live {
-                    self.details.rows.append(("实况视频", live.lastPathComponent))
+                    self.probeLiveMetadata(live)
                 }
                 if resetView { self.zoom = nil; self.cropping = false; self.cropRect = nil }
                 self.imageID = UUID(); self.finishImageLoading()
@@ -356,17 +531,15 @@ final class ViewerModel: ObservableObject {
                 if resetView { self.applyDefaultViewMode() }
                 if self.pendingPin == url {
                     self.pendingPin = nil
-                    self.pin()
-                    self.window?.close()
-                    return
+                    if !vid { self.pin(); self.window?.close(); return }
                 }
-                self.prepareImageText()
+                if !vid { self.prepareImageText() }
                 self.preloadNeighbors()
             } catch {
                 guard let self, token == self.generation, !Task.isCancelled else { return }
                 self.finishImageLoading()
                 if error is CancellationError { return }
-                self.image = nil; self.cgImage = nil; self.memoryImage = nil
+                self.image = nil; self.cgImage = nil; self.memoryImage = nil; self.mediaKind = .none
                 self.displayedURL = url; self.displayedIndex = self.items.firstIndex(of: url); self.page = targetPage; self.edits = []
                 self.cancelTextRecognition(); self.title = url.lastPathComponent; self.details = ImageDetails(); self.imageID = UUID()
                 self.updateWindowTitle(); self.window?.representedURL = url
@@ -413,7 +586,9 @@ final class ViewerModel: ObservableObject {
     }
 
     func loadMemory(_ cg: CGImage, name: String) {
-        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
+        stopWatchingFolder()
+        liveMetadataTask?.cancel(); liveMetadataTask = nil
+        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false; mediaKind = .image
         clearAccessRequest(); incomingAccess = nil; pendingPin = nil
         cancelImageLoading(); displayedURL = nil; displayedIndex = nil; requestedPage = 0
         generation = UUID(); scanGeneration = UUID(); ocrGeneration = UUID(); stopSlideshow()
@@ -421,6 +596,13 @@ final class ViewerModel: ObservableObject {
         cgImage = cg; image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)); title = name; imageID = UUID(); zoom = nil
         cancelTextRecognition(); busy = false; window?.representedURL = nil; updateWindowTitle()
         prepareImageText()
+    }
+
+    func stepPage(_ delta: Int) {
+        guard details.pages > 1, let url = requestedURL ?? displayedURL else { return }
+        let target = page + delta
+        guard (0..<details.pages).contains(target) else { return }
+        requestImage(url, page: target, edits: [], resetView: true)
     }
 
     func navigate(_ delta: Int) {
@@ -439,37 +621,60 @@ final class ViewerModel: ObservableObject {
         switch action {
         case .next: navigate(1)
         case .previous: navigate(-1)
-        case .zoomIn: stepZoom(by: 1.25)
-        case .zoomOut: stepZoom(by: 1 / 1.25)
-        case .fit: fitMode = "fit"; zoom = nil
-        case .actual: setZoom(1)
+        case .zoomIn: if mediaKind != .video { stepZoom(by: 1.25) }
+        case .zoomOut: if mediaKind != .video { stepZoom(by: 1 / 1.25) }
+        case .fit: if mediaKind != .video { fitMode = "fit"; zoom = nil }
+        case .actual: if mediaKind != .video { setZoom(1) }
         case .fullscreen: window?.toggleFullScreen(nil)
         case .immersive:
             if autoHidingBars { barsPinned.toggle() } else { immersive.toggle() }
         case .gallery: showGallery.toggle()
         case .info: inspector = inspector == .info ? nil : .info
-        case .ocr: toggleTextSelection()
-        case .pin: pin()
-        case .crop: cropping ? cancelCrop() : beginCrop()
-        case .rotate: addEdit(.rotate)
-        case .flip: addEdit(.flipHorizontal)
+        case .ocr:
+            guard mediaKind.supportsOCR else { notify("视频不支持原图选字，可先截帧后识别"); return }
+            exitLivePlaybackIfNeeded()
+            toggleTextSelection()
+        case .pin:
+            if mediaKind == .video { captureVideoFrame(.pin) } else { pin() }
+        case .crop:
+            guard mediaKind.supportsImageEditing else { notify("视频不支持图片裁剪"); return }
+            exitLivePlaybackIfNeeded()
+            cropping ? cancelCrop() : beginCrop()
+        case .rotate:
+            guard mediaKind.supportsImageEditing else { notify("视频不支持图片旋转"); return }
+            exitLivePlaybackIfNeeded()
+            addEdit(.rotate)
+        case .flip:
+            guard mediaKind.supportsImageEditing else { notify("视频不支持图片翻转"); return }
+            exitLivePlaybackIfNeeded()
+            addEdit(.flipHorizontal)
         case .slideshow: playing ? stopSlideshow() : startSlideshow()
         }
     }
 
+    private func exitLivePlaybackIfNeeded() {
+        if livePlaybackActive {
+            livePlaybackActive = false
+            mediaPlayer.stop()
+        }
+    }
+
     private func stepZoom(by factor: CGFloat) {
+        guard factor.isFinite, factor > 0 else { return }
         if let canvas, canvas.currentPixelZoom != nil {
             canvas.zoom(by: factor, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
         } else { zoom = min(40, max(0.01, effectiveZoom * factor)) }
     }
     func setZoom(_ value: CGFloat) {
-        if let canvas, let current = canvas.currentPixelZoom {
+        guard value.isFinite, value > 0 else { return }
+        if let canvas, let current = canvas.currentPixelZoom, current.isFinite, current > 0 {
             canvas.zoom(by: value / current, at: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
             if zoom == nil { zoom = min(40, max(0.01, value)) }
         } else { zoom = min(40, max(0.01, value)) }
     }
     func applyDefaultViewMode() {
-        guard let image, let window, let screen = window.screen ?? NSScreen.main else { return }
+        guard let image, image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0,
+              let window, let screen = window.screen ?? NSScreen.main else { return }
         let mode = WindowMode(rawValue: ViewerSettings.shared.windowMode) ?? .fixedStretch
         let changed = lastWindowMode != mode
         lastWindowMode = mode
@@ -479,7 +684,7 @@ final class ViewerModel: ObservableObject {
             if window.frame.width < 800 || window.frame.height < 530 { window.setContentSize(NSSize(width: max(800, window.frame.width), height: max(530, window.frame.height))) }
             if changed, window.styleMask.contains(.fullScreen) { immersive = false; window.toggleFullScreen(nil) }
         }
-        let retina = window.backingScaleFactor
+        let retina = max(1, window.backingScaleFactor)
         switch mode {
         case .fixedFit: fitMode = "small"; zoom = nil
         case .fixedStretch: fitMode = "fit"; zoom = nil
@@ -493,14 +698,16 @@ final class ViewerModel: ObservableObject {
             immersive = true; showGallery = false; window.minSize = NSSize(width: 220, height: 180)
             let available = screen.visibleFrame.insetBy(dx: 45, dy: 45)
             let limit = mode == .fixedArea ? CGSize(width: min(900, available.width), height: min(650, available.height)) : available.size
-            var scale = min(limit.width / image.size.width, limit.height / image.size.height)
+            var scale = min(max(1, limit.width) / image.size.width, max(1, limit.height) / image.size.height)
             if mode == .windowFit || mode == .windowActual { scale = min(scale, 1 / retina) }
+            guard scale.isFinite, scale > 0 else { return }
             let size = NSSize(width: max(220, image.size.width * scale + 36), height: max(180, image.size.height * scale + 36))
             window.setContentSize(size); window.center(); fitMode = "fit"; zoom = mode == .windowActual ? 1 : nil
         }
     }
     func addEdit(_ edit: ImageEdit) {
-        guard cgImage != nil, !loadingImage else { return }
+        guard mediaKind.supportsImageEditing, cgImage != nil, !loadingImage else { return }
+        exitLivePlaybackIfNeeded()
         edits.append(edit); cancelCrop(); cancelTextRecognition()
         rerender()
     }
@@ -512,26 +719,28 @@ final class ViewerModel: ObservableObject {
             catch { self.error = error.localizedDescription }
         }
     }
-    func undo() { guard !edits.isEmpty, !loadingImage else { return }; cancelCrop(); edits.removeLast(); rerender() }
-    func resetEdits() { guard !loadingImage else { return }; cancelCrop(); edits = []; rerender() }
+    func undo() { guard mediaKind.supportsImageEditing, !edits.isEmpty, !loadingImage else { return }; cancelCrop(); edits.removeLast(); rerender() }
+    func resetEdits() { guard mediaKind.supportsImageEditing, !loadingImage else { return }; cancelCrop(); edits = []; rerender() }
 
     var cropPixels: CGRect { CropGeometry.pixels(cropRect ?? CropGeometry.unit, size: cropPixelSize) }
     var cropRatio: CGFloat? {
         let value: CGFloat
         switch cropAspect {
         case .free: return nil
-        case .original: value = cropPixelSize.width / max(1, cropPixelSize.height)
+        case .original: value = max(1, cropPixelSize.width) / max(1, cropPixelSize.height)
         case .square: value = 1
         case .fourThree: value = 4.0 / 3
         case .threeTwo: value = 3.0 / 2
         case .wide: value = 16.0 / 9
         case .portrait: value = 9.0 / 16
-        case .custom: value = cropCustomRatio.width / cropCustomRatio.height
+        case .custom: value = max(0.001, cropCustomRatio.width) / max(0.001, cropCustomRatio.height)
         }
+        guard value.isFinite, value > 0 else { return nil }
         return cropAspectFlipped ? 1 / value : value
     }
     func beginCrop() {
-        guard let cg = cgImage, !loadingImage, !busy, !exporting else { return }
+        guard mediaKind.supportsImageEditing, let cg = cgImage, !loadingImage, !busy, !exporting else { return }
+        exitLivePlaybackIfNeeded()
         cancelCrop(); stopSlideshow()
         cropping = true; cropRect = CropGeometry.unit; cropPixelSize = CGSize(width: cg.width, height: cg.height)
         cropAspect = .free; cropAspectFlipped = false; cropCustomRatio = CGSize(width: 1, height: 1); cropPadding = 0; cropNotice = nil
@@ -647,17 +856,22 @@ final class ViewerModel: ObservableObject {
     }
 
     func beginTextSelection() {
-        guard hasImage, !loadingImage else { return }
+        guard mediaKind.supportsOCR, hasImage, !loadingImage else { return }
+        exitLivePlaybackIfNeeded()
         cancelCrop(); stopSlideshow(); textSelectionEnabled = true
         if ocrImageID != imageID && !recognizing { recognize() }
     }
-    func showTextPanel() { beginTextSelection(); inspector = .text }
+    func showTextPanel() {
+        guard mediaKind.supportsOCR else { return }
+        beginTextSelection(); inspector = .text
+    }
     func toggleTextSelection() {
+        guard mediaKind.supportsOCR else { return }
         if textSelectionEnabled { textSelectionEnabled = false; cancelTextRecognition() }
         else { beginTextSelection() }
     }
     func prepareImageText() {
-        guard textSelectionEnabled, canvas?.window != nil, !loadingImage, !cropping, !recognizing, ocrImageID != imageID else { return }
+        guard mediaKind.supportsOCR, !isShowingVideoPlayer, textSelectionEnabled, canvas?.window != nil, !loadingImage, !cropping, !recognizing, ocrImageID != imageID else { return }
         recognize(automatically: true)
     }
 
@@ -668,7 +882,7 @@ final class ViewerModel: ObservableObject {
     }
 
     func recognize(automatically: Bool = false) {
-        guard let cg = cgImage, !loadingImage else { return }
+        guard mediaKind.supportsOCR, let cg = cgImage, !loadingImage else { return }
         cancelTextRecognition()
         let token = UUID(), identity = imageID; ocrGeneration = token; recognizing = true
         let operation = TextRecognitionOperation(); ocrOperation = operation
@@ -699,7 +913,12 @@ final class ViewerModel: ObservableObject {
     }
 
     func extractSubject() {
-        guard let cg = cgImage, !loadingImage else { return }; busy = true; busyText = "正在提取主体…"
+        guard mediaKind.supportsSubjectExtraction, let cg = cgImage, !loadingImage else {
+            if mediaKind == .video { notify("视频不支持直接提取主体，请先截帧") }
+            return
+        }
+        exitLivePlaybackIfNeeded()
+        busy = true; busyText = "正在提取主体…"
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try ImageEngine.extractSubject(cg) }.value
@@ -770,6 +989,9 @@ final class ViewerModel: ObservableObject {
         if displayedURL == url {
             displayedURL = destination; displayedIndex = position; title = name
             details.rows = details.rows.map { $0.0 == "文件" ? ($0.0, name) : $0 }
+            details.sections = details.sections.map { section in
+                DetailSection(title: section.title, rows: section.rows.map { $0.0 == "文件" ? ($0.0, name) : $0 })
+            }
             updateWindowTitle(); window?.representedURL = destination
         }
         if restartLoad { requestImage(destination, page: pendingPage, edits: displayedURL == destination ? edits : [], resetView: displayedURL != destination) }
@@ -832,7 +1054,8 @@ final class ViewerModel: ObservableObject {
     }
 
     private func clearDisplayedFile() {
-        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false
+        liveMetadataTask?.cancel(); liveMetadataTask = nil
+        mediaPlayer.stop(); isVideo = false; livePhotoVideoURL = nil; livePlaybackActive = false; mediaKind = .none
         cancelCrop()
         displayedURL = nil; displayedIndex = nil; image = nil; cgImage = nil; memoryImage = nil
         details = ImageDetails(); title = "WhiteSee"; edits = []; page = 0; zoom = nil; cropping = false; cropRect = nil
@@ -863,10 +1086,10 @@ final class ViewerModel: ObservableObject {
     }
 
     func batchExport(kind: ExportKind, quality: Double, maxLength: Int) {
+        let urls = items.filter { !ImageEngine.isVideo($0) }
+        guard !urls.isEmpty else { error = "当前列表中没有可批量转换的图片（视频请在播放栏单独转换）。"; return }
         let panel = NSOpenPanel(); panel.title = "选择批量导出的目标文件夹"; panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let output = panel.url else { return }
-        let urls = items
-        guard !urls.isEmpty else { return }
         exporting = true; batchProgress = "准备处理 \(urls.count) 张图片…"
         Task {
             var failures: [String] = []
@@ -933,7 +1156,9 @@ final class ViewerModel: ObservableObject {
                     AppCoordinator.shared.pinImage(nsImg, title: "\(title) · 截帧")
                     notify("已将当前画面帧贴图置顶")
                 case .save:
-                    let folder = currentURL?.deletingLastPathComponent() ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first!
+                    let folder = currentURL?.deletingLastPathComponent()
+                        ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+                        ?? FileManager.default.homeDirectoryForCurrentUser
                     let stem = currentURL?.deletingPathExtension().lastPathComponent ?? title
                     let dest = ImageEngine.uniqueURL(in: folder, stem: "\(stem)-帧\(mediaPlayer.currentFrame)", ext: "png")
                     try ImageEngine.export(finalCG, to: dest, kind: .png)
@@ -943,6 +1168,35 @@ final class ViewerModel: ObservableObject {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    func videoContextMenu() -> NSMenu {
+        let menu = NSMenu(); menu.autoenablesItems = false
+        let target = VideoContextMenuTarget.shared(for: self)
+        let playItem = NSMenuItem(title: mediaPlayer.isPlaying ? "暂停播放" : "播放视频", action: #selector(VideoContextMenuTarget.togglePlay), keyEquivalent: "")
+        playItem.target = target
+        menu.addItem(playItem)
+        menu.addItem(.separator())
+        let saveFrame = NSMenuItem(title: "保存当前帧为 PNG…", action: #selector(VideoContextMenuTarget.saveFrame), keyEquivalent: "")
+        let copyFrame = NSMenuItem(title: "复制当前帧到剪贴板", action: #selector(VideoContextMenuTarget.copyFrame), keyEquivalent: "")
+        let pinFrame = NSMenuItem(title: "将当前帧贴图置顶", action: #selector(VideoContextMenuTarget.pinFrame), keyEquivalent: "")
+        let convertItem = NSMenuItem(title: mediaKind == .livePhoto ? "实况转换与导出…" : "视频转换与截帧…", action: #selector(VideoContextMenuTarget.openConvert), keyEquivalent: "")
+        let infoItem = NSMenuItem(title: mediaKind.inspectorTitle, action: #selector(VideoContextMenuTarget.toggleInfo), keyEquivalent: "")
+        for item in [saveFrame, copyFrame, pinFrame, convertItem, infoItem] {
+            item.target = target
+            menu.addItem(item)
+        }
+        if let url = currentURL {
+            menu.addItem(.separator())
+            let revealItem = NSMenuItem(title: "在访达中显示", action: #selector(VideoContextMenuTarget.revealCurrent), keyEquivalent: "")
+            let renameItem = NSMenuItem(title: "重命名…", action: #selector(VideoContextMenuTarget.renameCurrent), keyEquivalent: "")
+            let trashItem = NSMenuItem(title: "移到废纸篓…", action: #selector(VideoContextMenuTarget.trashCurrent), keyEquivalent: "")
+            revealItem.target = target
+            renameItem.target = target; renameItem.isEnabled = canManageFile(url)
+            trashItem.target = target; trashItem.isEnabled = canManageFile(url)
+            menu.addItem(revealItem); menu.addItem(renameItem); menu.addItem(trashItem)
+        }
+        return menu
     }
 
     private func resolveExportCGImage(preferVideoFrame: Bool = true) async throws -> CGImage {
@@ -1054,4 +1308,25 @@ final class ViewerModel: ObservableObject {
         else if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
         else { window?.performClose(nil) }
     }
+}
+
+@MainActor
+private final class VideoContextMenuTarget: NSObject {
+    private static var active = VideoContextMenuTarget()
+    private weak var model: ViewerModel?
+
+    static func shared(for model: ViewerModel) -> VideoContextMenuTarget {
+        active.model = model
+        return active
+    }
+
+    @objc func togglePlay() { model?.mediaPlayer.togglePlay() }
+    @objc func saveFrame() { model?.captureVideoFrame(.save) }
+    @objc func copyFrame() { model?.captureVideoFrame(.copy) }
+    @objc func pinFrame() { model?.captureVideoFrame(.pin) }
+    @objc func openConvert() { model?.showExport = true }
+    @objc func toggleInfo() { model?.perform(.info) }
+    @objc func revealCurrent() { model?.reveal() }
+    @objc func renameCurrent() { model?.rename() }
+    @objc func trashCurrent() { model?.trash() }
 }

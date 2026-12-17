@@ -80,17 +80,19 @@ enum CropGeometry {
     /// Returns bounds in bottom-left pixel coordinates. Only alpha == 0 is discarded.
     static func alphaBounds(_ image: CGImage, isCancelled: () -> Bool = { false }) throws -> CGRect? {
         let width = image.width, height = image.height
+        guard width > 0, height > 0 else { return nil }
         if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return CGRect(x: 0, y: 0, width: width, height: height) }
         var minX = width, minY = height, maxX = -1, maxY = -1
         // Floating-point alpha also preserves faint 16-bit PNG shadows. Scan bounded strips.
         let rows = min(64, height)
         var buffer = [Float](repeating: 0, count: width * rows * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? CGColorSpaceCreateDeviceRGB()
         try buffer.withUnsafeMutableBytes { bytes in
             for start in stride(from: 0, to: height, by: rows) {
                 if isCancelled() { throw CancellationError() }
                 let count = min(rows, height - start)
                 guard let strip = image.cropping(to: CGRect(x: 0, y: start, width: width, height: count)),
-                      let context = CGContext(data: bytes.baseAddress, width: width, height: count, bitsPerComponent: 32, bytesPerRow: width * 16, space: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, bitmapInfo: CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ViewerError.message("无法读取图片透明通道。") }
+                      let context = CGContext(data: bytes.baseAddress, width: width, height: count, bitsPerComponent: 32, bytesPerRow: width * 16, space: colorSpace, bitmapInfo: CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ViewerError.message("无法读取图片透明通道。") }
                 context.clear(CGRect(x: 0, y: 0, width: width, height: count))
                 context.interpolationQuality = .none
                 context.draw(strip, in: CGRect(x: 0, y: 0, width: width, height: count))

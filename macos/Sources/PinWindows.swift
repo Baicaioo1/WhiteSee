@@ -41,13 +41,20 @@ final class PinnedImageView: NSView {
     override func mouseDown(with event: NSEvent) { if event.clickCount == 2 { closePin() } else { window?.performDrag(with: event) } }
     override func scrollWheel(with event: NSEvent) {
         guard let window else { return }
-        let factor = exp(event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.005 : 0.06))
         let frame = window.frame
+        guard frame.width > 1, frame.height > 1 else { return }
+        let rawDelta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.005 : 0.06)
+        let factor = exp(min(4, max(-4, rawDelta)))
+        guard factor.isFinite, factor > 0 else { return }
         let width = min(2500, max(70, frame.width * factor)), height = width * frame.height / frame.width
         window.setFrame(NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height), display: true)
     }
     override func magnify(with event: NSEvent) {
-        guard let window else { return }; let rect = window.frame; let factor = min(2, max(0.5, 1 + event.magnification))
+        guard let window else { return }
+        let rect = window.frame
+        guard rect.width > 1, rect.height > 1 else { return }
+        let factor = min(2, max(0.5, 1 + event.magnification))
+        guard factor.isFinite, factor > 0 else { return }
         let width = min(2500, max(70, rect.width * factor)), height = width * rect.height / rect.width
         window.setFrame(NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height), display: true)
     }

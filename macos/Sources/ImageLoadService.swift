@@ -185,10 +185,12 @@ final class ImageLoadService: @unchecked Sendable {
         let factor = ["heic", "heif", "avif", "exr", "hdr"].contains(key.url.pathExtension.lowercased()) ? 2 : 1
         guard !overflow, raw <= memoryLimit / factor else { return }
         let cost = raw * factor
-        for old in Array(entries.keys) where old.url == key.url && old.page == key.page { bytes -= entries.removeValue(forKey: old)!.cost }
+        for old in Array(entries.keys) where old.url == key.url && old.page == key.page {
+            if let removed = entries.removeValue(forKey: old) { bytes = max(0, bytes - removed.cost) }
+        }
         while !entries.isEmpty && (bytes + cost > memoryLimit || entries.count >= countLimit) {
-            let oldest = entries.min { $0.value.use < $1.value.use }!.key
-            bytes -= entries.removeValue(forKey: oldest)!.cost
+            guard let oldest = entries.min(by: { $0.value.use < $1.value.use })?.key else { break }
+            if let removed = entries.removeValue(forKey: oldest) { bytes = max(0, bytes - removed.cost) }
         }
         clock &+= 1; entries[key] = Entry(image: image, cost: cost, use: clock); bytes += cost
     }

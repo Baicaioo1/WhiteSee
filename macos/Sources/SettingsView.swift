@@ -52,33 +52,48 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings: ViewerSettings
-    @State private var selection: SettingsCategory?
+    @State private var category: SettingsCategory
+    @State private var hoveredCategory: SettingsCategory?
     @StateObject private var associations = FileAssociations()
 
     init(model: ViewerModel, settings: ViewerSettings = .shared, category: SettingsCategory = .appearance) {
         self.model = model
         self.settings = settings
-        _selection = State(initialValue: category)
+        _category = State(initialValue: category)
     }
 
-    private var category: SettingsCategory { selection ?? .appearance }
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.5" }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.5" }
+    private var isLight: Bool { settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light) }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Label("设置", systemImage: "gearshape").font(.title2.bold()).padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 16)
-                List(selection: $selection) {
-                    ForEach(SettingsCategory.allCases) { item in
-                        Label(item.title, systemImage: item.symbol)
-                            .font(.system(size: 13))
-                            .padding(.vertical, 6)
-                            .tag(item)
+                Label("设置", systemImage: "gearshape")
+                    .font(.title2.bold())
+                    .padding(.horizontal, 18)
+                    .padding(.top, 22)
+                    .padding(.bottom, 14)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(SettingsCategory.allCases) { item in
+                            sidebarRow(item)
+                        }
                     }
-                }.listStyle(.sidebar).disabled(associations.applying)
-                Text("WhiteSee \(version)").font(.caption).foregroundStyle(.secondary).padding(20)
-            }.frame(width: 196).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                }
+                Spacer(minLength: 4)
+                Text("WhiteSee \(version)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+            }
+            .frame(width: 204)
+            .background(isLight ? Color.black.opacity(0.03) : Color(red: 0.030, green: 0.033, blue: 0.043))
+
             Divider()
+
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -86,7 +101,10 @@ struct SettingsView: View {
                         Text(category.subtitle).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    Button("完成") { model.showSettings = false }.keyboardShortcut(.defaultAction).disabled(associations.applying)
+                    Button("完成") {
+                        associations.cancelApplying()
+                        model.showSettings = false
+                    }.keyboardShortcut(.defaultAction)
                 }.padding(24)
                 Divider()
                 if category == .associations {
@@ -101,13 +119,51 @@ struct SettingsView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 790, height: 650)
-        .interactiveDismissDisabled(associations.applying)
+        .onDisappear { associations.cancelApplying() }
         .background(
-            (settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light))
+            isLight
                 ? Color(nsColor: .windowBackgroundColor)
                 : Color(red: 0.042, green: 0.045, blue: 0.056)
         )
         .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
+    }
+
+    private func sidebarRow(_ item: SettingsCategory) -> some View {
+        let selected = category == item
+        let hovered = hoveredCategory == item
+        return Button {
+            if category == .associations && item != .associations {
+                associations.cancelApplying()
+            }
+            category = item
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                Text(item.title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? .primary : .primary.opacity(0.86))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(
+                        selected
+                            ? Color.accentColor.opacity(isLight ? 0.16 : 0.24)
+                            : (hovered ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .onHover { over in
+            hoveredCategory = over ? item : (hoveredCategory == item ? nil : hoveredCategory)
+        }
     }
 
     @ViewBuilder private var categoryContent: some View {
@@ -166,9 +222,16 @@ struct SettingsView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             GroupBox("窗口与打开方式") {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     Picker("默认浏览布局", selection: $settings.windowMode) { ForEach(WindowMode.allCases) { Text($0.rawValue).tag($0.rawValue) } }
-                    Picker("打开方式", selection: $settings.openingMode) { Text("单窗口").tag("single"); Text("多窗口").tag("multiple"); Text("直接贴图").tag("pin") }
+                    Picker("打开方式", selection: $settings.openingMode) {
+                        Text("不同文件夹新建窗口（推荐）").tag("differentFolder")
+                        Text("单窗口（始终替换当前）").tag("single")
+                        Text("多窗口（每张图新建窗口）").tag("multiple")
+                        Text("直接贴图").tag("pin")
+                    }
+                    Text("默认「不同文件夹新建窗口」：同文件夹图片复用当前窗口，打开其他文件夹的图片时自动新建一个 WhiteSee 窗口。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             GroupBox("鼠标操作") {

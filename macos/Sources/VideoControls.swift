@@ -1,13 +1,14 @@
+import AppKit
 import SwiftUI
 
 struct VideoControls: View {
     @ObservedObject var model: ViewerModel
     @ObservedObject var player: VideoPlaybackController
+    var onScrubbingChanged: (Bool) -> Void = { _ in }
     @State private var scrubbing = false
-    @State private var scrubValue: Double = 0
 
     private func formatTime(_ seconds: Double) -> String {
-        let s = max(0, seconds)
+        let s = seconds.isFinite ? max(0, seconds) : 0
         let m = Int(s / 60)
         let rem = s.truncatingRemainder(dividingBy: 60)
         return String(format: "%02d:%05.2f", m, rem)
@@ -30,105 +31,117 @@ struct VideoControls: View {
                 .help("播放 / 切换实况动态画面 (Space)")
             }
 
-            Group {
-                stepButton("-5s", help: "后退 5 秒") { ensureLiveActiveAnd { player.stepSeconds(-5) } }
-                stepButton("-1s", help: "后退 1 秒 (Shift+←)") { ensureLiveActiveAnd { player.stepSeconds(-1) } }
-                stepButton("-1帧", help: "上一帧 ([)") { ensureLiveActiveAnd { player.stepFrames(-1) } }
-                Button {
-                    if model.livePhotoVideoURL != nil && !model.livePlaybackActive {
-                        model.toggleLivePlayback()
-                    } else {
-                        player.togglePlay()
-                    }
-                } label: {
-                    Image(systemName: (model.isShowingVideoPlayer && player.isPlaying) ? "pause.fill" : "play.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 28, height: 26)
-                        .background(.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+            if !scrubbing {
+                Group {
+                    stepButton("-5s", help: "后退 5 秒") { ensureLiveActiveAnd { player.stepSeconds(-5) } }
+                    stepButton("-1s", help: "后退 1 秒 (Shift+←)") { ensureLiveActiveAnd { player.stepSeconds(-1) } }
+                    stepButton("-1帧", help: "上一帧 ([)") { ensureLiveActiveAnd { player.stepFrames(-1) } }
                 }
-                .buttonStyle(.plain)
-                .help("播放 / 暂停 (Space)")
-                stepButton("+1帧", help: "下一帧 (])") { ensureLiveActiveAnd { player.stepFrames(1) } }
-                stepButton("+1s", help: "前进 1 秒 (Shift+→)") { ensureLiveActiveAnd { player.stepSeconds(1) } }
-                stepButton("+5s", help: "前进 5 秒") { ensureLiveActiveAnd { player.stepSeconds(5) } }
+                .transition(.opacity)
             }
 
-            Slider(
-                value: Binding(
-                    get: { scrubbing ? scrubValue : player.currentTime },
-                    set: { val in
-                        scrubValue = val
-                        ensureLiveActiveAnd { player.seek(to: val) }
-                    }
-                ),
-                in: 0...max(0.05, player.duration),
-                onEditingChanged: { editing in scrubbing = editing }
+            Button {
+                if model.livePhotoVideoURL != nil && !model.livePlaybackActive {
+                    model.toggleLivePlayback()
+                } else {
+                    player.togglePlay()
+                }
+            } label: {
+                Image(systemName: (model.isShowingVideoPlayer && player.isPlaying) ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 26)
+                    .background(.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .help("播放 / 暂停 (Space)")
+
+            if !scrubbing {
+                Group {
+                    stepButton("+1帧", help: "下一帧 (])") { ensureLiveActiveAnd { player.stepFrames(1) } }
+                    stepButton("+1s", help: "前进 1 秒 (Shift+→)") { ensureLiveActiveAnd { player.stepSeconds(1) } }
+                    stepButton("+5s", help: "前进 5 秒") { ensureLiveActiveAnd { player.stepSeconds(5) } }
+                }
+                .transition(.opacity)
+            }
+
+            VideoScrubberView(
+                model: model,
+                player: player,
+                scrubbing: $scrubbing,
+                formatTime: formatTime,
+                onScrubbingChanged: onScrubbingChanged
             )
-            .frame(minWidth: 110)
+            .frame(minWidth: scrubbing ? 380 : 155, maxWidth: .infinity)
 
             Text("\(formatTime(player.currentTime)) / \(formatTime(player.duration)) · 帧 \(player.currentFrame)/\(player.totalFrames)")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .fixedSize()
 
-            Menu {
-                ForEach([Float(0.5), 1.0, 1.5, 2.0], id: \.self) { r in
-                    Button("\(String(format: "%g", r))x") { player.setRate(r) }
+            if !scrubbing {
+                Group {
+                    Menu {
+                        ForEach([Float(0.5), 1.0, 1.5, 2.0], id: \.self) { r in
+                            Button("\(String(format: "%g", r))x") { player.setRate(r) }
+                        }
+                    } label: {
+                        Text("\(String(format: "%g", player.rate))x")
+                            .font(.system(size: 11, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("播放倍速")
+
+                    Button {
+                        player.toggleMute()
+                    } label: {
+                        Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 12))
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help(player.isMuted ? "取消静音" : "静音")
+
+                    Menu {
+                        Button("保存当前帧为 PNG…") { model.captureVideoFrame(.save) }
+                        Button("复制当前帧到剪贴板") { model.captureVideoFrame(.copy) }
+                        Button("将当前帧贴图置顶") { model.captureVideoFrame(.pin) }
+                    } label: {
+                        Label("截帧", systemImage: "camera.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(.white)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7))
+                    } primaryAction: {
+                        model.captureVideoFrame(.save)
+                    }
+                    .fixedSize()
+                    .help("截取当前画面帧（直接点击保存，下拉可复制或贴图）")
+
+                    Button {
+                        model.showExport = true
+                    } label: {
+                        Text("转换")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                    .help("转换视频或实况为 GIF / MP4 / 帧图")
                 }
-            } label: {
-                Text("\(String(format: "%g", player.rate))x")
-                    .font(.system(size: 11, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .transition(.opacity)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("播放倍速")
-
-            Button {
-                player.toggleMute()
-            } label: {
-                Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 12))
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .help(player.isMuted ? "取消静音" : "静音")
-
-            Menu {
-                Button("保存当前帧为 PNG…") { model.captureVideoFrame(.save) }
-                Button("复制当前帧到剪贴板") { model.captureVideoFrame(.copy) }
-                Button("将当前帧贴图置顶") { model.captureVideoFrame(.pin) }
-            } label: {
-                Label("截帧", systemImage: "camera.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .foregroundStyle(.white)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7))
-            } primaryAction: {
-                model.captureVideoFrame(.save)
-            }
-            .fixedSize()
-            .help("截取当前画面帧（直接点击保存，下拉可复制或贴图）")
-
-            Button {
-                model.showExport = true
-            } label: {
-                Text("转换")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
-            }
-            .buttonStyle(.plain)
-            .help("转换视频或实况为 GIF / MP4 / 帧图")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, scrubbing ? 9 : 7)
         .whiteseeGlass(cornerRadius: 14, bordered: true)
-        .frame(maxWidth: 820)
+        .frame(maxWidth: scrubbing ? 1060 : 880)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: scrubbing)
     }
 
     private func stepButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
@@ -148,5 +161,186 @@ struct VideoControls: View {
             model.activateLiveVideoPaused()
         }
         work()
+    }
+}
+
+/// Apple Photos-style filmstrip scrubber: stretches wider & taller while dragging
+/// for fine-grained control and shows a live floating thumbnail preview above the playhead.
+private struct VideoScrubberView: View {
+    @ObservedObject var model: ViewerModel
+    @ObservedObject var player: VideoPlaybackController
+    @Binding var scrubbing: Bool
+    let formatTime: (Double) -> String
+    let onScrubbingChanged: (Bool) -> Void
+
+    @State private var scrubFraction: Double = 0
+    @State private var hoverFraction: Double? = nil
+    @State private var wasPlayingBeforeScrub = false
+
+    private var safeDuration: Double { max(0.05, player.duration) }
+    private var displayedFraction: Double {
+        if scrubbing { return scrubFraction }
+        guard player.duration > 0 else { return 0 }
+        return min(1, max(0, player.currentTime / player.duration))
+    }
+    private var previewFraction: Double? {
+        scrubbing ? scrubFraction : hoverFraction
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let height: CGFloat = scrubbing ? 44 : 26
+            let playheadX = CGFloat(displayedFraction) * width
+
+            ZStack(alignment: .leading) {
+                // Filmstrip thumbnail strip
+                HStack(spacing: 0) {
+                    if !player.filmstrip.isEmpty {
+                        ForEach(Array(player.filmstrip.enumerated()), id: \.offset) { _, thumb in
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: width / CGFloat(player.filmstrip.count), height: height)
+                                .clipped()
+                        }
+                    } else {
+                        Rectangle().fill(Color.primary.opacity(0.12))
+                    }
+                }
+                .frame(width: width, height: height)
+                .overlay {
+                    // Subtle dimming on unplayed region right of playhead
+                    HStack(spacing: 0) {
+                        Color.clear.frame(width: playheadX)
+                        Color.black.opacity(scrubbing ? 0.28 : 0.42)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: scrubbing ? 8 : 6))
+                .overlay {
+                    RoundedRectangle(cornerRadius: scrubbing ? 8 : 6)
+                        .strokeBorder(
+                            scrubbing ? Color.white.opacity(0.65) : Color.white.opacity(0.18),
+                            lineWidth: scrubbing ? 1.5 : 1
+                        )
+                }
+
+                // Hover hairline indicator
+                if let hoverFrac = hoverFraction, !scrubbing {
+                    Capsule()
+                        .fill(Color.white.opacity(0.65))
+                        .frame(width: 1.5, height: height - 4)
+                        .offset(x: max(1, min(width - 2, CGFloat(hoverFrac) * width - 0.75)))
+                        .allowsHitTesting(false)
+                }
+
+                // Crisp Apple Photos vertical playhead bar
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: scrubbing ? 3.5 : 2.5, height: height + (scrubbing ? 6 : 2))
+                    .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
+                    .offset(x: max(0, min(width - (scrubbing ? 3.5 : 2.5), playheadX - (scrubbing ? 1.75 : 1.25))))
+                    .allowsHitTesting(false)
+            }
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        let frac = min(1, max(0, Double(value.location.x / width)))
+                        let targetTime = frac * safeDuration
+                        if !scrubbing {
+                            wasPlayingBeforeScrub = player.isPlaying
+                            if model.livePhotoVideoURL != nil && !model.livePlaybackActive {
+                                model.activateLiveVideoPaused()
+                            }
+                            player.pause()
+                            player.beginScrubbing()
+                            scrubFraction = frac
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                scrubbing = true
+                            }
+                            onScrubbingChanged(true)
+                        } else {
+                            scrubFraction = frac
+                        }
+                        player.seekScrubbing(to: targetTime)
+                    }
+                    .onEnded { value in
+                        let frac = min(1, max(0, Double(value.location.x / width)))
+                        let finalTime = frac * safeDuration
+                        let resume = wasPlayingBeforeScrub
+                        scrubFraction = frac
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            scrubbing = false
+                        }
+                        onScrubbingChanged(false)
+                        player.finishScrubbing(at: finalTime, resumePlaying: resume)
+                    }
+            )
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    let frac = min(1, max(0, Double(location.x / width)))
+                    hoverFraction = frac
+                    if !scrubbing && player.duration > 0 {
+                        player.requestScrubPreview(at: frac * safeDuration, exact: false)
+                    }
+                case .ended:
+                    hoverFraction = nil
+                    if !scrubbing {
+                        player.clearScrubPreview()
+                    }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let frac = previewFraction, player.duration > 0 {
+                    let previewTime = frac * safeDuration
+                    let previewFrame = min(player.totalFrames, max(1, Int((previewTime * max(1, player.fps)).rounded()) + 1))
+                    let cardW: CGFloat = scrubbing ? 196 : 164
+                    let cardH: CGFloat = scrubbing ? 118 : 98
+                    let rawX = CGFloat(frac) * width - cardW / 2
+                    let clampedX = min(max(0, rawX), max(0, width - cardW))
+                    let previewImg = player.scrubPreview ?? player.filmstripFallback(at: previewTime)
+
+                    ZStack(alignment: .bottom) {
+                        Color(red: 0.05, green: 0.055, blue: 0.07)
+                        if let img = previewImg {
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: cardW, height: cardH)
+                        } else {
+                            Image(systemName: "film")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 5) {
+                            Text(formatTime(previewTime))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            Text("· 帧 \(previewFrame)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .padding(.bottom, 6)
+                    }
+                    .frame(width: cardW, height: cardH)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.white.opacity(scrubbing ? 0.42 : 0.25), lineWidth: 1)
+                    }
+                    .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
+                    .offset(x: clampedX, y: -cardH - 14)
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                }
+            }
+        }
+        .frame(height: scrubbing ? 44 : 26)
     }
 }

@@ -56,22 +56,355 @@ enum LivePhotoDetector {
             for sig in ["ftypmp42", "ftypisom", "ftypmp41", "ftypqt  ", "ftypM4V "] {
                 if let range = data.range(of: Data(sig.utf8), in: eoi.upperBound..<data.count), range.lowerBound >= 4 {
                     let b0 = range.lowerBound - 4
-                    let boxSize = data.subdata(in: b0..<range.lowerBound).withUnsafeBytes {
-                        $0.load(as: UInt32.self).bigEndian
-                    }
-                    if boxSize >= 8 && boxSize <= 64 {
-                        mp4Start = b0
-                        break
+                    if b0 >= 0 && b0 + 4 <= data.count {
+                        let boxSize = (UInt32(data[b0]) << 24)
+                            | (UInt32(data[b0 + 1]) << 16)
+                            | (UInt32(data[b0 + 2]) << 8)
+                            | UInt32(data[b0 + 3])
+                        if boxSize >= 8 && boxSize <= 64 {
+                            mp4Start = b0
+                            break
+                        }
                     }
                 }
             }
         }
 
-        if let start = mp4Start, data.count - start > 4096 {
+        if let start = mp4Start, start >= 0, data.count - start > 4096 {
             let slice = data.subdata(in: start..<data.count)
             try? slice.write(to: cached, options: .atomic)
             return cached
         }
+        return nil
+    }
+}
+
+struct VideoMetadataInfo: Sendable {
+    var duration: Double = 0
+    var fps: Double = 30
+    var isVariableFrameRate = false
+    var width = 0
+    var height = 0
+    var rotationDegrees = 0
+    var container = ""
+    var videoCodec = ""
+    var videoFourCC = ""
+    var videoBitrateBps: Double = 0
+    var totalBitrateBps: Double = 0
+    var fileSizeBytes: Int64 = 0
+    var colorPrimaries = ""
+    var transferFunction = ""
+    var ycbcrMatrix = ""
+    var hdrLabel = ""
+    var bitDepth: Int?
+    var hasAudio = false
+    var audioCodec = ""
+    var audioChannels = 0
+    var audioChannelLabel = ""
+    var audioSampleRateHz: Double = 0
+    var audioBitrateBps: Double = 0
+    var deviceMake = ""
+    var deviceModel = ""
+    var software = ""
+    var captureDate = ""
+    var gpsCoordinate = ""
+
+    var totalFrames: Int {
+        guard duration > 0, fps > 0 else { return 0 }
+        return max(1, Int((duration * fps).rounded()))
+    }
+
+    var shortSummary: String {
+        var parts: [String] = []
+        if width > 0 && height > 0 { parts.append("\(width) × \(height)") }
+        if !videoCodec.isEmpty {
+            let short = videoCodec.components(separatedBy: " ").first ?? videoCodec
+            parts.append(short)
+        }
+        if fps > 0 { parts.append(Self.fpsLabel(fps)) }
+        if !hdrLabel.isEmpty && hdrLabel != "SDR" { parts.append(hdrLabel) }
+        return parts.joined(separator: " · ")
+    }
+
+    func detailSections(for url: URL) -> ([DetailSection], [(String, String)]) {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
+        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let bytes = Int64(values?.fileSize ?? Int(fileSizeBytes))
+
+        var basicRows: [(String, String)] = [
+            ("文件", url.lastPathComponent),
+            ("位置", url.deletingLastPathComponent().path),
+            ("容器格式", container.isEmpty ? Self.containerLabel(for: url) : container),
+            ("大小", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        ]
+        if let date = values?.creationDate { basicRows.append(("创建时间", formatter.string(from: date))) }
+        if let date = values?.contentModificationDate { basicRows.append(("修改时间", formatter.string(from: date))) }
+
+        var videoRows: [(String, String)] = []
+        if width > 0 && height > 0 {
+            videoRows.append(("分辨率", "\(width) × \(height)\(Self.resolutionTag(width: width, height: height))"))
+            let aspect = Self.aspectRatioLabel(width: width, height: height)
+            if !aspect.isEmpty { videoRows.append(("画幅比例", aspect)) }
+        }
+        if !videoCodec.isEmpty {
+            let suffix = (!videoFourCC.isEmpty && !videoCodec.contains(videoFourCC)) ? " [\(videoFourCC)]" : ""
+            videoRows.append(("视频编码", "\(videoCodec)\(suffix)"))
+        }
+        if duration > 0 {
+            videoRows.append(("时长", Self.durationLabel(duration)))
+        }
+        if fps > 0 {
+            let vfr = isVariableFrameRate ? "（动态帧率）" : ""
+            videoRows.append(("帧率", "\(Self.fpsLabel(fps))\(vfr)"))
+        }
+        if totalFrames > 0 {
+            videoRows.append(("估算总帧数", "\(totalFrames) 帧"))
+        }
+        if videoBitrateBps > 0 {
+            videoRows.append(("视频码率", Self.bitrateLabel(videoBitrateBps)))
+        }
+        if totalBitrateBps > 0 {
+            videoRows.append(("总码率", Self.bitrateLabel(totalBitrateBps)))
+        }
+        videoRows.append(("画面方向", rotationDegrees == 0 ? "正常 (0°)" : "顺时针旋转 \(rotationDegrees)°"))
+
+        var colorRows: [(String, String)] = []
+        if !hdrLabel.isEmpty { colorRows.append(("动态范围", hdrLabel)) }
+        if !colorPrimaries.isEmpty { colorRows.append(("色域 / 原色", colorPrimaries)) }
+        if !transferFunction.isEmpty { colorRows.append(("传输特性", transferFunction)) }
+        if !ycbcrMatrix.isEmpty { colorRows.append(("色彩矩阵", ycbcrMatrix)) }
+        if let bitDepth, bitDepth > 0 { colorRows.append(("色彩位深", "\(bitDepth) bit")) }
+
+        var audioRows: [(String, String)] = []
+        if hasAudio {
+            if !audioCodec.isEmpty { audioRows.append(("音频编码", audioCodec)) }
+            if !audioChannelLabel.isEmpty { audioRows.append(("声道布局", audioChannelLabel)) }
+            if audioSampleRateHz > 0 {
+                let khz = audioSampleRateHz / 1000.0
+                let rateText = khz.truncatingRemainder(dividingBy: 1) == 0
+                    ? String(format: "%.0f kHz", khz)
+                    : String(format: "%.1f kHz", khz)
+                audioRows.append(("采样率", rateText))
+            }
+            if audioBitrateBps > 0 { audioRows.append(("音频码率", Self.bitrateLabel(audioBitrateBps))) }
+        } else {
+            audioRows.append(("音频轨道", "无音轨"))
+        }
+
+        var metaRows: [(String, String)] = []
+        let device = [deviceMake, deviceModel].filter { !$0.isEmpty }.joined(separator: " ")
+        if !device.isEmpty { metaRows.append(("拍摄设备", device)) }
+        if !software.isEmpty { metaRows.append(("拍摄软件", software)) }
+        if !captureDate.isEmpty { metaRows.append(("拍摄时间", captureDate)) }
+        if !gpsCoordinate.isEmpty { metaRows.append(("GPS", gpsCoordinate)) }
+
+        var sections: [DetailSection] = [
+            DetailSection(title: "基本信息", rows: basicRows)
+        ]
+        if !videoRows.isEmpty { sections.append(DetailSection(title: "视频流", rows: videoRows)) }
+        if !colorRows.isEmpty { sections.append(DetailSection(title: "色彩与 HDR", rows: colorRows)) }
+        if !audioRows.isEmpty { sections.append(DetailSection(title: "音频流", rows: audioRows)) }
+        if !metaRows.isEmpty { sections.append(DetailSection(title: "拍摄与位置", rows: metaRows)) }
+
+        let flat = sections.flatMap(\.rows)
+        return (sections, flat)
+    }
+
+    func liveCompanionSection(for url: URL) -> DetailSection {
+        var rows: [(String, String)] = [("伴随视频", url.lastPathComponent)]
+        if width > 0 && height > 0 { rows.append(("视频分辨率", "\(width) × \(height)")) }
+        if !videoCodec.isEmpty { rows.append(("视频编码", videoCodec)) }
+        if duration > 0 { rows.append(("动态时长", Self.durationLabel(duration))) }
+        if fps > 0 { rows.append(("视频帧率", Self.fpsLabel(fps))) }
+        if videoBitrateBps > 0 { rows.append(("视频码率", Self.bitrateLabel(videoBitrateBps))) }
+        if hasAudio {
+            let audioDesc = [audioCodec, audioChannelLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !audioDesc.isEmpty { rows.append(("伴随音频", audioDesc)) }
+        }
+        return DetailSection(title: "实况视频轨", rows: rows)
+    }
+
+    static func containerLabel(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "mp4": return "MP4 (MPEG-4)"
+        case "mov": return "MOV (QuickTime)"
+        case "m4v": return "M4V (MPEG-4 Video)"
+        case "avi": return "AVI (Audio Video Interleave)"
+        default: return url.pathExtension.uppercased()
+        }
+    }
+
+    static func resolutionTag(width: Int, height: Int) -> String {
+        let longEdge = max(width, height)
+        let shortEdge = min(width, height)
+        if longEdge >= 7680 || shortEdge >= 4320 { return " · 8K UHD" }
+        if longEdge >= 3840 || shortEdge >= 2160 { return " · 4K UHD" }
+        if longEdge >= 2560 || shortEdge >= 1440 { return " · 2K QHD" }
+        if longEdge >= 1920 || shortEdge >= 1080 { return " · 1080p Full HD" }
+        if longEdge >= 1280 || shortEdge >= 720 { return " · 720p HD" }
+        return ""
+    }
+
+    static func aspectRatioLabel(width: Int, height: Int) -> String {
+        guard width > 0, height > 0 else { return "" }
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        let d = gcd(width, height)
+        let rw = width / d, rh = height / d
+        if rw <= 21 && rh <= 21 { return "\(rw):\(rh)" }
+        let ratio = Double(width) / Double(height)
+        if abs(ratio - 16.0 / 9.0) < 0.02 { return "16:9" }
+        if abs(ratio - 9.0 / 16.0) < 0.02 { return "9:16" }
+        if abs(ratio - 4.0 / 3.0) < 0.02 { return "4:3" }
+        if abs(ratio - 3.0 / 4.0) < 0.02 { return "3:4" }
+        if abs(ratio - 3.0 / 2.0) < 0.02 { return "3:2" }
+        if abs(ratio - 2.39) < 0.05 { return "2.39:1" }
+        return String(format: "%.2f:1", ratio)
+    }
+
+    static func fpsLabel(_ fps: Double) -> String {
+        guard fps.isFinite, fps > 0 else { return "—" }
+        let rounded = fps.rounded()
+        if abs(fps - rounded) < 0.05 { return "\(Int(rounded)) fps" }
+        return String(format: "%.2f fps", fps)
+    }
+
+    static func bitrateLabel(_ bps: Double) -> String {
+        guard bps.isFinite, bps > 0 else { return "—" }
+        if bps >= 1_000_000 { return String(format: "%.2f Mbps", bps / 1_000_000) }
+        return String(format: "%.0f kbps", bps / 1_000)
+    }
+
+    static func durationLabel(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "00:00.00" }
+        let totalSec = Int(seconds)
+        let h = totalSec / 3600
+        let m = (totalSec % 3600) / 60
+        let rem = seconds - Double(h * 3600 + m * 60)
+        if h > 0 { return String(format: "%d:%02d:%05.2f", h, m, rem) }
+        return String(format: "%02d:%05.2f（%.2f 秒）", m, rem, seconds)
+    }
+
+    static func fourCCString(_ code: FourCharCode) -> String {
+        let bytes: [UInt8] = [
+            UInt8((code >> 24) & 0xFF),
+            UInt8((code >> 16) & 0xFF),
+            UInt8((code >> 8) & 0xFF),
+            UInt8(code & 0xFF)
+        ]
+        return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func videoCodecLabel(for fourCC: String) -> String {
+        switch fourCC.lowercased() {
+        case "avc1", "avc3": return "H.264 (AVC)"
+        case "hvc1", "hev1": return "H.265 (HEVC)"
+        case "dvh1", "dvhe": return "Dolby Vision (HEVC)"
+        case "av01": return "AV1"
+        case "vp09", "vp90": return "VP9"
+        case "ap4h": return "Apple ProRes 4444"
+        case "ap4x": return "Apple ProRes 4444 XQ"
+        case "apch": return "Apple ProRes 422 HQ"
+        case "apcn": return "Apple ProRes 422"
+        case "apcs": return "Apple ProRes 422 LT"
+        case "apco": return "Apple ProRes 422 Proxy"
+        case "mp4v": return "MPEG-4 Visual"
+        case "jpeg", "mjpa", "mjpb": return "Motion JPEG"
+        default: return fourCC.isEmpty ? "未知编码" : fourCC.uppercased()
+        }
+    }
+
+    static func audioCodecLabel(for formatID: AudioFormatID) -> String {
+        switch formatID {
+        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: return "AAC"
+        case kAudioFormatAppleLossless: return "ALAC (Apple 无损)"
+        case kAudioFormatLinearPCM: return "Linear PCM"
+        case kAudioFormatOpus: return "Opus"
+        case kAudioFormatFLAC: return "FLAC (无损)"
+        case kAudioFormatMPEGLayer3: return "MP3"
+        case kAudioFormatAC3: return "AC-3 (Dolby Digital)"
+        case kAudioFormatEnhancedAC3: return "E-AC-3 (Dolby Digital Plus)"
+        default:
+            let code = fourCCString(formatID)
+            return code.isEmpty ? "未知音频" : code.uppercased()
+        }
+    }
+
+    static func channelLabel(for count: Int) -> String {
+        switch count {
+        case 1: return "单声道 (1.0)"
+        case 2: return "立体声 (2.0)"
+        case 6: return "5.1 环绕声 (6 声道)"
+        case 8: return "7.1 环绕声 (8 声道)"
+        case let n where n > 0: return "\(n) 声道"
+        default: return ""
+        }
+    }
+
+    static func parseISO6709(_ raw: String) -> String? {
+        let pattern = #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: raw, range: NSRange(location: 0, length: raw.utf16.count)),
+              let latRange = Range(match.range(at: 1), in: raw),
+              let lonRange = Range(match.range(at: 2), in: raw),
+              let lat = Double(raw[latRange]),
+              let lon = Double(raw[lonRange]) else { return nil }
+        return String(format: "%.6f, %.6f", lat, lon)
+    }
+}
+
+private actor ScrubFrameGenerator {
+    private var currentURL: URL?
+    private var generator: AVAssetImageGenerator?
+
+    private func ensureGenerator(for url: URL) -> AVAssetImageGenerator {
+        if currentURL == url, let generator { return generator }
+        generator?.cancelAllCGImageGeneration()
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 360, height: 240)
+        currentURL = url
+        generator = gen
+        return gen
+    }
+
+    func reset() {
+        generator?.cancelAllCGImageGeneration()
+        generator = nil
+        currentURL = nil
+    }
+
+    func generateFilmstrip(url: URL, duration: Double, count: Int) async -> [CGImage] {
+        guard duration.isFinite, duration > 0, count > 0 else { return [] }
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 140, height: 90)
+        let tol = CMTime(seconds: min(0.5, duration / Double(max(4, count * 2))), preferredTimescale: 600)
+        gen.requestedTimeToleranceBefore = tol
+        gen.requestedTimeToleranceAfter = tol
+
+        var frames: [CGImage] = []
+        frames.reserveCapacity(count)
+        for idx in 0..<count {
+            if Task.isCancelled { return [] }
+            let frac = (Double(idx) + 0.5) / Double(count)
+            let t = CMTime(seconds: max(0, min(duration, frac * duration)), preferredTimescale: 600)
+            if let (cg, _) = try? await gen.image(at: t) {
+                frames.append(cg)
+            }
+        }
+        return frames
+    }
+
+    func frame(url: URL, at seconds: Double, exact: Bool) async -> CGImage? {
+        guard seconds.isFinite else { return nil }
+        let gen = ensureGenerator(for: url)
+        let tol = exact ? CMTime.zero : CMTime(value: 1, timescale: 24)
+        gen.requestedTimeToleranceBefore = tol
+        gen.requestedTimeToleranceAfter = tol
+        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        if let (cg, _) = try? await gen.image(at: t) { return cg }
         return nil
     }
 }
@@ -86,19 +419,30 @@ final class VideoPlaybackController: ObservableObject {
     @Published var rate: Float = 1.0
     @Published var isMuted = false
     @Published var activeVideoURL: URL?
+    @Published var metadata: VideoMetadataInfo?
+    @Published var filmstrip: [NSImage] = []
+    @Published var scrubPreview: NSImage?
+
+    var onMetadataReady: ((URL, VideoMetadataInfo) -> Void)?
 
     let player = AVPlayer()
     nonisolated(unsafe) private var timeObserver: Any?
     nonisolated(unsafe) private var endObserver: NSObjectProtocol?
     private var loadGeneration = UUID()
+    private var metadataTask: Task<Void, Never>?
+    private var filmstripTask: Task<Void, Never>?
+    private var scrubTask: Task<Void, Never>?
+    private var lastScrubRequest: CFAbsoluteTime = 0
+    private var isScrubbing = false
+    private let frameGenerator = ScrubFrameGenerator()
 
     var currentFrame: Int {
-        guard duration > 0 else { return 1 }
+        guard duration > 0, fps > 0 else { return 1 }
         return min(totalFrames, max(1, Int((currentTime * fps).rounded()) + 1))
     }
 
     var totalFrames: Int {
-        guard duration > 0 else { return 1 }
+        guard duration > 0, fps > 0 else { return 1 }
         return max(1, Int((duration * fps).rounded()))
     }
 
@@ -109,34 +453,64 @@ final class VideoPlaybackController: ObservableObject {
             let sec = CMTimeGetSeconds(time)
             Task { @MainActor [weak self] in
                 guard let self, sec.isFinite else { return }
-                self.currentTime = max(0, sec)
+                if !self.isScrubbing {
+                    self.currentTime = max(0, sec)
+                }
                 self.isPlaying = self.player.rate > 0.01
             }
         }
     }
 
     deinit {
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let timeObserver {
+            let p = player
+            if Thread.isMainThread {
+                p.removeTimeObserver(timeObserver)
+            } else {
+                DispatchQueue.main.async {
+                    p.removeTimeObserver(timeObserver)
+                }
+            }
+        }
+    }
+
+    func teardown() {
+        stop()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
     }
 
     func load(url: URL, autoplay: Bool) {
         let token = UUID()
         loadGeneration = token
+        metadataTask?.cancel(); metadataTask = nil
+        filmstripTask?.cancel(); filmstripTask = nil
+        scrubTask?.cancel(); scrubTask = nil
+        isScrubbing = false
         player.pause()
         activeVideoURL = url
         currentTime = 0
         duration = 0
         fps = 30
+        metadata = nil
+        filmstrip = []
+        scrubPreview = nil
         isLoaded = true
         isPlaying = autoplay
         player.isMuted = isMuted
 
         let item = AVPlayerItem(url: url)
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player.currentItem === item, !self.isScrubbing else { return }
                 await self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
                 if self.isPlaying {
                     self.player.playImmediately(atRate: self.rate)
@@ -148,24 +522,44 @@ final class VideoPlaybackController: ObservableObject {
             player.playImmediately(atRate: rate)
         }
 
-        Task { [weak self] in
+        let gen = frameGenerator
+        metadataTask = Task { [weak self] in
+            await gen.reset()
             let meta = await Self.probeMetadata(url: url)
-            guard let self, self.loadGeneration == token else { return }
+            guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
             self.duration = max(0, meta.duration)
             self.fps = max(1, meta.fps)
+            self.metadata = meta
+            self.onMetadataReady?(url, meta)
+
+            guard meta.duration > 0.05 else { return }
+            self.filmstripTask = Task { [weak self] in
+                let cgs = await gen.generateFilmstrip(url: url, duration: meta.duration, count: 16)
+                guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
+                self.filmstrip = cgs.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+            }
         }
     }
 
     func stop() {
         loadGeneration = UUID()
+        metadataTask?.cancel(); metadataTask = nil
+        filmstripTask?.cancel(); filmstripTask = nil
+        scrubTask?.cancel(); scrubTask = nil
+        isScrubbing = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         activeVideoURL = nil
+        metadata = nil
+        filmstrip = []
+        scrubPreview = nil
         isLoaded = false
         isPlaying = false
         currentTime = 0
         duration = 0
         fps = 30
+        let gen = frameGenerator
+        Task { await gen.reset() }
     }
 
     func togglePlay() {
@@ -184,6 +578,7 @@ final class VideoPlaybackController: ObservableObject {
     }
 
     func setRate(_ newRate: Float) {
+        guard newRate.isFinite, newRate > 0 else { return }
         rate = newRate
         if isPlaying {
             player.rate = newRate
@@ -196,17 +591,77 @@ final class VideoPlaybackController: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        guard isLoaded else { return }
-        let clamped = max(0, min(duration > 0 ? duration : seconds, seconds))
+        guard isLoaded, seconds.isFinite else { return }
+        let upper = duration > 0 ? duration : max(0, seconds)
+        let clamped = max(0, min(upper, seconds))
         currentTime = clamped
         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    func beginScrubbing() {
+        isScrubbing = true
+    }
+
+    func seekScrubbing(to seconds: Double) {
+        guard isLoaded, seconds.isFinite else { return }
+        isScrubbing = true
+        let upper = duration > 0 ? duration : max(0, seconds)
+        let clamped = max(0, min(upper, seconds))
+        currentTime = clamped
+        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tol = CMTime(value: 1, timescale: 24)
+        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol)
+        requestScrubPreview(at: clamped, exact: false)
+    }
+
+    func finishScrubbing(at seconds: Double, resumePlaying: Bool) {
+        isScrubbing = false
+        seek(to: seconds)
+        clearScrubPreview()
+        if resumePlaying && isLoaded {
+            player.playImmediately(atRate: rate)
+            isPlaying = true
+        }
+    }
+
+    func requestScrubPreview(at seconds: Double, exact: Bool = false) {
+        guard let url = activeVideoURL, seconds.isFinite else { return }
+        let clamped = max(0, min(duration > 0 ? duration : seconds, seconds))
+        let now = CFAbsoluteTimeGetCurrent()
+        let waitNs: UInt64 = (now - lastScrubRequest) < 0.032 ? 28_000_000 : 0
+        lastScrubRequest = now
+        let token = loadGeneration
+        let gen = frameGenerator
+        scrubTask?.cancel()
+        scrubTask = Task { [weak self] in
+            if waitNs > 0 { try? await Task.sleep(nanoseconds: waitNs) }
+            guard !Task.isCancelled else { return }
+            let cg = await gen.frame(url: url, at: clamped, exact: exact)
+            guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
+            if let cg {
+                self.scrubPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }
+        }
+    }
+
+    func clearScrubPreview() {
+        scrubTask?.cancel()
+        scrubTask = nil
+        scrubPreview = nil
+    }
+
+    func filmstripFallback(at seconds: Double) -> NSImage? {
+        guard !filmstrip.isEmpty, duration > 0, seconds.isFinite else { return filmstrip.first }
+        let frac = max(0, min(1, seconds / duration))
+        let idx = min(filmstrip.count - 1, max(0, Int((frac * Double(filmstrip.count)).rounded(.down))))
+        return filmstrip[idx]
+    }
+
     func stepFrames(_ count: Int) {
-        guard isLoaded else { return }
+        guard isLoaded, count != 0 else { return }
         pause()
-        if let item = player.currentItem {
+        if let item = player.currentItem, item.status == .readyToPlay, player.rate == 0 {
             if (count < 0 && item.canStepBackward) || (count > 0 && item.canStepForward) {
                 item.step(byCount: count)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
@@ -222,6 +677,7 @@ final class VideoPlaybackController: ObservableObject {
     }
 
     func stepSeconds(_ delta: Double) {
+        guard delta.isFinite else { return }
         seek(to: currentTime + delta)
     }
 
@@ -241,30 +697,151 @@ final class VideoPlaybackController: ObservableObject {
         }.value
     }
 
-    nonisolated static func probeMetadata(url: URL) async -> (duration: Double, fps: Double) {
+    nonisolated static func probeMetadata(url: URL) async -> VideoMetadataInfo {
+        var info = VideoMetadataInfo()
+        info.container = VideoMetadataInfo.containerLabel(for: url)
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) {
+            info.fileSizeBytes = Int64(size)
+        }
+
         let asset = AVURLAsset(url: url)
-        var durSeconds = 0.0
         if let dur = try? await asset.load(.duration) {
             let s = CMTimeGetSeconds(dur)
-            if s.isFinite && s > 0 { durSeconds = s }
+            if s.isFinite && s > 0 { info.duration = s }
         }
-        var nominalFps = 30.0
-        if let track = (try? await asset.loadTracks(withMediaType: .video))?.first,
-           let r = try? await track.load(.nominalFrameRate), r > 0 {
-            nominalFps = Double(r)
+        if info.duration > 0 && info.fileSizeBytes > 0 {
+            info.totalBitrateBps = Double(info.fileSizeBytes) * 8.0 / info.duration
         }
-        return (durSeconds, nominalFps)
+
+        if let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
+            if let r = try? await videoTrack.load(.nominalFrameRate), r.isFinite, r > 0 {
+                info.fps = Double(r)
+            }
+            if let minDur = try? await videoTrack.load(.minFrameDuration) {
+                let minSec = CMTimeGetSeconds(minDur)
+                if minSec.isFinite && minSec > 0 && info.fps > 0 {
+                    let maxFps = 1.0 / minSec
+                    if abs(maxFps - info.fps) / max(1, info.fps) > 0.15 {
+                        info.isVariableFrameRate = true
+                    }
+                }
+            }
+            if let natural = try? await videoTrack.load(.naturalSize),
+               let transform = try? await videoTrack.load(.preferredTransform) {
+                let rect = CGRect(origin: .zero, size: natural).applying(transform)
+                info.width = Int(abs(rect.width).rounded())
+                info.height = Int(abs(rect.height).rounded())
+                let angle = atan2(transform.b, transform.a) * 180.0 / .pi
+                info.rotationDegrees = (Int(angle.rounded()) % 360 + 360) % 360
+            }
+            if let rate = try? await videoTrack.load(.estimatedDataRate), rate.isFinite, rate > 0 {
+                info.videoBitrateBps = Double(rate)
+            }
+            if let descs = try? await videoTrack.load(.formatDescriptions), let desc = descs.first {
+                let fourCC = VideoMetadataInfo.fourCCString(CMFormatDescriptionGetMediaSubType(desc))
+                info.videoFourCC = fourCC
+                info.videoCodec = VideoMetadataInfo.videoCodecLabel(for: fourCC)
+
+                if let ext = CMFormatDescriptionGetExtensions(desc) as? [String: Any] {
+                    if let rawPrim = ext[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String {
+                        if rawPrim.localizedCaseInsensitiveContains("2020") { info.colorPrimaries = "Rec. 2020 (广色域)" }
+                        else if rawPrim.localizedCaseInsensitiveContains("P3") { info.colorPrimaries = "Display P3" }
+                        else if rawPrim.localizedCaseInsensitiveContains("709") { info.colorPrimaries = "Rec. 709 (HD)" }
+                        else if rawPrim.localizedCaseInsensitiveContains("SMPTE") || rawPrim.localizedCaseInsensitiveContains("EBU") || rawPrim.localizedCaseInsensitiveContains("601") { info.colorPrimaries = "Rec. 601 (SD)" }
+                        else { info.colorPrimaries = rawPrim }
+                    }
+                    if let rawTf = ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String {
+                        if rawTf.localizedCaseInsensitiveContains("2084") || rawTf.localizedCaseInsensitiveContains("PQ") {
+                            info.transferFunction = "SMPTE ST 2084 (PQ)"
+                            info.hdrLabel = "HDR10 (PQ)"
+                        } else if rawTf.localizedCaseInsensitiveContains("HLG") || rawTf.localizedCaseInsensitiveContains("2100") {
+                            info.transferFunction = "ITU-R BT.2100 (HLG)"
+                            info.hdrLabel = "HLG HDR"
+                        } else if rawTf.localizedCaseInsensitiveContains("709") {
+                            info.transferFunction = "Rec. 709"
+                            info.hdrLabel = "SDR"
+                        } else {
+                            info.transferFunction = rawTf
+                            info.hdrLabel = "SDR"
+                        }
+                    }
+                    if let rawMat = ext[kCMFormatDescriptionExtension_YCbCrMatrix as String] as? String {
+                        if rawMat.localizedCaseInsensitiveContains("2020") { info.ycbcrMatrix = "Rec. 2020" }
+                        else if rawMat.localizedCaseInsensitiveContains("709") { info.ycbcrMatrix = "Rec. 709" }
+                        else if rawMat.localizedCaseInsensitiveContains("601") { info.ycbcrMatrix = "Rec. 601" }
+                        else { info.ycbcrMatrix = rawMat }
+                    }
+                    if let atoms = ext[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any],
+                       atoms["dvcC"] != nil || atoms["dvvC"] != nil || fourCC.lowercased() == "dvh1" || fourCC.lowercased() == "dvhe" {
+                        info.hdrLabel = "Dolby Vision HDR"
+                    }
+                    if let bpc = ext[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int, bpc > 0 {
+                        info.bitDepth = bpc
+                    } else if let depth = ext[kCMFormatDescriptionExtension_Depth as String] as? Int, depth == 24 || depth == 32 {
+                        info.bitDepth = 8
+                    } else if info.hdrLabel.contains("HDR") || info.hdrLabel.contains("Dolby") {
+                        info.bitDepth = 10
+                    }
+                }
+            }
+        }
+
+        if let audioTrack = (try? await asset.loadTracks(withMediaType: .audio))?.first {
+            info.hasAudio = true
+            if let rate = try? await audioTrack.load(.estimatedDataRate), rate.isFinite, rate > 0 {
+                info.audioBitrateBps = Double(rate)
+            }
+            if let descs = try? await audioTrack.load(.formatDescriptions), let desc = descs.first {
+                if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                    info.audioCodec = VideoMetadataInfo.audioCodecLabel(for: asbd.mFormatID)
+                    info.audioSampleRateHz = asbd.mSampleRate
+                    info.audioChannels = Int(asbd.mChannelsPerFrame)
+                    info.audioChannelLabel = VideoMetadataInfo.channelLabel(for: info.audioChannels)
+                } else {
+                    info.audioCodec = VideoMetadataInfo.audioCodecLabel(for: CMFormatDescriptionGetMediaSubType(desc))
+                }
+            }
+        }
+
+        if let createdItem = try? await asset.load(.creationDate) {
+            if let d = try? await createdItem.load(.dateValue) {
+                let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                info.captureDate = df.string(from: d)
+            } else if let s = try? await createdItem.load(.stringValue), !s.isEmpty {
+                info.captureDate = s
+            }
+        }
+        if let common = try? await asset.load(.commonMetadata) {
+            for item in common {
+                guard let key = item.commonKey else { continue }
+                guard let val = try? await item.load(.stringValue), !val.isEmpty else { continue }
+                switch key {
+                case .commonKeyMake: if info.deviceMake.isEmpty { info.deviceMake = val }
+                case .commonKeyModel: if info.deviceModel.isEmpty { info.deviceModel = val }
+                case .commonKeySoftware: if info.software.isEmpty { info.software = val }
+                case .commonKeyLocation:
+                    if info.gpsCoordinate.isEmpty, let coord = VideoMetadataInfo.parseISO6709(val) {
+                        info.gpsCoordinate = coord
+                    }
+                default: break
+                }
+            }
+        }
+
+        return info
     }
 }
 
 struct AVPlayerSurface: NSViewRepresentable {
     let player: AVPlayer
     let onTap: () -> Void
+    var contextMenu: (() -> NSMenu?)? = nil
 
     func makeNSView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.playerLayer.player = player
         view.onTap = onTap
+        view.contextMenuProvider = contextMenu
         return view
     }
 
@@ -273,11 +850,13 @@ struct AVPlayerSurface: NSViewRepresentable {
             view.playerLayer.player = player
         }
         view.onTap = onTap
+        view.contextMenuProvider = contextMenu
     }
 
     final class PlayerLayerView: NSView {
         let playerLayer = AVPlayerLayer()
         var onTap: (() -> Void)?
+        var contextMenuProvider: (() -> NSMenu?)?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -299,6 +878,10 @@ struct AVPlayerSurface: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             onTap?()
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            contextMenuProvider?()
         }
     }
 }

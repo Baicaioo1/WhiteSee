@@ -38,6 +38,7 @@ final class FileAssociations: ObservableObject {
     private let lookup: (UTType) -> URL?
     private let assign: (UTType) async throws -> Void
     private let appURL: URL
+    private var applyTask: Task<Void, Never>?
 
     init(appURL: URL = Bundle.main.bundleURL,
          lookup: @escaping (UTType) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
@@ -64,6 +65,23 @@ final class FileAssociations: ObservableObject {
         selected = Set(ImageAssociation.formats.filter { $0.common && !isCurrent($0) }.map(\.id))
     }
 
+    func startApplying() {
+        guard !applying else { return }
+        applyTask?.cancel()
+        applyTask = Task { [weak self] in
+            await self?.apply()
+        }
+    }
+
+    func cancelApplying() {
+        applyTask?.cancel()
+        applyTask = nil
+        if applying {
+            applying = false
+            message = "已取消剩余默认应用设置，已完成的更改会保留。"
+        }
+    }
+
     func apply() async {
         guard !applying else { return }
         refresh()
@@ -71,12 +89,20 @@ final class FileAssociations: ObservableObject {
         guard !pending.isEmpty else { return }
         applying = true
         failed = false
-        defer { applying = false }
+        defer {
+            applying = false
+            applyTask = nil
+        }
         // Wait for each macOS consent dialog and check the actual handler before proceeding.
         for (index, item) in pending.enumerated() {
+            if Task.isCancelled {
+                message = "已取消剩余默认应用设置，已完成的更改会保留。"
+                return
+            }
             message = "正在设置 \(item.title)（\(index + 1)/\(pending.count)），如有系统提示请确认。"
             do {
                 try await assign(item.type)
+                if Task.isCancelled { return }
                 refresh()
                 guard isCurrent(item) else {
                     failed = true
@@ -100,14 +126,18 @@ struct AssociationSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Button("选中常用图片") { associations.selectCommon() }
-                Button("清空选择") { associations.selected.removeAll() }.disabled(associations.selected.isEmpty)
+                Button("选中常用图片") { associations.selectCommon() }.disabled(associations.applying)
+                Button("清空选择") { associations.selected.removeAll() }.disabled(associations.selected.isEmpty || associations.applying)
                 Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") { associations.refresh() }
-                Button("设为默认应用（\(associations.selected.count)）") {
-                    Task { await associations.apply() }
-                }.buttonStyle(.borderedProminent).disabled(associations.selected.isEmpty)
-            }.disabled(associations.applying).padding(.trailing, 12)
+                Button("刷新", systemImage: "arrow.clockwise") { associations.refresh() }.disabled(associations.applying)
+                if associations.applying {
+                    Button("停止") { associations.cancelApplying() }
+                } else {
+                    Button("设为默认应用（\(associations.selected.count)）") {
+                        associations.startApplying()
+                    }.buttonStyle(.borderedProminent).disabled(associations.selected.isEmpty)
+                }
+            }.padding(.trailing, 12)
             if let message = associations.message {
                 Text(message).font(.callout).foregroundStyle(associations.failed ? Color.orange : .primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -120,6 +150,7 @@ struct AssociationSettingsView: View {
         }
         .padding(.leading, 24).padding(.trailing, 12).padding(.top, 20).padding(.bottom, 14)
         .onAppear { associations.refresh() }
+        .onDisappear { associations.cancelApplying() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if !associations.applying { associations.refresh() }
         }
