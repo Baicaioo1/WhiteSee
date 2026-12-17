@@ -165,17 +165,17 @@ enum ViewerInteractionTest {
         }
         try checkCanvasHit()
         tracking.onMove?(CGPoint(x: 510, y: 739), tracking.bounds.size)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(420))
         try checkCanvasHit()
         try capture(host, directory.appendingPathComponent("自动隐藏-下栏.png"))
         try await dragBar(.thumbnails, amount: -24, floating: true)
         model.barsPinned = true
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(420))
         try capture(host, directory.appendingPathComponent("自动隐藏-固定.png"))
         try SelfTest.check(canvas === model.canvas && canvas.bounds == originalBounds && canvas.textOverlay.imageRect == rect,
                            "Revealing and pinning controls never changes the zoomed canvas geometry")
         settings.autoHideBars = false
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(420))
         host.layoutSubtreeIfNeeded()
         let usedHeight = host.bounds.height - canvas.bounds.height
         try SelfTest.check(abs(usedHeight - 269) <= 4, "Docked bars respect independent top, bottom and gallery heights")
@@ -202,13 +202,13 @@ enum ViewerInteractionTest {
         try SelfTest.check(edgeView.bounds.size == nativeHost.bounds.size && mainCanvas.bounds.size == nativeHost.bounds.size,
                            "The title bar does not reserve space above a floating canvas")
         edgeView.onMove?(CGPoint(x: 510, y: 12), edgeView.bounds.size)
-        try await Task.sleep(for: .milliseconds(180))
+        try await Task.sleep(for: .milliseconds(420))
         try SelfTest.check(!close.isHidden, "Revealing the top bar restores native window controls")
         edgeView.onMove?(CGPoint(x: 510, y: 310), edgeView.bounds.size)
         try await Task.sleep(for: .milliseconds(490))
         try SelfTest.check(close.isHidden, "Native controls are hidden again on returning to the image")
         settings.autoHideBars = false
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(420))
         try SelfTest.check(!close.isHidden, "Turning off auto-hide restores native window controls")
         titled.contentView = nil
         for category in [SettingsCategory.appearance, .bars, .browsing, .associations] {

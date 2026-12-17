@@ -143,7 +143,7 @@ final class ViewerSettings: ObservableObject {
     var canvasBackgroundColor: NSColor {
         if background == "light" { return NSColor(white: 0.92, alpha: 1) }
         if background == "custom" { return customBackgroundColor }
-        return NSColor(white: 0.065, alpha: 1)
+        return NSColor(srgbRed: 0.035, green: 0.038, blue: 0.048, alpha: 1)
     }
     var customBackgroundColor: NSColor {
         let value = UInt32(customCanvasColor.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0x202124

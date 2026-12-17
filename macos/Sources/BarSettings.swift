@@ -107,11 +107,15 @@ final class BarReveal: ObservableObject {
 
 struct WindowEdgeTracker: NSViewRepresentable {
     let hideWindowButtons: Bool
+    var isBottomVisible: Bool = false
+    var bottomTrigger: CGFloat = 48
     let onMove: (CGPoint?, CGSize) -> Void
 
     func makeNSView(context: Context) -> TrackingView { TrackingView() }
     func updateNSView(_ view: TrackingView, context: Context) {
         view.onMove = onMove
+        view.isBottomVisible = isBottomVisible
+        view.bottomTrigger = bottomTrigger
         if view.hideButtons != hideWindowButtons { view.hideButtons = hideWindowButtons; view.syncButtons() }
     }
     static func dismantleNSView(_ view: TrackingView, coordinator: ()) { view.restoreButtons() }
@@ -119,6 +123,10 @@ struct WindowEdgeTracker: NSViewRepresentable {
     final class TrackingView: NSView {
         var onMove: ((CGPoint?, CGSize) -> Void)?
         var hideButtons = false
+        var isBottomVisible = false
+        var bottomTrigger: CGFloat = 48
+        private var armedBottomFromInterior = false
+        private var lastY: CGFloat?
         private var hiddenButtons: [NSButton] = []
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -143,11 +151,37 @@ struct WindowEdgeTracker: NSViewRepresentable {
                 }
             }
         }
-        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-        override func mouseExited(with event: NSEvent) { onMove?(nil, bounds.size) }
+        override func mouseEntered(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            let toBottom = bounds.height - point.y
+            lastY = point.y
+            let armThreshold = max(64, bottomTrigger + 16)
+            if toBottom > armThreshold {
+                armedBottomFromInterior = true
+                onMove?(point, bounds.size)
+            } else {
+                armedBottomFromInterior = false
+            }
+        }
+        override func mouseExited(with event: NSEvent) {
+            armedBottomFromInterior = false
+            lastY = nil
+            onMove?(nil, bounds.size)
+        }
         override func mouseMoved(with event: NSEvent) {
             guard NSEvent.pressedMouseButtons == 0 else { return }
-            onMove?(convert(event.locationInWindow, from: nil), bounds.size)
+            let point = convert(event.locationInWindow, from: nil)
+            let toBottom = bounds.height - point.y
+            let armThreshold = max(64, bottomTrigger + 16)
+            if toBottom > armThreshold {
+                armedBottomFromInterior = true
+            }
+            let movingDown = lastY.map { point.y > $0 } ?? false
+            lastY = point.y
+            if !isBottomVisible && toBottom <= bottomTrigger && !(armedBottomFromInterior && movingDown) {
+                return
+            }
+            onMove?(point, bounds.size)
         }
     }
 }

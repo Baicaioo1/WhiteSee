@@ -21,9 +21,10 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 统一 macOS 主页面与上下栏的毛玻璃和深浅配色，消除切页色差。\n"
-    "• 修复 macOS 自动隐藏模式下，鼠标点击悬浮视频控制条易误触底部缩略图弹出导致位移的问题。\n"
-    "• 升级双端「应用内热更新」机制：支持在 App 内直接静默下载、自动替换旧版并重启拉起新版（仅只读路径或拒绝授权等需手动情况回退向导）。"
+    "• 统一 macOS 全局偏黑毛玻璃色调（深黑玻璃质感取代偏灰底色，修复停靠模式下顶部栏与主画面色差）。\n"
+    "• 修复 macOS 仅允许指针从 App 内部向下移动到下沿时触发底部缩略图，避免从屏幕外/程序坞滑入时误触弹出。\n"
+    "• 放慢 macOS 缩略图、上下栏唤起以及画布适配缩放的过渡动画节奏（0.34s 柔和缓动）。\n"
+    "• macOS 端新增左右边缘隐藏式切图悬浮按钮，鼠标靠近左/右两侧自动浮现，其余时刻完全隐藏不遮挡图片。"
 )
 
 

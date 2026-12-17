@@ -24,7 +24,7 @@ struct VisualEffectBackdrop: NSViewRepresentable {
         view.blendingMode = blending
         view.state = .active
         view.isEmphasized = false
-        view.material = .underWindowBackground
+        view.material = isLight ? .underWindowBackground : .fullScreenUI
     }
 }
 
@@ -37,16 +37,12 @@ struct WhiteSeeGlassModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let isLight = colorScheme == .light
-        let tint = behindWindow
-            ? (isLight ? Color.white.opacity(0.08) : Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.12))
-            : (isLight ? Color.white.opacity(0.10) : Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.14))
-        let stroke = isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.22)
+        let darkTint = Color(red: 0.032, green: 0.034, blue: 0.044).opacity(behindWindow ? 0.54 : 0.44)
+        let lightTint = Color.white.opacity(behindWindow ? 0.14 : 0.18)
+        let tint = isLight ? lightTint : darkTint
+        let stroke = isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.14)
         let backdrop = ZStack {
-            if behindWindow {
-                VisualEffectBackdrop(isLight: isLight, blending: .behindWindow)
-            } else {
-                Rectangle().fill(.ultraThinMaterial)
-            }
+            VisualEffectBackdrop(isLight: isLight, blending: behindWindow ? .behindWindow : .withinWindow)
             tint
         }
         .allowsHitTesting(false)
