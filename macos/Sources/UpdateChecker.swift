@@ -6,10 +6,10 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • Windows 恢复系统原生「打开文件夹」选择框，消除非原生对话框排版重叠，并调整首页突出唯一主按钮「打开图片」。
-    • 修复 Windows 打开图片/文件夹或点选缩略图后需先点击画面才能用左右方向键切图的问题，打开即可流畅切换。
-    • 修复 Windows 底部缩略图按钮亮起却未实际显示缩略图的问题，并增强缩略图尺寸适配与加载稳定性。
-    • 优化 Windows 大文件夹打开逻辑：秒开首张画面并自动在后台递归索引全部子文件夹图片与视频。
+    • 修复 Windows 11 首页与无边框透明窗体右上角系统原生控件透出导致的图标重叠问题。
+    • Windows 恢复系统原生「打开文件夹」选择框，并调整欢迎页突出唯一主按钮「打开图片」。
+    • 修复 Windows 打开图片/文件夹或点选缩略图后需先点击画面才能用左右方向键切图，以及缩略图按钮亮起却不显示的问题。
+    • 优化 Windows 大文件夹打开逻辑：秒开首图并自动在后台递归索引全部子文件夹图片与视频。
     """
 
     struct ReleaseInfo: Equatable {
@@ -39,7 +39,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.10"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.11"
     }
 
     func presentWindow() {
