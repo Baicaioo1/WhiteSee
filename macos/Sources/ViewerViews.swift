@@ -21,6 +21,7 @@ struct ViewerRoot: View {
     @State private var filterPopover = false
     @State private var filterDraft = ""
     @State private var fitAnimationToken = 0
+    @State private var hoveringVideoBar = false
     @StateObject private var reveal = BarReveal()
     private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
     private var docked: Bool { !floating && !model.immersive }
@@ -84,7 +85,13 @@ struct ViewerRoot: View {
                         .padding(.bottom, canvasBottomInset)
                         .animation(.easeInOut(duration: 0.24), value: canvasTopInset + canvasBottomInset)
                     }
-                    if !model.hasImage && !model.busy && !model.loadingImage { emptyState }
+                    if !model.hasImage && !model.busy && !model.loadingImage {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+                            .allowsHitTesting(false)
+                        emptyState
+                    }
                     if model.busy {
                         VStack(spacing: 12) { ProgressView().controlSize(.regular); Text(model.busyText).font(.callout).lineLimit(1) }
                             .padding(22).whiteseeGlass(cornerRadius: 14, bordered: true).frame(maxWidth: 380)
@@ -127,13 +134,16 @@ struct ViewerRoot: View {
         .background {
             if floating {
                 WindowEdgeTracker(hideWindowButtons: !showTop) { point, size in
-                    guard !model.barsPinned, !filterPopover, model.canvas?.isPanning != true else { return }
-                    reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil)
+                    guard !model.barsPinned, !filterPopover, !hoveringVideoBar, model.canvas?.isPanning != true else { return }
+                    reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 16 : 48)
                 }
             }
         }
         // Let both canvas and edge tracking extend under the transparent native title bar.
         .ignoresSafeArea(.container, edges: floating ? .top : [])
+        .onAppear { syncWindowAppearance() }
+        .onChange(of: settings.theme) { _, _ in syncWindowAppearance() }
+        .onChange(of: hasVideoBar) { _, active in if !active { hoveringVideoBar = false } }
         .onChange(of: floating) { _, _ in reveal.show(nil); model.barsPinned = false }
         .onChange(of: hasGallery) { _, _ in
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
@@ -163,6 +173,21 @@ struct ViewerRoot: View {
         .onChange(of: model.descending) { _, _ in model.resort() }
         .onChange(of: settings.interval) { _, _ in if model.playing { model.startSlideshow() } }
         .onChange(of: settings.windowMode) { _, _ in model.applyDefaultViewMode() }
+    }
+
+    private func syncWindowAppearance() {
+        guard let window = model.window else { return }
+        switch settings.theme {
+        case "light":
+            window.appearance = NSAppearance(named: .aqua)
+            window.backgroundColor = NSColor(white: 0.96, alpha: 1)
+        case "dark":
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = NSColor(srgbRed: 0.09, green: 0.095, blue: 0.115, alpha: 1)
+        default:
+            window.appearance = nil
+            window.backgroundColor = .windowBackgroundColor
+        }
     }
 
     private func barDivider(_ bar: ViewerBar) -> some View {
@@ -216,8 +241,9 @@ struct ViewerRoot: View {
                     Spacer(minLength: 0)
                     if hasVideoBar {
                         VideoControls(model: model, player: model.mediaPlayer)
-                            .padding(.bottom, showBottom ? 8 : 14)
+                            .padding(.bottom, showBottom ? 8 : 24)
                             .padding(.horizontal, 12)
+                            .onHover { hoveringVideoBar = $0 }
                     }
                     if showBottom {
                         VStack(spacing: 0) {

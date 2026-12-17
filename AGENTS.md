@@ -21,5 +21,13 @@
 
 ## 双端一致性检查
 
-- 发版前同步检查 `macos/Info.plist`（`CFBundleShortVersionString`）与 `windows/picview/__init__.py`（`__version__`）、`windows/version_info.txt` 版本号一致。
+- 发版前同步检查 `macos/Info.plist`（`CFBundleShortVersionString` 与递增 `CFBundleVersion`）、`windows/picview/__init__.py`（`__version__`）、`windows/version_info.txt`、`windows/packaging/WhiteSee.iss`（`MyAppVersion`，编辑后须保留 UTF-8 BOM `0xEF 0xBB 0xBF`）、`CHANGELOG.md`（新增 `## vX.Y.Z` 章节）、`README.md` 下载链接、`macos/Sources/UpdateChecker.swift`（`currentReleaseNotes`）及 `windows/picview/core/updater.py`（`CURRENT_RELEASE_NOTES`）保持一致。
 - 应用图标以 `macos/Assets/WhiteSee-AppIcon.png` 为唯一视觉源图，同步对应 `macos/AppIcon.icns` 与 `windows/assets/app_icon_256.png`、`windows/assets/whitesee.ico`。
+
+## 双端发版与 Mac mini 协作约定
+
+- **默认双端同步修改**：常规双端功能开发、缺陷修复、版本号与日志同步、Windows 本地验证重打包及 Git 提交打标均在本机统筹完成；每次修改代码前先执行 `git pull --ff-only origin main`，避免与 Mac mini 端的直接提交冲突。
+- **需要调用 Mac mini 的两类场景**：
+  1. **macOS 专属体验/实机视觉调试**：涉及毛玻璃/动效手感精调、macOS 原生权限或 Xcode 快速多轮试错调试时，主动建议转到 Mac mini 实机修改，并在改完后 `git push origin main`。
+  2. **GitHub macOS 云端构建受阻**：当 GitHub Actions 的 `Build macOS` 因托管机队列超时（`The job was not acquired by Runner of type hosted`，`steps: 0` 被取消）或云端编译失败无法产出包时，停止重复盲目重试，立即输出对应版本 `vX.Y.Z` 的完整 Mac mini 终端子 shell 命令（自动拉取 `main`、`zsh build.sh`、`make_release.py dist` 并通过 `gh release upload --clobber` 上传 `.dmg` / `.pkg`）。
+- **发版四资产闭环验收**：每次发版（含 Mac mini 补传完成后）须核验对应 GitHub Release 同时包含且仅包含 `WhiteSee-X.Y.Z-macOS-Universal.dmg`、`WhiteSee-X.Y.Z-macOS-Universal.pkg`、`WhiteSee-X.Y.Z-Windows-x64-Setup.exe` 与 `WhiteSee-X.Y.Z-Windows-x64-Portable.zip` 4 个已上传文件。
