@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.metadata import HistogramData, ImageMetadata
-from .theme import get_icon
+from .theme import get_icon, paint_frosted_panel
 
 
 class _InfoWidthGrip(QWidget):
@@ -97,17 +97,17 @@ class HistogramWidget(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        rect = self.rect().adjusted(1, 1, -1, -1)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         bg_path = QPainterPath()
-        bg_path.addRoundedRect(rect, 9, 9)
-        p.fillPath(bg_path, QColor(14, 16, 21, 210))
-        p.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        bg_path.addRoundedRect(rect, 9.0, 9.0)
+        p.fillPath(bg_path, QColor(12, 14, 19, 210))
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
         p.drawPath(bg_path)
 
-        p.setPen(QPen(QColor(255, 255, 255, 14), 1))
+        p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
         for frac in (0.25, 0.5, 0.75):
             gx = rect.left() + rect.width() * frac
-            p.drawLine(QPointF(gx, rect.top() + 6), QPointF(gx, rect.bottom() - 6))
+            p.drawLine(QPointF(gx, rect.top() + 6.0), QPointF(gx, rect.bottom() - 6.0))
 
         if self._data is None:
             p.setPen(QColor(148, 163, 184, 150))
@@ -121,30 +121,33 @@ class HistogramWidget(QWidget):
         base_y = rect.bottom() - pad_y
 
         channels = [
-            (self._data.luma, QColor(226, 232, 240, 55), QColor(226, 232, 240, 130)),
-            (self._data.red, QColor(248, 113, 113, 72), QColor(248, 113, 113, 210)),
-            (self._data.green, QColor(74, 222, 128, 72), QColor(74, 222, 128, 210)),
-            (self._data.blue, QColor(96, 165, 250, 72), QColor(96, 165, 250, 210)),
+            (self._data.luma, QColor(226, 232, 240, 55), QColor(226, 232, 240, 140)),
+            (self._data.red, QColor(248, 113, 113, 72), QColor(248, 113, 113, 215)),
+            (self._data.green, QColor(74, 222, 128, 72), QColor(74, 222, 128, 215)),
+            (self._data.blue, QColor(96, 165, 250, 72), QColor(96, 165, 250, 215)),
         ]
 
         p.setClipPath(bg_path)
         for arr, fill_col, stroke_col in channels:
             path = QPainterPath()
             path.moveTo(rect.left() + pad_x, base_y)
-            for i in range(0, 256, 2):
+            for i in range(256):
                 x = rect.left() + pad_x + (i / 255.0) * w
                 y = base_y - float(arr[i]) * h
                 path.lineTo(x, y)
             path.lineTo(rect.left() + pad_x + w, base_y)
             path.closeSubpath()
 
-            grad = QLinearGradient(0, rect.top() + pad_y, 0, base_y)
+            grad = QLinearGradient(0.0, rect.top() + pad_y, 0.0, base_y)
             grad.setColorAt(0.0, fill_col)
             c_bot = QColor(fill_col)
             c_bot.setAlpha(12)
             grad.setColorAt(1.0, c_bot)
             p.fillPath(path, grad)
-            p.setPen(QPen(stroke_col, 1.1))
+            pen = QPen(stroke_col, 1.15)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
             p.drawPath(path)
 
 
@@ -171,17 +174,10 @@ class InfoPanel(QWidget):
         super().__init__(parent)
         self._preferred_width = max(self.MIN_WIDTH, min(self.MAX_WIDTH, int(preferred_width)))
         self._hist_expanded = bool(histogram_expanded)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumWidth(self.MIN_WIDTH)
         self.setObjectName("InfoPanel")
-        self.setStyleSheet(
-            """
-            QWidget#InfoPanel {
-                background-color: rgba(20, 22, 29, 232);
-                border-left: 1px solid rgba(255, 255, 255, 24);
-            }
-            """
-        )
+        self.setStyleSheet("QWidget#InfoPanel { background: transparent; border: none; }")
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -202,9 +198,9 @@ class InfoPanel(QWidget):
 
         # Header
         top = QHBoxLayout()
-        lbl_hdr = QLabel("媒体信息与 EXIF")
-        lbl_hdr.setStyleSheet("font-size: 13px; font-weight: 600; color: #F8FAFC; background: transparent;")
-        top.addWidget(lbl_hdr)
+        self._lbl_hdr = QLabel("图片信息与 EXIF")
+        self._lbl_hdr.setStyleSheet("font-size: 13px; font-weight: 600; color: #F8FAFC; background: transparent;")
+        top.addWidget(self._lbl_hdr)
         top.addStretch(1)
 
         btn_x = QPushButton()
@@ -366,7 +362,12 @@ class InfoPanel(QWidget):
         self._body_lay.insertWidget(self._body_lay.count() - 1, card)
         card.show()
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=0.0, tint=QColor(11, 12, 16, 196), border_alpha=28, edge_mode="left")
+
     def show_empty_state(self) -> None:
+        self._lbl_hdr.setText("媒体信息与 EXIF")
         self.histogram.set_data(None)
         self._hist_card.setVisible(False)
         self._clear_cards()
@@ -385,7 +386,15 @@ class InfoPanel(QWidget):
         meta: ImageMetadata,
         hist: HistogramData | None,
         media_extra: list[tuple[str, str]] | None = None,
+        is_video: bool = False,
+        is_live: bool = False,
     ) -> None:
+        if is_video:
+            self._lbl_hdr.setText("视频信息")
+        elif is_live:
+            self._lbl_hdr.setText("实况照片信息")
+        else:
+            self._lbl_hdr.setText("图片信息与 EXIF")
         self.histogram.set_data(hist)
         self._hist_card.setVisible(hist is not None)
         self.histogram.setVisible(hist is not None and self._hist_expanded)

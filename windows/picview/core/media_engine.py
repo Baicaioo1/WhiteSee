@@ -7,12 +7,13 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QTransform
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QTransform
 
 from .crop_engine import save_exported_qimage, unique_output_path
 from .folder_scanner import LIVE_STILL_EXTENSIONS, is_video_file
@@ -131,47 +132,72 @@ def find_live_photo_video(image_path: str) -> str | None:
     return None
 
 
+def _meta_from_container(container) -> tuple[VideoMeta, object | None, int]:
+    """Extract VideoMeta, primary video stream, and rotation from an already open PyAV container."""
+    meta = VideoMeta()
+    vstreams = container.streams.video
+    if not vstreams:
+        return meta, None, 0
+    vs = vstreams[0]
+    rot = _stream_rotation(vs)
+    w = int(vs.width or vs.codec_context.width or 0)
+    h = int(vs.height or vs.codec_context.height or 0)
+    if rot in (90, 270):
+        w, h = h, w
+    rate = vs.average_rate or vs.guessed_rate
+    fps = float(rate) if rate and float(rate) > 0 else 30.0
+    fps = max(1.0, min(240.0, fps))
+
+    dur_ms = 0
+    if vs.duration is not None and vs.time_base is not None:
+        dur_ms = int(round(float(vs.duration * vs.time_base) * 1000.0))
+    elif container.duration is not None:
+        dur_ms = int(round(container.duration / 1000.0))
+    dur_ms = max(0, dur_ms)
+
+    frames = int(vs.frames or 0)
+    if frames <= 0 and dur_ms > 0:
+        frames = max(1, int(round((dur_ms / 1000.0) * fps)))
+
+    meta.width = w
+    meta.height = h
+    meta.duration_ms = dur_ms
+    meta.fps = fps
+    meta.frame_count = max(1, frames)
+    meta.codec = str(vs.codec_context.name or "video").upper()
+    meta.has_audio = len(container.streams.audio) > 0
+    return meta, vs, rot
+
+
 def probe_video(path: str) -> VideoMeta:
     """Inspect video container dimensions, fps, duration, frame count, codec, and audio presence."""
-    meta = VideoMeta()
     try:
         import av
 
         with av.open(path) as container:
-            vstreams = container.streams.video
-            if not vstreams:
-                return meta
-            vs = vstreams[0]
-            rot = _stream_rotation(vs)
-            w = int(vs.width or vs.codec_context.width or 0)
-            h = int(vs.height or vs.codec_context.height or 0)
-            if rot in (90, 270):
-                w, h = h, w
-            rate = vs.average_rate or vs.guessed_rate
-            fps = float(rate) if rate and float(rate) > 0 else 30.0
-            fps = max(1.0, min(240.0, fps))
-
-            dur_ms = 0
-            if vs.duration is not None and vs.time_base is not None:
-                dur_ms = int(round(float(vs.duration * vs.time_base) * 1000.0))
-            elif container.duration is not None:
-                dur_ms = int(round(container.duration / 1000.0))
-            dur_ms = max(0, dur_ms)
-
-            frames = int(vs.frames or 0)
-            if frames <= 0 and dur_ms > 0:
-                frames = max(1, int(round((dur_ms / 1000.0) * fps)))
-
-            meta.width = w
-            meta.height = h
-            meta.duration_ms = dur_ms
-            meta.fps = fps
-            meta.frame_count = max(1, frames)
-            meta.codec = str(vs.codec_context.name or "video").upper()
-            meta.has_audio = len(container.streams.audio) > 0
+            meta, _vs, _rot = _meta_from_container(container)
+            return meta
     except Exception:
-        pass
-    return meta
+        return VideoMeta()
+
+
+def probe_and_first_frame(path: str) -> tuple[VideoMeta, QImage]:
+    """Open video container ONCE to inspect metadata and decode the initial poster frame."""
+    if not path or not os.path.exists(path):
+        return VideoMeta(), QImage()
+    try:
+        import av
+
+        with av.open(path) as container:
+            meta, vs, rot = _meta_from_container(container)
+            if vs is None:
+                return meta, QImage()
+            vs.thread_type = "AUTO"
+            for frame in container.decode(video=0):
+                return meta, _reformat_av_frame_to_qimage(frame, max_dim=0, rotation=rot)
+            return meta, QImage()
+    except Exception:
+        return VideoMeta(), QImage()
 
 
 def format_video_info_rows(vmeta: VideoMeta, is_live: bool = False) -> list[tuple[str, str]]:
@@ -190,14 +216,32 @@ def format_video_info_rows(vmeta: VideoMeta, is_live: bool = False) -> list[tupl
     return rows
 
 
-def _av_frame_to_qimage(frame, rotation: int = 0) -> QImage:
-    rgb = frame.to_rgb().to_ndarray()
+def _reformat_av_frame_to_qimage(frame, max_dim: int = 0, rotation: int = 0) -> QImage:
+    """Convert PyAV VideoFrame to an independent RGB QImage, using C-level libswscale downscaling when requested."""
+    import numpy as np
+
+    fw = int(getattr(frame, "width", 0) or 0)
+    fh = int(getattr(frame, "height", 0) or 0)
+    if max_dim > 0 and fw > 0 and fh > 0 and max(fw, fh) > max_dim:
+        scale = max_dim / max(fw, fh)
+        tw = max(2, int(round(fw * scale)) & ~1)
+        th = max(2, int(round(fh * scale)) & ~1)
+        rf = frame.reformat(width=tw, height=th, format="rgb24")
+    else:
+        rf = frame.to_rgb()
+    rgb = rf.to_ndarray()
+    if not rgb.flags.c_contiguous:
+        rgb = np.ascontiguousarray(rgb)
     h, w, ch = rgb.shape
-    qimg = QImage(rgb.data, w, h, w * ch, QImage.Format.Format_RGB888).copy()
+    qimg = QImage(rgb.data, w, h, int(rgb.strides[0]), QImage.Format.Format_RGB888).copy()
     return _apply_rotation_qimage(qimg, rotation)
 
 
-def extract_video_frame(path: str, time_ms: int = 0) -> QImage:
+def _av_frame_to_qimage(frame, rotation: int = 0) -> QImage:
+    return _reformat_av_frame_to_qimage(frame, max_dim=0, rotation=rotation)
+
+
+def extract_video_frame(path: str, time_ms: int = 0, max_dim: int = 0) -> QImage:
     """Decode the closest frame at/near `time_ms` from a video file into an oriented QImage."""
     if not path or not os.path.exists(path):
         return QImage()
@@ -219,24 +263,60 @@ def extract_video_frame(path: str, time_ms: int = 0) -> QImage:
                     pass
 
             best_frame = None
-            for frame in container.decode(video=0):
+            for idx, frame in enumerate(container.decode(video=0)):
                 best_frame = frame
                 if time_ms <= 0:
                     break
                 f_sec = float(frame.pts * vs.time_base) if frame.pts is not None and vs.time_base is not None else target_sec
-                if f_sec >= target_sec - 0.015:
+                if f_sec >= target_sec - 0.015 or idx >= 90:
                     break
 
             if best_frame is None:
                 return QImage()
-            return _av_frame_to_qimage(best_frame, rot)
+            return _reformat_av_frame_to_qimage(best_frame, max_dim=max_dim, rotation=rot)
     except Exception:
         return QImage()
 
 
 def generate_video_thumbnail(path: str, max_size: int = 180) -> QImage:
-    """Extract a thumbnail frame from video and stamp a crisp circular play badge."""
-    qimg = extract_video_frame(path, time_ms=0)
+    """Extract a thumbnail frame from video via C-level downscaling and stamp a crisp vector play badge."""
+    if not path or not os.path.exists(path):
+        return QImage()
+    qimg = QImage()
+    dur_ms = 0
+    try:
+        import av
+
+        with av.open(path) as container:
+            meta, vs, rot = _meta_from_container(container)
+            if vs is None:
+                return QImage()
+            vs.thread_type = "AUTO"
+            dur_ms = meta.duration_ms
+            if dur_ms > 2500 and vs.time_base is not None:
+                seek_sec = min(1.0, (dur_ms / 1000.0) * 0.1)
+                try:
+                    container.seek(int(round(seek_sec / float(vs.time_base))), any_frame=False, backward=True, stream=vs)
+                except Exception:
+                    pass
+            target_dim = max(180, int(max_size) * 2)
+            first_frame = None
+            for frame in container.decode(video=0):
+                first_frame = frame
+                break
+            if first_frame is None and dur_ms > 2500 and vs.time_base is not None:
+                try:
+                    container.seek(0, any_frame=False, backward=True, stream=vs)
+                    for frame in container.decode(video=0):
+                        first_frame = frame
+                        break
+                except Exception:
+                    pass
+            if first_frame is not None:
+                qimg = _reformat_av_frame_to_qimage(first_frame, max_dim=target_dim, rotation=rot)
+    except Exception:
+        qimg = QImage()
+
     if qimg.isNull():
         return QImage()
     scaled = qimg.scaled(
@@ -246,25 +326,300 @@ def generate_video_thumbnail(path: str, max_size: int = 180) -> QImage:
     )
     out = scaled.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     s = min(out.width(), out.height())
-    badge = max(20, min(36, int(s * 0.28)))
+    badge = max(20, min(34, int(s * 0.28)))
     if badge >= 18:
         p = QPainter(out)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        cx = out.width() - badge // 2 - 6
-        cy = out.height() - badge // 2 - 6
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(15, 17, 23, 185))
-        p.drawEllipse(cx - badge // 2, cy - badge // 2, badge, badge)
-        r = badge * 0.28
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        bx = float(out.width() - badge - 6)
+        by = float(out.height() - badge - 6)
+        p.setPen(QPen(QColor(255, 255, 255, 72), 1.0))
+        p.setBrush(QColor(12, 13, 18, 196))
+        p.drawEllipse(QRectF(bx, by, float(badge), float(badge)))
+
+        cx = bx + badge * 0.5
+        cy = by + badge * 0.5
+        r = badge * 0.26
         tri = QPainterPath()
-        tri.moveTo(cx - r * 0.55, cy - r * 0.9)
-        tri.lineTo(cx + r * 0.95, cy)
-        tri.lineTo(cx - r * 0.55, cy + r * 0.9)
+        tri.moveTo(cx - r * 0.52, cy - r * 0.88)
+        tri.lineTo(cx + r * 0.96, cy)
+        tri.lineTo(cx - r * 0.52, cy + r * 0.88)
         tri.closeSubpath()
-        p.setBrush(QColor(255, 255, 255, 240))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 245))
         p.drawPath(tri)
+
+        if dur_ms > 0 and out.width() >= 76:
+            total_s = max(1, int(round(dur_ms / 1000.0)))
+            m, sec = divmod(total_s, 60)
+            dur_txt = f"{m}:{sec:02d}"
+            font = QFont("Consolas", 8)
+            font.setBold(True)
+            p.setFont(font)
+            fm = p.fontMetrics()
+            tw = fm.horizontalAdvance(dur_txt) + 10
+            th = fm.height() + 3
+            pill_y = out.height() - th - 6.0
+            pill_x = 6.0
+            if pill_x + tw < bx - 3.0:
+                pill_rect = QRectF(pill_x, pill_y, float(tw), float(th))
+                p.setPen(QPen(QColor(255, 255, 255, 40), 1.0))
+                p.setBrush(QColor(12, 13, 18, 196))
+                p.drawRoundedRect(pill_rect, th / 2.0, th / 2.0)
+                p.setPen(QColor(248, 250, 252))
+                p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, dur_txt)
         p.end()
     return out
+
+
+class VideoScrubEngine(QObject):
+    """Background 12-slot progressive filmstrip & latest-target chase-seek preview decoder."""
+
+    FILMSTRIP_SLOTS = 12
+    CACHE_BUCKETS = 72
+
+    filmstrip_slot_ready = Signal(int, int, QImage)  # gen, slot_idx, qimg
+    preview_ready = Signal(int, int, QImage)          # gen, time_ms, qimg
+    paused_frame_ready = Signal(int, int, QImage)     # gen, time_ms, qimg
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._gen = 0
+        self._path = ""
+        self._duration_ms = 0
+        self._preview_cache: dict[int, QImage] = {}
+        self._target: tuple[int, str, int, int, int, bool] | None = None
+        self._alive = True
+        self._container_idle = threading.Event()
+        self._container_idle.set()
+        self._worker = threading.Thread(target=self._preview_loop, name="WhiteSeeScrubWorker", daemon=True)
+        self._worker.start()
+
+    def current_generation(self) -> int:
+        with self._lock:
+            return self._gen
+
+    def start_video(self, path: str, duration_ms: int) -> int:
+        norm = os.path.normpath(path) if path else ""
+        with self._lock:
+            self._gen += 1
+            gen = self._gen
+            self._path = norm
+            self._duration_ms = max(0, int(duration_ms))
+            self._preview_cache.clear()
+            self._target = None
+            self._cond.notify_all()
+        if norm and self._duration_ms > 0:
+            t = threading.Thread(
+                target=self._run_filmstrip,
+                args=(gen, norm, self._duration_ms),
+                name=f"WhiteSeeFilmstrip-{gen}",
+                daemon=True,
+            )
+            t.start()
+        return gen
+
+    def request_preview(self, time_ms: int, duration_ms: int, paused_canvas: bool = False) -> QImage | None:
+        dur = max(1, int(duration_ms))
+        t_ms = max(0, min(dur, int(time_ms)))
+        bucket = max(0, min(self.CACHE_BUCKETS, int(round((t_ms / dur) * self.CACHE_BUCKETS))))
+        with self._lock:
+            if not self._path:
+                return None
+            cached = self._preview_cache.get(bucket)
+            if cached is not None and not paused_canvas:
+                return cached
+            self._target = (self._gen, self._path, t_ms, dur, bucket, bool(paused_canvas))
+            self._cond.notify_all()
+            return cached
+
+    def stop(self) -> None:
+        with self._lock:
+            self._gen += 1
+            self._path = ""
+            self._duration_ms = 0
+            self._target = None
+            self._preview_cache.clear()
+            self._cond.notify_all()
+
+    def release_file(self, wait_ms: int = 400) -> None:
+        self.stop()
+        self._container_idle.wait(timeout=max(0.05, wait_ms / 1000.0))
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._alive = False
+            self._gen += 1
+            self._path = ""
+            self._target = None
+            self._cond.notify_all()
+        self._worker.join(timeout=0.35)
+
+    def _run_filmstrip(self, gen: int, path: str, duration_ms: int) -> None:
+        try:
+            import av
+
+            with av.open(path) as container:
+                if not container.streams.video:
+                    return
+                vs = container.streams.video[0]
+                vs.thread_type = "AUTO"
+                rot = _stream_rotation(vs)
+                dur_sec = max(0.05, duration_ms / 1000.0)
+                step_sec = dur_sec / float(self.FILMSTRIP_SLOTS)
+
+                for i in range(self.FILMSTRIP_SLOTS):
+                    with self._lock:
+                        if not self._alive or self._gen != gen:
+                            return
+                    t_sec = dur_sec * ((i + 0.5) / float(self.FILMSTRIP_SLOTS))
+                    if vs.time_base is not None and t_sec > 0.0:
+                        try:
+                            container.seek(int(round(t_sec / float(vs.time_base))), any_frame=False, backward=True, stream=vs)
+                        except Exception:
+                            pass
+
+                    best_frame = None
+                    min_ok = max(0.0, t_sec - max(0.08, step_sec * 0.35))
+                    for f_idx, frame in enumerate(container.decode(video=0)):
+                        with self._lock:
+                            if not self._alive or self._gen != gen:
+                                return
+                        best_frame = frame
+                        f_sec = (
+                            float(frame.pts * vs.time_base)
+                            if (frame.pts is not None and vs.time_base is not None)
+                            else t_sec
+                        )
+                        if f_sec >= min_ok or f_idx >= 80:
+                            break
+
+                    if best_frame is not None:
+                        qimg = _reformat_av_frame_to_qimage(best_frame, max_dim=180, rotation=rot)
+                        if not qimg.isNull():
+                            try:
+                                self.filmstrip_slot_ready.emit(gen, i, qimg)
+                            except RuntimeError:
+                                return
+        except Exception:
+            return
+
+    def _preview_loop(self) -> None:
+        container = None
+        container_path = ""
+        vs = None
+        rot = 0
+
+        def close_container() -> None:
+            nonlocal container, container_path, vs, rot
+            if container is not None:
+                try:
+                    container.close()
+                except Exception:
+                    pass
+                container = None
+                container_path = ""
+                vs = None
+                rot = 0
+            self._container_idle.set()
+
+        try:
+            import av
+        except Exception:
+            av = None  # type: ignore
+
+        while True:
+            with self._lock:
+                if not self._alive:
+                    break
+                if self._target is None:
+                    self._cond.wait(timeout=1.2 if container is not None else None)
+                    if not self._alive:
+                        break
+                    if self._target is None:
+                        close_container()
+                        continue
+                req = self._target
+                self._target = None
+
+            gen, path, time_ms, dur_ms, bucket, paused_canvas = req
+            with self._lock:
+                cur_gen = self._gen
+            if gen != cur_gen or not path or av is None or not os.path.exists(path):
+                close_container()
+                continue
+
+            try:
+                if container is None or container_path != path:
+                    close_container()
+                    container = av.open(path)
+                    container_path = path
+                    self._container_idle.clear()
+                    if not container.streams.video:
+                        close_container()
+                        continue
+                    vs = container.streams.video[0]
+                    vs.thread_type = "AUTO"
+                    rot = _stream_rotation(vs)
+
+                target_sec = max(0.0, time_ms / 1000.0)
+                dur_sec = max(0.05, dur_ms / 1000.0)
+                tol = max(0.25, dur_sec * 0.008)
+                if vs.time_base is not None:
+                    try:
+                        pts = int(round(target_sec / float(vs.time_base)))
+                        container.seek(pts, any_frame=False, backward=True, stream=vs)
+                    except Exception:
+                        pass
+
+                best_frame = None
+                aborted = False
+                for f_idx, frame in enumerate(container.decode(video=0)):
+                    with self._lock:
+                        if not self._alive or self._gen != gen:
+                            aborted = True
+                            break
+                        if not paused_canvas and self._target is not None:
+                            aborted = True
+                            break
+                    best_frame = frame
+                    f_sec = (
+                        float(frame.pts * vs.time_base)
+                        if (frame.pts is not None and vs.time_base is not None)
+                        else target_sec
+                    )
+                    if (f_idx == 0 and f_sec >= target_sec - tol) or f_sec >= target_sec - 0.04 or f_idx >= 75:
+                        break
+
+                if aborted or best_frame is None:
+                    continue
+
+                preview_img = _reformat_av_frame_to_qimage(best_frame, max_dim=360, rotation=rot)
+                with self._lock:
+                    valid = self._alive and self._gen == gen
+                    if valid and not preview_img.isNull():
+                        self._preview_cache[bucket] = preview_img
+                if valid and not preview_img.isNull():
+                    try:
+                        self.preview_ready.emit(gen, time_ms, preview_img)
+                    except RuntimeError:
+                        pass
+
+                if paused_canvas and valid:
+                    canvas_img = _reformat_av_frame_to_qimage(best_frame, max_dim=1920, rotation=rot)
+                    with self._lock:
+                        still_valid = self._alive and self._gen == gen
+                    if still_valid and not canvas_img.isNull():
+                        try:
+                            self.paused_frame_ready.emit(gen, time_ms, canvas_img)
+                        except RuntimeError:
+                            pass
+            except Exception:
+                close_container()
+
+        close_container()
 
 
 def _qimage_to_rgb_ndarray(qimg: QImage):

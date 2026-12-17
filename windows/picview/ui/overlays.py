@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QMouseEvent
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.config import DoubleClickAction, WindowStrategy
-from .theme import get_app_icon, get_icon, make_glass_panel_style, make_icon_btn_style
+from ..core.config import DoubleClickAction, OpeningMode, WindowStrategy
+from .theme import get_app_icon, get_icon, make_icon_btn_style, paint_frosted_panel
 
 
 def _add_shadow(widget: QWidget, blur: int = 24, y_offset: int = 6, alpha: int = 120) -> None:
@@ -86,22 +86,16 @@ class FloatingTitleBar(QWidget):
     open_file_clicked = Signal()
     strategy_selected = Signal(str)
     double_click_action_selected = Signal(str)
+    opening_mode_selected = Signal(str)
     toolbar_mode_selected = Signal(bool)  # True = PotPlayer auto-hide, False = Always visible
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         self.setFixedHeight(44)
         self.setObjectName("FloatingTitleBar")
-        self.setStyleSheet(
-            """
-            QWidget#FloatingTitleBar {
-                background-color: rgba(20, 22, 28, 212);
-                border-bottom: 1px solid rgba(255, 255, 255, 18);
-            }
-            """
-        )
+        self.setStyleSheet("QWidget#FloatingTitleBar { background: transparent; border: none; }")
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 4, 10, 4)
@@ -194,16 +188,24 @@ class FloatingTitleBar(QWidget):
 
         self._current_strategy = WindowStrategy.SMART_FIT
         self._current_dblclick = DoubleClickAction.FULLSCREEN
+        self._current_opening_mode = OpeningMode.DIFFERENT_FOLDER
         self._auto_hide_toolbar = True
         self._drag_press_global: QPoint | None = None
         self._win_start_pos: QPoint = QPoint()
         self._dragging_win: bool = False
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=0.0, tint=QColor(10, 11, 15, 174), border_alpha=24, edge_mode="bottom")
 
     def set_strategy(self, strategy: str) -> None:
         self._current_strategy = strategy
 
     def set_double_click_action(self, action: str) -> None:
         self._current_dblclick = action
+
+    def set_opening_mode(self, mode: str) -> None:
+        self._current_opening_mode = mode
 
     def set_toolbar_auto_hide(self, auto_hide: bool) -> None:
         self._auto_hide_toolbar = auto_hide
@@ -222,6 +224,13 @@ class FloatingTitleBar(QWidget):
         for key, label in DoubleClickAction.LABELS.items():
             act = menu.addAction(("✓  " if key == self._current_dblclick else "    ") + label)
             act.triggered.connect(lambda _c=False, k=key: self.double_click_action_selected.emit(k))
+
+        menu.addSeparator()
+        hdr_open = menu.addAction("打开方式（多窗口）")
+        hdr_open.setEnabled(False)
+        for key, label in OpeningMode.LABELS.items():
+            act = menu.addAction(("✓  " if key == self._current_opening_mode else "    ") + label)
+            act.triggered.connect(lambda _c=False, k=key: self.opening_mode_selected.emit(k))
 
         menu.addSeparator()
         hdr3 = menu.addAction("底部工具栏模式")
@@ -332,9 +341,9 @@ class FloatingToolBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("FloatingPillBar")
-        self.setStyleSheet(f"QWidget#FloatingPillBar {{ {make_glass_panel_style(radius=16, alpha=216)} }}")
+        self.setStyleSheet("QWidget#FloatingPillBar { background: transparent; border: none; }")
         self.setFixedHeight(48)
 
         lay = QHBoxLayout(self)
@@ -410,6 +419,10 @@ class FloatingToolBar(QWidget):
 
         self.adjustSize()
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=16.0, tint=QColor(12, 13, 17, 174), border_alpha=34)
+
 
 class AnimControlBar(QWidget):
     """Compact floating playback control bar for animated GIF / WebP files."""
@@ -422,9 +435,9 @@ class AnimControlBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("AnimBar")
-        self.setStyleSheet(f"QWidget#AnimBar {{ {make_glass_panel_style(radius=12, alpha=216)} }}")
+        self.setStyleSheet("QWidget#AnimBar { background: transparent; border: none; }")
         self.setFixedHeight(36)
 
         lay = QHBoxLayout(self)
@@ -468,6 +481,10 @@ class AnimControlBar(QWidget):
         self.cmb_speed.currentIndexChanged.connect(self._on_speed)
         self.adjustSize()
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=12.0, tint=QColor(12, 13, 17, 176), border_alpha=32)
+
     def _on_slider_changed(self, val: int) -> None:
         if not self._updating_slider:
             self.seek_requested.emit(val)
@@ -488,47 +505,72 @@ class AnimControlBar(QWidget):
 
 
 class EdgeNavButton(QPushButton):
-    """Translucent circular edge navigation button (< and >)."""
+    """Anti-aliased circular frosted glass navigation button (< and >)."""
 
     def __init__(self, direction: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._icon_name = "prev" if direction == "prev" else "next"
+        self._hovered = False
+        self._pressed = False
         self.setFixedSize(44, 44)
-        self.setIcon(get_icon("prev" if direction == "prev" else "next", "#FFFFFF", 22))
-        self.setIconSize(QSize(22, 22))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("上一张 (←)" if direction == "prev" else "下一张 (→)")
-        self.setStyleSheet(
-            """
-            QPushButton {
-                background-color: rgba(24, 26, 33, 168);
-                border: 1px solid rgba(255, 255, 255, 24);
-                border-radius: 22px;
-            }
-            QPushButton:hover {
-                background-color: rgba(10, 132, 255, 210);
-                border: 1px solid rgba(255, 255, 255, 65);
-            }
-            QPushButton:pressed {
-                background-color: rgba(10, 132, 255, 240);
-            }
-            """
-        )
+        self.setStyleSheet("QPushButton { background: transparent; border: none; }")
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        if self._pressed:
+            tint = QColor(10, 132, 255, 232)
+            border_alpha = 90
+        elif self._hovered:
+            tint = QColor(10, 132, 255, 200)
+            border_alpha = 72
+        else:
+            tint = QColor(14, 15, 20, 160)
+            border_alpha = 36
+        paint_frosted_panel(self, p, circle=True, tint=tint, border_alpha=border_alpha)
+        ico = get_icon(self._icon_name, "#FFFFFF", 22)
+        cx = (self.width() - 22) // 2
+        cy = (self.height() - 22) // 2
+        ico.paint(p, QRect(cx, cy, 22, 22))
 
 
 class ToastHUD(QLabel):
-    """Sleek floating macOS-style translucent HUD badge for zoom % and action feedback."""
+    """Sleek floating macOS-style translucent HUD pill for zoom % and action feedback."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet(
             """
             QLabel {
-                background-color: rgba(20, 22, 28, 222);
+                background: transparent;
+                border: none;
                 color: #F8FAFC;
-                border: 1px solid rgba(255, 255, 255, 28);
-                border-radius: 12px;
                 padding: 8px 18px;
                 font-size: 13px;
                 font-weight: 500;
@@ -537,6 +579,7 @@ class ToastHUD(QLabel):
         )
         self._opacity = QGraphicsOpacityEffect(self)
         self._opacity.setOpacity(0.0)
+        self._opacity.setEnabled(False)
         self.setGraphicsEffect(self._opacity)
 
         self._anim = QPropertyAnimation(self._opacity, b"opacity", self)
@@ -549,6 +592,17 @@ class ToastHUD(QLabel):
         self._timer.timeout.connect(self._fade_out)
         self.hide()
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(
+            self,
+            p,
+            radius=max(10.0, self.height() / 2.0),
+            tint=QColor(12, 13, 17, 204),
+            border_alpha=38,
+        )
+        super().paintEvent(event)
+
     def show_message(self, text: str, duration_ms: int = 1250) -> None:
         self.setText(text)
         self.adjustSize()
@@ -559,17 +613,23 @@ class ToastHUD(QLabel):
         self.raise_()
 
         self._anim.stop()
-        self._anim.setStartValue(self._opacity.opacity())
+        cur = self._opacity.opacity() if self._opacity.isEnabled() else 1.0
+        self._opacity.setEnabled(True)
+        self._anim.setStartValue(cur)
         self._anim.setEndValue(1.0)
         self._anim.start()
         self._timer.start(duration_ms)
 
     def _fade_out(self) -> None:
         self._anim.stop()
+        self._opacity.setEnabled(True)
         self._anim.setStartValue(self._opacity.opacity())
         self._anim.setEndValue(0.0)
         self._anim.start()
 
     def _on_anim_done(self) -> None:
         if self._opacity.opacity() <= 0.01:
+            self._opacity.setEnabled(False)
             self.hide()
+        elif self._opacity.opacity() >= 0.99:
+            self._opacity.setEnabled(False)

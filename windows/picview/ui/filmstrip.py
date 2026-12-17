@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPainterPath, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from ..core.image_loader import ImageCacheManager
-from .theme import make_glass_panel_style
+from .theme import paint_frosted_panel
 
 
 class _FilmstripResizeGrip(QWidget):
@@ -31,10 +31,10 @@ class _FilmstripResizeGrip(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w = min(44, max(24, self.width() // 16))
-        x = (self.width() - w) // 2
+        x = (self.width() - w) * 0.5
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 76 if self.underMouse() or self._dragging else 42))
-        p.drawRoundedRect(x, 2, w, 3, 1.5, 1.5)
+        p.setBrush(QColor(255, 255, 255, 84 if self.underMouse() or self._dragging else 46))
+        p.drawRoundedRect(QRectF(x, 2.5, float(w), 3.0), 1.5, 1.5)
 
     def enterEvent(self, event) -> None:
         self.update()
@@ -113,10 +113,10 @@ class FilmstripBar(QWidget):
         self._raw_thumbs: dict[int, QPixmap] = {}
         self._placeholder = self._make_placeholder()
 
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedHeight(self._thumb_size + 28)
         self.setObjectName("FilmstripBar")
-        self.setStyleSheet(f"QWidget#FilmstripBar {{ {make_glass_panel_style(radius=14, alpha=224)} }}")
+        self.setStyleSheet("QWidget#FilmstripBar { background: transparent; border: none; }")
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 2, 8, 5)
@@ -204,26 +204,46 @@ class FilmstripBar(QWidget):
             self.size_committed.emit(clamped)
 
     def _make_placeholder(self) -> QIcon:
-        pm = QPixmap(self._thumb_size, self._thumb_size)
-        pm.fill(QColor(36, 39, 48))
+        s = self._thumb_size
+        dpr = max(1.0, self.devicePixelRatioF())
+        px = max(s, int(round(s * dpr)))
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        r = 6.0 * dpr
+        path.addRoundedRect(QRectF(0.0, 0.0, float(px), float(px)), r, r)
+        p.fillPath(path, QColor(28, 30, 38, 210))
+        p.end()
+        pm.setDevicePixelRatio(dpr)
         return QIcon(pm)
 
     def _format_square_thumb(self, pix: QPixmap) -> QIcon:
         s = self._thumb_size
-        out = QPixmap(s, s)
+        dpr = max(1.0, self.devicePixelRatioF())
+        px = max(s, int(round(s * dpr)))
+        out = QPixmap(px, px)
         out.fill(Qt.GlobalColor.transparent)
         scaled = pix.scaled(
-            s,
-            s,
+            px,
+            px,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
+        scaled.setDevicePixelRatio(1.0)
         p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        x = (s - scaled.width()) // 2
-        y = (s - scaled.height()) // 2
-        p.drawPixmap(x, y, scaled)
+        dx = (px - scaled.width()) * 0.5
+        dy = (px - scaled.height()) * 0.5
+        clip = QPainterPath()
+        r = 6.0 * dpr
+        clip.addRoundedRect(QRectF(dx, dy, float(scaled.width()), float(scaled.height())), r, r)
+        p.setClipPath(clip)
+        p.drawPixmap(QRectF(dx, dy, float(scaled.width()), float(scaled.height())), scaled, QRectF(scaled.rect()))
         p.end()
+        out.setDevicePixelRatio(dpr)
         return QIcon(out)
 
     def set_images(self, paths: list[str], current_index: int = 0) -> None:
@@ -274,9 +294,10 @@ class FilmstripBar(QWidget):
         start = max(0, start - 6)
         end = min(len(self._paths) - 1, end + 6)
 
+        req_sz = 260 if int(round(self._thumb_size * max(1.0, self.devicePixelRatioF()))) > 160 else 180
         for idx in range(start, end + 1):
             p = self._paths[idx]
-            pix = self._cache.request_thumbnail(p, size=180)
+            pix = self._cache.request_thumbnail(p, size=req_sz)
             if pix is not None:
                 self._raw_thumbs[idx] = pix
                 item = self.list_widget.item(idx)
@@ -302,6 +323,14 @@ class FilmstripBar(QWidget):
         row = self.list_widget.row(item)
         if 0 <= row < len(self._paths):
             self.thumb_context_requested.emit(self._paths[row], self.list_widget.viewport().mapToGlobal(pos))
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=14.0, tint=QColor(11, 12, 16, 184), border_alpha=30)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._request_visible_thumbs()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

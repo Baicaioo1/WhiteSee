@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIntValidator
+from PySide6.QtGui import QColor, QIntValidator, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.crop_engine import CROP_ASPECT_PRESETS
-from .theme import get_icon, make_glass_panel_style
+from .theme import get_icon, paint_frosted_panel
 
 
 class CropControlBar(QWidget):
@@ -33,20 +33,20 @@ class CropControlBar(QWidget):
 
     def __init__(self, show_grid: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("CropControlBar")
         self.setStyleSheet(
-            f"""
-            QWidget#CropControlBar {{ {make_glass_panel_style(radius=16, alpha=236)} }}
-            QLineEdit {{
+            """
+            QWidget#CropControlBar { background: transparent; border: none; }
+            QLineEdit {
                 background: rgba(255, 255, 255, 15);
                 border: 1px solid rgba(255, 255, 255, 26);
                 border-radius: 6px;
                 padding: 3px 6px;
                 color: #F8FAFC;
                 font-size: 12px;
-            }}
-            QLineEdit:focus {{ border: 1px solid #0A84FF; }}
+            }
+            QLineEdit:focus { border: 1px solid #0A84FF; }
             """
         )
 
@@ -208,6 +208,10 @@ class CropControlBar(QWidget):
         root.addWidget(self.lbl_notice)
 
         self.adjustSize()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=16.0, tint=QColor(12, 13, 17, 204), border_alpha=36)
 
     @staticmethod
     def _muted_lbl(txt: str) -> QLabel:

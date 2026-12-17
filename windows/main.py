@@ -73,7 +73,7 @@ def main() -> int:
             return 0
 
     from picview import __app_name__, __version__
-    from picview.core.config import ConfigManager
+    from picview.core.config import ConfigManager, OpeningMode
     from picview.core.win_integration import (
         apply_windows_dwm_style,
         is_registered_to_current_exe,
@@ -92,13 +92,102 @@ def main() -> int:
     config_mgr = ConfigManager()
     windows: list[PicViewMainWindow] = []
 
-    def create_window(path: str | None = None) -> PicViewMainWindow:
-        win = PicViewMainWindow(config_mgr, initial_path=path)
-        win.spawn_new_window.connect(lambda p: create_window(p or None))
-        win.destroyed.connect(lambda: windows.remove(win) if win in windows else None)
-        windows.append(win)
-        apply_windows_dwm_style(int(win.winId()), rounded=not win._is_fullscreen)
+    def _norm_folder(path: str | None) -> str:
+        if not path:
+            return ""
+        try:
+            abs_p = os.path.abspath(path)
+            target = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
+            return os.path.normcase(os.path.normpath(target))
+        except Exception:
+            return ""
+
+    def _focus_window(win: PicViewMainWindow) -> None:
+        if win.isMinimized():
+            win.showNormal()
         win.show()
+        win.raise_()
+        win.activateWindow()
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
+            except Exception:
+                pass
+
+    def create_window(path: str | None = None) -> PicViewMainWindow:
+        anchor = next((w for w in windows if w.isActiveWindow()), windows[-1] if windows else None)
+        win = PicViewMainWindow(config_mgr, initial_path=path)
+        win.set_open_router(route_open_path)
+        win.spawn_new_window.connect(lambda p: create_window(p or None))
+        win.destroyed.connect(lambda _o=None, w=win: windows.remove(w) if w in windows else None)
+        if anchor is not None and not anchor.isFullScreen() and not anchor.isMaximized():
+            screen = anchor.screen() or QGuiApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else None
+            nx = anchor.x() + 28
+            ny = anchor.y() + 28
+            if avail is not None:
+                if nx + win.width() > avail.right():
+                    nx = avail.left() + 40
+                if ny + win.height() > avail.bottom():
+                    ny = avail.top() + 32
+            win.move(nx, ny)
+        windows.append(win)
+        apply_windows_dwm_style(
+            int(win.winId()),
+            rounded=not win._is_fullscreen,
+            backdrop="acrylic" if (config_mgr.data.enable_frosted_glass and not win._is_fullscreen) else "none",
+        )
+        win.show()
+        return win
+
+    def route_open_path(
+        path: str,
+        source_win: PicViewMainWindow | None = None,
+        force_new: bool = False,
+    ) -> PicViewMainWindow:
+        if force_new or not windows:
+            win = create_window(path)
+            _focus_window(win)
+            return win
+
+        mode = config_mgr.data.opening_mode
+        active = source_win or next((w for w in windows if w.isActiveWindow()), windows[-1])
+
+        if mode == OpeningMode.MULTI_WINDOW:
+            if not active.canvas.has_image() and not active._current_folder:
+                active.open_path(path, _routed=True)
+                _focus_window(active)
+                return active
+            win = create_window(path)
+            _focus_window(win)
+            return win
+
+        if mode == OpeningMode.SINGLE_WINDOW:
+            active.open_path(path, _routed=True)
+            _focus_window(active)
+            return active
+
+        # Default: OpeningMode.DIFFERENT_FOLDER
+        target_dir = _norm_folder(path)
+        if target_dir and _norm_folder(active._current_folder) == target_dir:
+            active.open_path(path, _routed=True)
+            _focus_window(active)
+            return active
+
+        if target_dir:
+            for existing in windows:
+                if _norm_folder(existing._current_folder) == target_dir:
+                    existing.open_path(path, _routed=True)
+                    _focus_window(existing)
+                    return existing
+
+        if not active.canvas.has_image() and not active._current_folder:
+            active.open_path(path, _routed=True)
+            _focus_window(active)
+            return active
+
+        win = create_window(path)
+        _focus_window(win)
         return win
 
     primary = create_window(initial)
@@ -139,18 +228,7 @@ def main() -> int:
             if conn.waitForReadyRead(200):
                 raw = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip()
                 if raw and os.path.exists(raw):
-                    target = windows[-1] if windows else create_window(None)
-                    target.open_path(raw)
-                    if target.isMinimized():
-                        target.showNormal()
-                    target.show()
-                    target.raise_()
-                    target.activateWindow()
-                    if sys.platform == "win32":
-                        try:
-                            ctypes.windll.user32.SetForegroundWindow(int(target.winId()))
-                        except Exception:
-                            pass
+                    route_open_path(raw)
             conn.close()
 
         server.newConnection.connect(_on_new_ipc_connection)

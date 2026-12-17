@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -114,10 +114,11 @@ class UpdateDialog(QDialog):
         self._is_setup = True
 
         self.setWindowIcon(get_app_icon(64))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(504, 478)
         self.setStyleSheet(
             """
-            QDialog { background-color: #16181F; color: #EAECEF; }
+            QDialog { background: transparent; color: #EAECEF; }
             QPlainTextEdit {
                 background: rgba(255, 255, 255, 10);
                 border: 1px solid rgba(255, 255, 255, 18);
@@ -267,9 +268,18 @@ class UpdateDialog(QDialog):
             "QPushButton:hover { background: rgba(255,255,255,26); }"
         )
 
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(), QColor(10, 11, 15, 208 if self._cfg.enable_frosted_glass else 255))
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        apply_windows_dwm_style(int(self.winId()), rounded=True)
+        apply_windows_dwm_style(
+            int(self.winId()),
+            rounded=True,
+            backdrop="acrylic" if self._cfg.enable_frosted_glass else "none",
+        )
 
     def _refresh_pref_hint(self) -> None:
         if self.chk_mute_prompts.isChecked():

@@ -52,6 +52,7 @@ class LoadedImage:
     frame_count: int = 1
     has_alpha: bool = False
     error: str = ""
+    video_meta: object | None = None
 
 
 def _pil_to_qimage(pil_img: "Image.Image") -> QImage:
@@ -88,14 +89,13 @@ def load_image_sync(path: str, max_svg_dim: int = 2048) -> LoadedImage:
         return LoadedImage(norm_path, QImage(), 0, 0, fmt_label, error="文件不存在")
 
     try:
-        # 0. Video files (decode poster frame synchronously via PyAV)
+        # 0. Video files (single-open metadata + poster frame decode via PyAV)
         if ext in VIDEO_EXTENSIONS:
-            from .media_engine import extract_video_frame, probe_video
+            from .media_engine import probe_and_first_frame
 
-            qimg = extract_video_frame(norm_path, time_ms=0)
+            vmeta, qimg = probe_and_first_frame(norm_path)
             if qimg.isNull():
                 return LoadedImage(norm_path, QImage(), 0, 0, f"VIDEO ({fmt_label})", error="无法解码视频首帧")
-            vmeta = probe_video(norm_path)
             return LoadedImage(
                 path=norm_path,
                 qimage=qimg,
@@ -105,6 +105,7 @@ def load_image_sync(path: str, max_svg_dim: int = 2048) -> LoadedImage:
                 is_animated=False,
                 frame_count=vmeta.frame_count or 1,
                 has_alpha=False,
+                video_meta=vmeta,
             )
 
         # 1. SVG / SVGZ vector rendering (lazy QSvgRenderer)
@@ -262,7 +263,7 @@ def load_thumbnail_sync(path: str, size: int = 220) -> QImage:
         if ext in VIDEO_EXTENSIONS:
             from .media_engine import generate_video_thumbnail
 
-            return generate_video_thumbnail(norm_path, size=size)
+            return generate_video_thumbnail(norm_path, max_size=size)
 
         if ext in VECTOR_EXTENSIONS:
             from PySide6.QtSvg import QSvgRenderer
