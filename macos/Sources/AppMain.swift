@@ -17,7 +17,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
             window.backgroundColor = NSColor(white: 0.96, alpha: 1)
         case "dark":
             window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(srgbRed: 0.09, green: 0.095, blue: 0.115, alpha: 1)
+            window.backgroundColor = NSColor(srgbRed: 0.035, green: 0.038, blue: 0.048, alpha: 1)
         default:
             window.appearance = nil
             window.backgroundColor = .windowBackgroundColor

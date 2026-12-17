@@ -49,6 +49,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
+    @Environment(\.colorScheme) private var systemColorScheme
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings: ViewerSettings
     @State private var selection: SettingsCategory?
@@ -101,7 +102,11 @@ struct SettingsView: View {
         }
         .frame(width: 790, height: 650)
         .interactiveDismissDisabled(associations.applying)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(
+            (settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light))
+                ? Color(nsColor: .windowBackgroundColor)
+                : Color(red: 0.042, green: 0.045, blue: 0.056)
+        )
         .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
     }
 

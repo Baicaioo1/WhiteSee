@@ -15,6 +15,43 @@ struct ToolButton: View {
     }
 }
 
+struct EdgeNavArrowButton: View {
+    let symbol: String
+    let help: String
+    let onHoverChange: (Bool) -> Void
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle((hovering || ViewerSettings.shared.theme != "light") ? Color.white : Color.primary)
+                .background(
+                    Circle().fill(hovering ? Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.84) : .clear)
+                )
+                .whiteseeCapsuleGlass(bordered: true)
+                .overlay {
+                    if hovering {
+                        Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .onHover { over in
+            hovering = over
+            onHoverChange(over)
+        }
+    }
+}
+
+private enum SideNavEdge: Equatable {
+    case left, right
+}
+
 struct ViewerRoot: View {
     @ObservedObject var model: ViewerModel
     @ObservedObject var settings = ViewerSettings.shared
@@ -22,6 +59,9 @@ struct ViewerRoot: View {
     @State private var filterDraft = ""
     @State private var fitAnimationToken = 0
     @State private var hoveringVideoBar = false
+    @State private var edgeNavSide: SideNavEdge?
+    @State private var hoverLeftNav = false
+    @State private var hoverRightNav = false
     @StateObject private var reveal = BarReveal()
     private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
     private var docked: Bool { !floating && !model.immersive }
@@ -32,7 +72,10 @@ struct ViewerRoot: View {
     private var bottomHeight: CGFloat { settings[.bottom] + (hasGallery ? settings[.thumbnails] + 1 : 0) }
     private var canvasTopInset: CGFloat { (floating && model.barsPinned) ? (settings[.top] + 1) : 0 }
     private var canvasBottomInset: CGFloat { (floating && model.barsPinned) ? (bottomHeight + 1) : 0 }
-    private var barAnimation: Animation? { reveal.resizing == nil ? .easeOut(duration: 0.16) : nil }
+    private var canShowSideNav: Bool { model.hasImage && model.items.count > 1 && !model.cropping && !model.busy }
+    private var barAnimation: Animation? {
+        reveal.resizing == nil ? .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.34) : nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,7 +126,7 @@ struct ViewerRoot: View {
                         }
                         .padding(.top, canvasTopInset)
                         .padding(.bottom, canvasBottomInset)
-                        .animation(.easeInOut(duration: 0.24), value: canvasTopInset + canvasBottomInset)
+                        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.34), value: canvasTopInset + canvasBottomInset)
                     }
                     if !model.hasImage && !model.busy && !model.loadingImage {
                         Color.clear
@@ -91,6 +134,34 @@ struct ViewerRoot: View {
                             .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
                             .allowsHitTesting(false)
                         emptyState
+                    }
+                    if canShowSideNav {
+                        let showLeft = edgeNavSide == .left || hoverLeftNav
+                        let inspectorBlocked = (docked && model.inspector != nil && !model.cropping)
+                            || (floating && model.inspector != nil && (model.barsPinned || reveal.visible == .right))
+                        let showRight = !inspectorBlocked && (edgeNavSide == .right || hoverRightNav)
+                        HStack {
+                            EdgeNavArrowButton(symbol: "chevron.left", help: "上一张 ←", onHoverChange: { hoverLeftNav = $0 }) {
+                                model.navigate(-1)
+                            }
+                            .opacity(showLeft ? 1 : 0)
+                            .scaleEffect(showLeft ? 1 : 0.92)
+                            .allowsHitTesting(showLeft)
+
+                            Spacer()
+
+                            EdgeNavArrowButton(symbol: "chevron.right", help: "下一张 →", onHoverChange: { hoverRightNav = $0 }) {
+                                model.navigate(1)
+                            }
+                            .opacity(showRight ? 1 : 0)
+                            .scaleEffect(showRight ? 1 : 0.92)
+                            .allowsHitTesting(showRight)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, canvasTopInset)
+                        .padding(.bottom, canvasBottomInset)
+                        .animation(.easeOut(duration: 0.24), value: showLeft)
+                        .animation(.easeOut(duration: 0.24), value: showRight)
                     }
                     if model.busy {
                         VStack(spacing: 12) { ProgressView().controlSize(.regular); Text(model.busyText).font(.callout).lineLimit(1) }
@@ -101,7 +172,7 @@ struct ViewerRoot: View {
                         if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).whiteseeCapsuleGlass().padding(.bottom, 20 + (floating && showBottom ? bottomHeight : 0)).transition(.opacity) }
                     }.allowsHitTesting(false)
                     if model.immersive && !floating {
-                        VStack { HStack { Spacer(); Button { model.immersive = false } label: { Label("退出沉浸", systemImage: "rectangle.topthird.inset.filled") }.buttonStyle(.bordered).padding(16) }; Spacer() }
+                        VStack { HStack { Spacer(); Button { model.immersive = false } label: { Label("退出沉浸", systemImage: "rectangle.topthird.inset.filled") }.buttonStyle(.bordered).padding(.top, 32).padding(16) }; Spacer() }
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -132,18 +203,22 @@ struct ViewerRoot: View {
         .animation(barAnimation, value: hasGallery)
         .overlay { if floating { floatingControls } }
         .background {
-            if floating {
-                WindowEdgeTracker(hideWindowButtons: !showTop) { point, size in
-                    guard !model.barsPinned, !filterPopover, !hoveringVideoBar, model.canvas?.isPanning != true else { return }
-                    reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 16 : 48)
-                }
+            WindowEdgeTracker(
+                hideWindowButtons: floating && !showTop,
+                isBottomVisible: reveal.visible == .bottom,
+                bottomTrigger: hasVideoBar ? 16 : 48
+            ) { point, size in
+                updateEdgeNav(point: point, in: size)
+                guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, model.canvas?.isPanning != true else { return }
+                reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 16 : 48)
             }
         }
-        // Let both canvas and edge tracking extend under the transparent native title bar.
-        .ignoresSafeArea(.container, edges: floating ? .top : [])
+        // Extend top chrome cleanly behind the transparent titlebar in both docked and floating modes.
+        .ignoresSafeArea(.container, edges: .top)
         .onAppear { syncWindowAppearance() }
         .onChange(of: settings.theme) { _, _ in syncWindowAppearance() }
         .onChange(of: hasVideoBar) { _, active in if !active { hoveringVideoBar = false } }
+        .onChange(of: canShowSideNav) { _, canShow in if !canShow { edgeNavSide = nil; hoverLeftNav = false; hoverRightNav = false } }
         .onChange(of: floating) { _, _ in reveal.show(nil); model.barsPinned = false }
         .onChange(of: hasGallery) { _, _ in
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
@@ -175,6 +250,26 @@ struct ViewerRoot: View {
         .onChange(of: settings.windowMode) { _, _ in model.applyDefaultViewMode() }
     }
 
+    private func updateEdgeNav(point: CGPoint?, in size: CGSize) {
+        guard let point, canShowSideNav, model.canvas?.isPanning != true else {
+            if edgeNavSide != nil { edgeNavSide = nil }
+            return
+        }
+        let topGuard = (showTop || docked) ? settings[.top] + 10 : 54
+        let bottomGuard = (showBottom || docked) ? bottomHeight + 10 : (hasVideoBar ? 74 : 54)
+        let inspectorVisible = (docked && model.inspector != nil && !model.cropping)
+            || (floating && model.inspector != nil && (model.barsPinned || reveal.visible == .right))
+        let next: SideNavEdge?
+        if point.y > topGuard && (size.height - point.y) > bottomGuard {
+            if point.x <= 110 { next = .left }
+            else if (size.width - point.x) <= 110 && !inspectorVisible { next = .right }
+            else { next = nil }
+        } else {
+            next = nil
+        }
+        if edgeNavSide != next { edgeNavSide = next }
+    }
+
     private func syncWindowAppearance() {
         guard let window = model.window else { return }
         switch settings.theme {
@@ -183,7 +278,7 @@ struct ViewerRoot: View {
             window.backgroundColor = NSColor(white: 0.96, alpha: 1)
         case "dark":
             window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(srgbRed: 0.09, green: 0.095, blue: 0.115, alpha: 1)
+            window.backgroundColor = NSColor(srgbRed: 0.035, green: 0.038, blue: 0.048, alpha: 1)
         default:
             window.appearance = nil
             window.backgroundColor = .windowBackgroundColor

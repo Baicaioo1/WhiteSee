@@ -166,8 +166,8 @@ final class ImageCanvas: NSView {
                     }
                 }
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.24
-                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    context.duration = 0.34
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     context.allowsImplicitAnimation = true
                     imageView.animator().frame = rect
                 }
