@@ -63,6 +63,9 @@ DWMWA_COLOR_NONE = 0xFFFFFFFE
 _WCA_ACCENT_POLICY = 19
 _ACCENT_DISABLED = 0
 _ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+_GWL_STYLE = -16
+_WS_SYSMENU = 0x00080000
+_SWP_FRAME_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
 
 
 class _MARGINS(ctypes.Structure):
@@ -128,11 +131,18 @@ def apply_windows_dwm_style(
     rounded: bool = True,
     border_color_bgr: int | None = None,
     backdrop: str = "acrylic",
+    hide_caption_buttons: bool = False,
 ) -> None:
     """Apply Windows 11 native rounded corners, dark mode, subtle border, and DWM Acrylic backdrop."""
     if sys.platform != "win32" or not hwnd:
         return
     try:
+        if hide_caption_buttons:
+            user32 = ctypes.windll.user32
+            style = user32.GetWindowLongW(hwnd, _GWL_STYLE)
+            if style & _WS_SYSMENU:
+                user32.SetWindowLongW(hwnd, _GWL_STYLE, style & ~_WS_SYSMENU)
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, _SWP_FRAME_FLAGS)
         dwmapi = ctypes.windll.dwmapi
         dark = ctypes.c_int(1)
         dwmapi.DwmSetWindowAttribute(

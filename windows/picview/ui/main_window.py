@@ -580,6 +580,7 @@ class PicViewMainWindow(QWidget):
                 int(self.winId()),
                 rounded=not self._is_fullscreen,
                 backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
+                hide_caption_buttons=self._native_dwm_frameless,
             )
             self._sync_global_hotkey()
         self._backdrop_rev = -1
@@ -639,6 +640,7 @@ class PicViewMainWindow(QWidget):
             int(self.winId()),
             rounded=not self._is_fullscreen,
             backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
+            hide_caption_buttons=self._native_dwm_frameless,
         )
         self._sync_global_hotkey()
         self._layout_overlays()
@@ -2627,6 +2629,7 @@ class PicViewMainWindow(QWidget):
             int(self.winId()),
             rounded=not self._is_fullscreen,
             backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
+            hide_caption_buttons=self._native_dwm_frameless,
         )
         self.titlebar.set_always_on_top(self._cfg.always_on_top)
         self.show_toast("窗口已置顶" if self._cfg.always_on_top else "已取消窗口置顶")
@@ -2654,6 +2657,7 @@ class PicViewMainWindow(QWidget):
                 int(self.winId()),
                 rounded=True,
                 backdrop="acrylic" if self._cfg.enable_frosted_glass else "none",
+                hide_caption_buttons=self._native_dwm_frameless,
             )
             self.toolbar.btn_full.set_icon_name("fullscreen")
             self.toolbar.btn_full.set_active(False)
@@ -2661,7 +2665,12 @@ class PicViewMainWindow(QWidget):
             self._normal_geometry = self.geometry()
             self._is_fullscreen = True
             self.showFullScreen()
-            apply_windows_dwm_style(int(self.winId()), rounded=False, backdrop="none")
+            apply_windows_dwm_style(
+                int(self.winId()),
+                rounded=False,
+                backdrop="none",
+                hide_caption_buttons=self._native_dwm_frameless,
+            )
             self.toolbar.btn_full.set_icon_name("exit_fullscreen")
             self.toolbar.btn_full.set_active(True)
             self._cursor_hide_timer.start(2200)

@@ -1,4 +1,4 @@
-# WhiteSee (v1.11.10)
+# WhiteSee (v1.11.11)
 
 WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生桌面看图与实况/视频浏览软件，已整合 **macOS**（Swift + AppKit + SwiftUI）与 **Windows**（Python + PySide6 / Qt6）双端代码，支持应用内检查更新与「蓝山摄影卡片」统一应用图标。
 
@@ -8,22 +8,22 @@ WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生�
   <thead>
     <tr>
       <th align="left">OS</th>
-      <th align="left">Download（点击直接下载 v1.11.10）</th>
+      <th align="left">Download（点击直接下载 v1.11.11）</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td>Windows</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.10/WhiteSee-1.11.10-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Setup x64"></a><br>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.10/WhiteSee-1.11.10-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.11/WhiteSee-1.11.11-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Setup x64"></a><br>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.11/WhiteSee-1.11.11-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td>macOS</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.10/WhiteSee-1.11.10-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Apple%20Silicon%20%26%20Intel-000000?style=flat&logo=apple&logoColor=white" height="24" alt="macOS DMG"></a><br>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.10/WhiteSee-1.11.10-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Apple%20Silicon%20%26%20Intel-0A84FF?style=flat&logo=apple&logoColor=white" height="24" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.11/WhiteSee-1.11.11-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Apple%20Silicon%20%26%20Intel-000000?style=flat&logo=apple&logoColor=white" height="24" alt="macOS DMG"></a><br>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.11/WhiteSee-1.11.11-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Apple%20Silicon%20%26%20Intel-0A84FF?style=flat&logo=apple&logoColor=white" height="24" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -39,7 +39,7 @@ WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生�
 | [`windows/`](windows/) | Windows 极简版（PySide6 / Qt6 + QtMultimedia + PyAV + WinRT 离线 OCR） |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | 双端 GitHub Actions 自动构建与联合发布工作流 |
 
-## 核心特性（双端同步 v1.11.10）
+## 核心特性（双端同步 v1.11.11）
 
 - **丝滑缩放与 Mac 级毛玻璃视觉**：双端统一深黑曜石毛玻璃质感（Windows 支持原生 DWM Acrylic 透视窗体与栏内模糊），Mipmap 抗锯齿降采样与高精度矢量绘制彻底消除线条毛边；支持多窗口按不同文件夹自动独立打开。
 - **实况照片（Live Photo）与视频浏览**：双端自动识别 Apple 配对实况（HEIC/JPG + MOV）及动态照片，支持 MP4/MOV 等视频播放、`[ / ]` 按帧步进、`Shift+←/→` 按秒定位，并支持一键截取当前画面帧（保存、复制或贴图置顶）。
