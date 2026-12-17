@@ -28,7 +28,7 @@ struct VideoControls: View {
                         .background(model.livePlaybackActive ? Color.orange : Color.orange.opacity(0.22), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("播放 / 切换实况动态画面 (Space)")
+                .whiteseeTooltip("播放 / 切换实况动态画面 (Space)", placement: .above)
             }
 
             if !scrubbing {
@@ -41,6 +41,7 @@ struct VideoControls: View {
             }
 
             Button {
+                FloatingTooltipController.shared.hide()
                 if model.livePhotoVideoURL != nil && !model.livePlaybackActive {
                     model.toggleLivePlayback()
                 } else {
@@ -53,7 +54,7 @@ struct VideoControls: View {
                     .background(.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(.plain)
-            .help("播放 / 暂停 (Space)")
+            .whiteseeTooltip("播放 / 暂停 (Space)", placement: .above)
 
             if !scrubbing {
                 Group {
@@ -93,9 +94,10 @@ struct VideoControls: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("播放倍速")
+                    .whiteseeTooltip("切换视频播放倍速", placement: .above)
 
                     Button {
+                        FloatingTooltipController.shared.hide()
                         player.toggleMute()
                     } label: {
                         Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -103,7 +105,7 @@ struct VideoControls: View {
                             .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
-                    .help(player.isMuted ? "取消静音" : "静音")
+                    .whiteseeTooltip(player.isMuted ? "取消静音" : "静音", placement: .above)
 
                     Menu {
                         Button("保存当前帧为 PNG…") { model.captureVideoFrame(.save) }
@@ -117,12 +119,14 @@ struct VideoControls: View {
                             .foregroundStyle(.white)
                             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7))
                     } primaryAction: {
+                        FloatingTooltipController.shared.hide()
                         model.captureVideoFrame(.save)
                     }
                     .fixedSize()
-                    .help("截取当前画面帧（直接点击保存，下拉可复制或贴图）")
+                    .whiteseeTooltip("截取当前画面帧（直接点击保存，下拉可复制或贴图）", placement: .above)
 
                     Button {
+                        FloatingTooltipController.shared.hide()
                         model.showExport = true
                     } label: {
                         Text("转换")
@@ -132,7 +136,7 @@ struct VideoControls: View {
                             .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
-                    .help("转换视频或实况为 GIF / MP4 / 帧图")
+                    .whiteseeTooltip("转换视频或实况为 GIF / MP4 / MOV / 帧图", placement: .above)
                 }
                 .transition(.opacity)
             }
@@ -145,7 +149,10 @@ struct VideoControls: View {
     }
 
     private func stepButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            FloatingTooltipController.shared.hide()
+            action()
+        } label: {
             Text(title)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .padding(.horizontal, 7)
@@ -153,7 +160,7 @@ struct VideoControls: View {
                 .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
-        .help(help)
+        .whiteseeTooltip(help, placement: .above)
     }
 
     private func ensureLiveActiveAnd(_ work: () -> Void) {
@@ -194,15 +201,22 @@ private struct VideoScrubberView: View {
             let playheadX = CGFloat(displayedFraction) * width
 
             ZStack(alignment: .leading) {
-                // Filmstrip thumbnail strip
+                // Progressive filmstrip thumbnail strip
                 HStack(spacing: 0) {
                     if !player.filmstrip.isEmpty {
+                        let tileW = width / CGFloat(player.filmstrip.count)
                         ForEach(Array(player.filmstrip.enumerated()), id: \.offset) { _, thumb in
-                            Image(nsImage: thumb)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: width / CGFloat(player.filmstrip.count), height: height)
-                                .clipped()
+                            if let thumb {
+                                Image(nsImage: thumb)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: tileW, height: height)
+                                    .clipped()
+                            } else {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.09))
+                                    .frame(width: tileW, height: height)
+                            }
                         }
                     } else {
                         Rectangle().fill(Color.primary.opacity(0.12))

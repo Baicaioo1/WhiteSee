@@ -8,10 +8,27 @@ struct ToolButton: View {
     let symbol: String
     let help: String
     var active = false
+    var tooltipPlacement: TooltipPlacement = .below
     var action: () -> Void
+    @State private var hovering = false
+
     var body: some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 31, height: 30).foregroundStyle(active ? accent : .primary).background(active ? accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7)) }
-            .buttonStyle(.plain).help(help).accessibilityLabel(help)
+        Button {
+            FloatingTooltipController.shared.hide()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 31, height: 30)
+                .foregroundStyle(active ? accent : .primary)
+                .background(
+                    active ? accent.opacity(0.14) : (hovering ? Color.primary.opacity(0.08) : .clear),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .whiteseeTooltip(help, placement: tooltipPlacement)
     }
 }
 
@@ -23,7 +40,10 @@ struct EdgeNavArrowButton: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            FloatingTooltipController.shared.hide()
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44)
@@ -39,8 +59,7 @@ struct EdgeNavArrowButton: View {
                 }
         }
         .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
+        .whiteseeTooltip(help, placement: .above)
         .onHover { over in
             hovering = over
             onHoverChange(over)
@@ -204,6 +223,7 @@ struct ViewerRoot: View {
             }
             if docked { barDivider(.bottom); footer.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
         }
+        .background(Color(nsColor: settings.canvasBackgroundColor))
         .animation(barAnimation, value: hasGallery)
         .overlay { if floating { floatingControls } }
         .background {
@@ -223,7 +243,11 @@ struct ViewerRoot: View {
         .onChange(of: settings.theme) { _, _ in syncWindowAppearance() }
         .onChange(of: hasVideoBar) { _, active in if !active { hoveringVideoBar = false; scrubbingVideo = false } }
         .onChange(of: canShowSideNav) { _, canShow in if !canShow { edgeNavSide = nil; hoverLeftNav = false; hoverRightNav = false } }
-        .onChange(of: floating) { _, _ in reveal.show(nil); model.barsPinned = false }
+        .onChange(of: floating) { _, _ in
+            reveal.show(nil)
+            model.barsPinned = false
+            if reveal.resizing == nil { fitAnimationToken &+= 1 }
+        }
         .onChange(of: hasGallery) { _, _ in
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
         }
@@ -357,10 +381,10 @@ struct ViewerRoot: View {
                             barDivider(.bottom)
                             if compact {
                                 HStack(spacing: 4) {
-                                    ToolButton(symbol: "chevron.left", help: "上一张") { model.navigate(-1) }
-                                    ToolButton(symbol: "chevron.right", help: "下一张") { model.navigate(1) }
-                                    ToolButton(symbol: "minus", help: "缩小") { model.perform(.zoomOut) }
-                                    ToolButton(symbol: "plus", help: "放大") { model.perform(.zoomIn) }
+                                    ToolButton(symbol: "chevron.left", help: "上一张 ←", tooltipPlacement: .above) { model.navigate(-1) }
+                                    ToolButton(symbol: "chevron.right", help: "下一张 →", tooltipPlacement: .above) { model.navigate(1) }
+                                    ToolButton(symbol: "minus", help: "缩小 ↓", tooltipPlacement: .above) { model.perform(.zoomOut) }
+                                    ToolButton(symbol: "plus", help: "放大 ↑", tooltipPlacement: .above) { model.perform(.zoomIn) }
                                     immersionButton
                                 }.frame(maxWidth: .infinity).frame(height: settings[.bottom])
                             } else { footer }
@@ -382,16 +406,17 @@ struct ViewerRoot: View {
 
     private var immersionButton: some View {
         ToolButton(symbol: floating ? (model.barsPinned ? "pin.slash" : "pin") : "arrow.up.left.and.arrow.down.right",
-                   help: floating ? (model.barsPinned ? "恢复自动隐藏 Tab" : "固定工具栏 Tab") : "沉浸模式 Tab",
-                   active: floating && model.barsPinned) { model.perform(.immersive) }
+                   help: floating ? (model.barsPinned ? "恢复自动隐藏工具栏 · Tab" : "固定工具栏与缩略图 · Tab") : "切换沉浸模式 · Tab",
+                   active: floating && model.barsPinned,
+                   tooltipPlacement: .above) { model.perform(.immersive) }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Menu { Button("打开图片或视频…") { model.openPanel() }; Button("打开文件夹…") { model.openPanel(folderOnly: true) }; Button("新建窗口") { AppCoordinator.shared.newViewer() }; Divider(); Button("粘贴图片或文字") { model.paste() } } label: { Label("打开", systemImage: "folder") }.menuStyle(.borderlessButton).fixedSize().help("打开文件或文件夹（⌘O）")
+            Menu { Button("打开图片或视频…") { model.openPanel() }; Button("打开文件夹…") { model.openPanel(folderOnly: true) }; Button("新建窗口") { AppCoordinator.shared.newViewer() }; Divider(); Button("粘贴图片或文字") { model.paste() } } label: { Label("打开", systemImage: "folder") }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("打开文件或文件夹 · ⌘O", placement: .below)
             Rectangle().fill(.quaternary).frame(width: 1, height: 20).padding(.horizontal, 3)
-            ToolButton(symbol: "chevron.left", help: "上一项 ←") { model.navigate(-1) }.disabled(model.items.isEmpty)
-            ToolButton(symbol: "chevron.right", help: "下一项 →") { model.navigate(1) }.disabled(model.items.isEmpty)
+            ToolButton(symbol: "chevron.left", help: "上一项 · ←") { model.navigate(-1) }.disabled(model.items.isEmpty)
+            ToolButton(symbol: "chevron.right", help: "下一项 · →") { model.navigate(1) }.disabled(model.items.isEmpty)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(model.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
@@ -410,16 +435,17 @@ struct ViewerRoot: View {
                     } label: {
                         Image(systemName: "camera").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 28)
                     } primaryAction: {
+                        FloatingTooltipController.shared.hide()
                         model.captureVideoFrame(.save)
                     }
-                    .fixedSize().help("截取当前视频帧（点击保存，下拉复制或贴图）")
+                    .fixedSize().whiteseeTooltip("截取当前视频帧（点击保存，下拉复制或贴图）", placement: .below)
                     ToolButton(symbol: "square.and.arrow.up", help: "视频转换与截帧…") { model.showExport = true }
                     ToolButton(symbol: "info.circle", help: model.mediaKind.infoTooltip, active: model.inspector == .info) { model.perform(.info) }
                 } else {
-                    ToolButton(symbol: "pin", help: "贴图置顶 P") { model.pin() }
-                    ToolButton(symbol: "text.viewfinder", help: model.textSelectionEnabled ? "原图选字已开启 · 直接拖选，右键复制 · T 暂停" : "开启原图选字 · T", active: model.textSelectionEnabled) { model.perform(.ocr) }
+                    ToolButton(symbol: "pin", help: "贴图置顶 · P") { model.pin() }
+                    ToolButton(symbol: "text.viewfinder", help: model.textSelectionEnabled ? "原图选字已开启 · 拖选复制 · T 暂停" : "开启原图选字 · T", active: model.textSelectionEnabled) { model.perform(.ocr) }
                     if model.mediaKind.supportsSubjectExtraction {
-                        ToolButton(symbol: "person.crop.rectangle", help: "提取图片主体") { model.extractSubject() }
+                        ToolButton(symbol: "person.crop.rectangle", help: "智能提取图片主体") { model.extractSubject() }
                     }
                     Menu {
                         Group {
@@ -432,13 +458,13 @@ struct ViewerRoot: View {
                         Button("还原全部调整") { model.resetEdits() }.disabled(model.edits.isEmpty || model.loadingImage)
                         Divider(); Button(model.mediaKind == .livePhoto ? "实况转换与导出…" : "导出副本…") { model.showExport = true }.disabled(model.loadingImage)
                         Button("批量转换 / 缩放…") { model.showBatch = true }.disabled(model.items.isEmpty)
-                    } label: { Image(systemName: "slider.horizontal.3").frame(width: 27) }.menuStyle(.borderlessButton).fixedSize().help("图片调整与导出")
+                    } label: { Image(systemName: "slider.horizontal.3").frame(width: 27) }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("图片旋转、裁剪与格式导出", placement: .below)
                     ToolButton(symbol: "info.circle", help: model.mediaKind.infoTooltip, active: model.inspector == .info) { model.perform(.info) }
                 }
             }.disabled(!model.hasImage)
-            ToolButton(symbol: "trash", help: "移到废纸篓 ⌘⌫") { model.trash() }
+            ToolButton(symbol: "trash", help: "移到废纸篓 · ⌘⌫") { model.trash() }
                 .disabled(model.currentURL.map { !model.canManageFile($0) } ?? true)
-            ToolButton(symbol: "gearshape", help: "设置与快捷键") { model.showSettings = true }
+            ToolButton(symbol: "gearshape", help: "设置与快捷键 · ⌘,") { model.showSettings = true }
         }.padding(.leading, 82).padding(.trailing, 15).frame(height: settings[.top])
     }
 
@@ -479,19 +505,19 @@ struct ViewerRoot: View {
     }
     private var footer: some View {
         HStack(spacing: 9) {
-            ToolButton(symbol: "square.grid.2x2", help: "显示缩略图 G", active: model.showGallery) { model.showGallery.toggle() }
+            ToolButton(symbol: "square.grid.2x2", help: "显示 / 隐藏底部缩略图 · G", active: model.showGallery, tooltipPlacement: .above) { model.showGallery.toggle() }
             Text(model.countLabel).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
             if model.details.pages > 1 {
                 HStack(spacing: 3) {
                     Button { model.stepPage(-1) } label: { Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold)) }
-                        .buttonStyle(.plain).disabled(model.page <= 0).help("上一页")
+                        .buttonStyle(.plain).disabled(model.page <= 0).whiteseeTooltip("上一页", placement: .above)
                     Text("第 \(model.page + 1) / \(model.details.pages) 页").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     Button { model.stepPage(1) } label: { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)) }
-                        .buttonStyle(.plain).disabled(model.page >= model.details.pages - 1).help("下一页")
+                        .buttonStyle(.plain).disabled(model.page >= model.details.pages - 1).whiteseeTooltip("下一页", placement: .above)
                 }
             }
-            Menu { Picker("排序", selection: $model.sortOrder) { ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) } }; Toggle("降序", isOn: $model.descending); Divider(); Toggle("包含子文件夹", isOn: $model.recursive) } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 20) }.fixedSize().menuStyle(.borderlessButton).help("排序与子文件夹")
-            Button { filterDraft = model.extensionFilter; filterPopover.toggle() } label: { Image(systemName: model.extensionFilter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") }.buttonStyle(.plain).help("按扩展名筛选").popover(isPresented: $filterPopover) {
+            Menu { Picker("排序", selection: $model.sortOrder) { ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) } }; Toggle("降序", isOn: $model.descending); Divider(); Toggle("包含子文件夹", isOn: $model.recursive) } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 20) }.fixedSize().menuStyle(.borderlessButton).whiteseeTooltip("排序方式与子文件夹开关", placement: .above)
+            Button { FloatingTooltipController.shared.hide(); filterDraft = model.extensionFilter; filterPopover.toggle() } label: { Image(systemName: model.extensionFilter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") }.buttonStyle(.plain).whiteseeTooltip("按扩展名筛选文件", placement: .above).popover(isPresented: $filterPopover) {
                 VStack(alignment: .leading, spacing: 12) { Text("筛选文件类型").font(.headline); TextField("例如：jpg, png, heic, mp4（留空显示全部）", text: $filterDraft).textFieldStyle(.roundedBorder); HStack { Button("清除") { filterDraft = "" }; Spacer(); Button("应用") { model.extensionFilter = filterDraft; filterPopover = false; model.rescan() }.buttonStyle(.borderedProminent) } }.padding(18).frame(width: 330)
             }
             Spacer()
@@ -502,7 +528,7 @@ struct ViewerRoot: View {
                 .lineLimit(1)
             Spacer()
             if model.hasImage && model.mediaKind != .video {
-                ToolButton(symbol: "minus", help: "缩小 ↓") { model.perform(.zoomOut) }
+                ToolButton(symbol: "minus", help: "缩小图片 · ↓", tooltipPlacement: .above) { model.perform(.zoomOut) }
                 Menu {
                     Button("适合窗口 0") { model.fitMode = "fit"; model.zoom = nil }
                     Button("填满窗口") { model.fitMode = "fill"; model.zoom = nil }
@@ -512,12 +538,12 @@ struct ViewerRoot: View {
                     Divider(); ForEach([0.25, 0.5, 1, 2, 4], id: \.self) { value in Button("\(Int(value * 100))%") { model.setZoom(value) } }
                     Divider(); Button("窗口适应图片") { AppCoordinator.shared.fitWindow(model) }
                     Menu("10 种浏览布局") { ForEach(WindowMode.allCases) { mode in Button(mode.rawValue) { settings.windowMode = mode.rawValue } } }
-                } label: { Text("\(Int(model.effectiveZoom * 100))%").font(.system(size: 11, design: .monospaced)).frame(width: 46) }.menuStyle(.borderlessButton).fixedSize()
-                ToolButton(symbol: "plus", help: "放大 ↑") { model.perform(.zoomIn) }
+                } label: { Text("\(Int(model.effectiveZoom * 100))%").font(.system(size: 11, design: .monospaced)).frame(width: 46) }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("缩放比例与窗口布局", placement: .above)
+                ToolButton(symbol: "plus", help: "放大图片 · ↑", tooltipPlacement: .above) { model.perform(.zoomIn) }
             }
-            ToolButton(symbol: model.playing ? "pause.fill" : "play.fill", help: model.mediaKind == .video ? "幻灯片切换" : "幻灯片 Space", active: model.playing) { model.perform(.slideshow) }.disabled(!model.hasImage)
+            ToolButton(symbol: model.playing ? "pause.fill" : "play.fill", help: model.mediaKind == .video ? "自动切换幻灯片" : "幻灯片播放 / 暂停 · Space", active: model.playing, tooltipPlacement: .above) { model.perform(.slideshow) }.disabled(!model.hasImage)
             immersionButton
-            ToolButton(symbol: "arrow.up.left.and.arrow.down.right.circle", help: "全屏 F") { model.perform(.fullscreen) }
+            ToolButton(symbol: "arrow.up.left.and.arrow.down.right.circle", help: "进入 / 退出全屏 · F", tooltipPlacement: .above) { model.perform(.fullscreen) }
         }.padding(.horizontal, 12).frame(height: settings[.bottom])
     }
 }
