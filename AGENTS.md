@@ -22,6 +22,7 @@
 ## 双端一致性检查
 
 - 发版前同步检查 `macos/Info.plist`（`CFBundleShortVersionString` 与递增 `CFBundleVersion`）、`windows/picview/__init__.py`（`__version__`）、`windows/version_info.txt`、`windows/packaging/WhiteSee.iss`（`MyAppVersion`，编辑后须保留 UTF-8 BOM `0xEF 0xBB 0xBF`）、`CHANGELOG.md`（新增 `## vX.Y.Z` 章节）、`README.md` 下载链接、`macos/Sources/UpdateChecker.swift`（`currentReleaseNotes`）及 `windows/picview/core/updater.py`（`CURRENT_RELEASE_NOTES`）保持一致。
+- 更新版本号、`CHANGELOG.md` 或 `windows/picview/core/folder_scanner.py` 支持格式后，运行 `python scripts/sync_readme.py`（`--check` 校验）自动同步 `README.md`、`windows/README.md` 与 `docs/assets/*.svg`（亦由 `.github/workflows/sync-readme.yml` 在推送 `main` 或发布 Release 时自动执行）。
 - 应用图标以 `macos/Assets/WhiteSee-AppIcon.png` 为唯一视觉源图，同步对应 `macos/AppIcon.icns` 与 `windows/assets/app_icon_256.png`、`windows/assets/whitesee.ico`。
 
 ## 双端发版与 Mac mini 协作约定

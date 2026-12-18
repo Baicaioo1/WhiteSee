@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 310" width="920" height="310" role="img" aria-label="WhiteSee 双端原生架构与自动发布同步管线">
+  <defs>
+    <linearGradient id="a-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <marker id="a-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="308" rx="18" fill="url(#a-bg)" stroke="#1F2D46" stroke-width="1.5"/>
+
+  <g font-family="&quot;PingFang SC&quot;, &quot;Microsoft YaHei&quot;, &quot;Hiragino Sans GB&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Segoe UI&quot;, -apple-system, BlinkMacSystemFont, sans-serif">
+    <text x="32" y="40" font-size="18" font-weight="700" fill="#F8FAFC">双端原生架构与文档自动同步管线</text>
+    <text x="888" y="40" text-anchor="end" font-size="12" fill="#A9B8CC">单一事实源驱动 · v1.11.15 (Build 37)</text>
+
+    <!-- Column 1: macOS -->
+    <rect x="32" y="60" width="256" height="178" rx="14" fill="#131D30" stroke="#26354F" stroke-width="1.2"/>
+    <rect x="46" y="60" width="228" height="3.5" rx="1.75" fill="#38BDF8"/>
+    <text x="50" y="88" font-size="15" font-weight="700" fill="#F8FAFC">macOS 原生端（macos/）</text>
+    <text x="50" y="108" font-size="11.5" fill="#38BDF8">Swift 5 · AppKit · SwiftUI</text>
+    <line x1="50" y1="120" x2="270" y2="120" stroke="#2A3A54" stroke-width="1"/>
+    <text x="50" y="142" font-size="12" fill="#CBD5E1">• AVFoundation + Live Photo 配对</text>
+    <text x="50" y="164" font-size="12" fill="#CBD5E1">• VideoCompatibilityBridge 兜底</text>
+    <text x="50" y="186" font-size="12" fill="#CBD5E1">• 高通透毛玻璃与 Inspector 精修</text>
+    <text x="50" y="208" font-size="12" fill="#CBD5E1">• Apple Silicon &amp; Intel Universal</text>
+
+    <!-- Column 2: Windows -->
+    <rect x="332" y="60" width="256" height="178" rx="14" fill="#131D30" stroke="#26354F" stroke-width="1.2"/>
+    <rect x="346" y="60" width="228" height="3.5" rx="1.75" fill="#2563EB"/>
+    <text x="350" y="88" font-size="15" font-weight="700" fill="#F8FAFC">Windows 原生端（windows/）</text>
+    <text x="350" y="108" font-size="11.5" fill="#60A5FA">Python 3.12 · PySide6 / Qt6</text>
+    <line x1="350" y1="120" x2="570" y2="120" stroke="#2A3A54" stroke-width="1"/>
+    <text x="350" y="142" font-size="12" fill="#CBD5E1">• QVideoWidget D3D11 QRhi 零拷贝</text>
+    <text x="350" y="164" font-size="12" fill="#CBD5E1">• PyAV 21 种格式兼容与缩略图</text>
+    <text x="350" y="186" font-size="12" fill="#CBD5E1">• DWM Acrylic + 栏内模糊 + 裁剪</text>
+    <text x="350" y="208" font-size="12" fill="#CBD5E1">• WinRT 离线 OCR · HKCU 无提权关联</text>
+
+    <!-- Column 3: Auto-Sync & Release -->
+    <rect x="632" y="60" width="256" height="178" rx="14" fill="#131D30" stroke="#26354F" stroke-width="1.2"/>
+    <rect x="646" y="60" width="228" height="3.5" rx="1.75" fill="#34D399"/>
+    <text x="650" y="88" font-size="15" font-weight="700" fill="#F8FAFC">自动同步与发布流水线</text>
+    <text x="650" y="108" font-size="11.5" fill="#34D399">GitHub Actions · CI / CD</text>
+    <line x1="650" y1="120" x2="870" y2="120" stroke="#2A3A54" stroke-width="1"/>
+    <text x="650" y="142" font-size="12" fill="#CBD5E1">1. CHANGELOG / Info.plist / __init__</text>
+    <text x="650" y="164" font-size="12" fill="#CBD5E1">2. scripts/sync_readme.py 自动渲染</text>
+    <text x="650" y="186" font-size="12" fill="#CBD5E1">3. README + 双主题 SVG 回写 main</text>
+    <text x="650" y="208" font-size="12" fill="#CBD5E1">4. GitHub Releases + 应用内热更新</text>
+
+    <!-- Arrows -->
+    <line x1="290" y1="149" x2="328" y2="149" stroke="#38BDF8" stroke-width="1.8" marker-start="url(#a-arrow)" marker-end="url(#a-arrow)"/>
+    <line x1="590" y1="149" x2="628" y2="149" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#a-arrow)"/>
+
+    <!-- Shared bottom bar -->
+    <rect x="32" y="254" width="856" height="36" rx="10" fill="#0C2D48" stroke="#1E5B85" stroke-width="1"/>
+    <text x="460" y="277" text-anchor="middle" font-size="12.5" font-weight="600" fill="#F8FAFC">唯一图标源 macos/Assets/WhiteSee-AppIcon.png  ·  双端统一 47+ 图片与 21 种视频格式  ·  四资产 Release 自动校验</text>
+  </g>
+</svg>
