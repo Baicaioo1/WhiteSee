@@ -143,7 +143,7 @@ struct ViewerRoot: View {
                     if model.isShowingVideoPlayer {
                         AVPlayerSurface(
                             player: model.mediaPlayer.player,
-                            onTap: { model.mediaPlayer.togglePlay() },
+                            onTap: { model.mediaPlayer.togglePlay(); model.focusCanvas() },
                             contextMenu: { model.videoContextMenu() }
                         )
                         .padding(.top, canvasTopInset)
@@ -262,8 +262,13 @@ struct ViewerRoot: View {
             if floating && shown && !model.barsPinned { reveal.show(.bottom, briefly: true) }
         }
         .onChange(of: filterPopover) { _, shown in
-            if !shown && floating { reveal.scheduleHide() }
+            if floating && !shown { reveal.scheduleHide() }
+            if !shown { model.focusCanvas() }
         }
+        .onChange(of: model.showSettings) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showExport) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showBatch) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showHelp) { _, shown in if !shown { model.focusCanvas() } }
         .tint(accent)
         .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
         .sheet(isPresented: $model.showSettings) { SettingsView(model: model) }
@@ -271,7 +276,6 @@ struct ViewerRoot: View {
         .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
         .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
         .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
-        .onChange(of: model.recursive) { _, _ in model.rescan() }
         .onChange(of: model.sortOrder) { _, _ in model.resort() }
         .onChange(of: model.descending) { _, _ in model.resort() }
         .onChange(of: settings.interval) { _, _ in if model.playing { model.startSlideshow() } }
@@ -475,9 +479,13 @@ struct ViewerRoot: View {
             VStack(spacing: 15) {
                 Text("拖入图片或整个文件夹").font(.system(size: 15, weight: .medium))
                 Text("也可以粘贴图片 · 浏览相邻文件 · 识别图中文字").font(.system(size: 11)).foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    Button("打开图片") { model.openPanel() }.buttonStyle(.borderedProminent).controlSize(.large)
-                    Button("打开文件夹") { model.openPanel(folderOnly: true) }.buttonStyle(.bordered).controlSize(.large)
+                VStack(spacing: 10) {
+                    Button { model.openPanel() } label: {
+                        Label("打开图片", systemImage: "photo").frame(minWidth: 168)
+                    }.buttonStyle(.borderedProminent).controlSize(.large)
+                    Button { model.openPanel(folderOnly: true) } label: {
+                        Label("打开文件夹", systemImage: "folder").font(.system(size: 12, weight: .medium))
+                    }.buttonStyle(.bordered).controlSize(.regular)
                 }
             }.padding(28).frame(width: 420).background(.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.secondary.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [6, 5])))
             HStack(spacing: 22) { hint("← →", "切换"); hint("滚轮", "缩放"); hint("P", "贴图"); hint("T", "识字") }.padding(.top, 8)
@@ -505,7 +513,7 @@ struct ViewerRoot: View {
     }
     private var footer: some View {
         HStack(spacing: 9) {
-            ToolButton(symbol: "square.grid.2x2", help: "显示 / 隐藏底部缩略图 · G", active: model.showGallery, tooltipPlacement: .above) { model.showGallery.toggle() }
+            ToolButton(symbol: "square.grid.2x2", help: "显示 / 隐藏底部缩略图 · G", active: hasGallery, tooltipPlacement: .above) { model.toggleGallery() }
             Text(model.countLabel).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
             if model.details.pages > 1 {
                 HStack(spacing: 3) {
@@ -516,7 +524,7 @@ struct ViewerRoot: View {
                         .buttonStyle(.plain).disabled(model.page >= model.details.pages - 1).whiteseeTooltip("下一页", placement: .above)
                 }
             }
-            Menu { Picker("排序", selection: $model.sortOrder) { ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) } }; Toggle("降序", isOn: $model.descending); Divider(); Toggle("包含子文件夹", isOn: $model.recursive) } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 20) }.fixedSize().menuStyle(.borderlessButton).whiteseeTooltip("排序方式与子文件夹开关", placement: .above)
+            Menu { Picker("排序", selection: $model.sortOrder) { ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) } }; Toggle("降序", isOn: $model.descending); Divider(); Toggle("包含子文件夹", isOn: Binding(get: { model.recursive }, set: { model.setRecursive($0) })) } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 20) }.fixedSize().menuStyle(.borderlessButton).whiteseeTooltip("排序方式与子文件夹开关", placement: .above)
             Button { FloatingTooltipController.shared.hide(); filterDraft = model.extensionFilter; filterPopover.toggle() } label: { Image(systemName: model.extensionFilter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") }.buttonStyle(.plain).whiteseeTooltip("按扩展名筛选文件", placement: .above).popover(isPresented: $filterPopover) {
                 VStack(alignment: .leading, spacing: 12) { Text("筛选文件类型").font(.headline); TextField("例如：jpg, png, heic, mp4（留空显示全部）", text: $filterDraft).textFieldStyle(.roundedBorder); HStack { Button("清除") { filterDraft = "" }; Spacer(); Button("应用") { model.extensionFilter = filterDraft; filterPopover = false; model.rescan() }.buttonStyle(.borderedProminent) } }.padding(18).frame(width: 330)
             }

@@ -92,6 +92,7 @@ enum ViewerInteractionTest {
         try SelfTest.check(reveal.visible == nil, "Leaving the controls hides them after a short delay")
 
         let model = ViewerModel()
+        model.showGallery = true
         model.loadMemory(image, name: "边栏测试")
         model.items = [file]
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1040, height: 740), styleMask: .borderless, backing: .buffered, defer: false)

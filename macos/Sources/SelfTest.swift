@@ -159,6 +159,64 @@ enum SelfTest {
                 let (sections, _) = meta.detailSections(for: mp4)
                 try check(meta.width == 480 && meta.height == 320 && meta.duration >= 0.8 && !meta.videoCodec.isEmpty && sections.count >= 3,
                           "Professional video metadata reports codec, dimensions, duration, and grouped sections")
+
+                // 4. Persisted thumbnail toggle preference
+                let thumbSuite = "local.baicai.yinglan.thumb-pref." + UUID().uuidString
+                if let thumbDefaults = UserDefaults(suiteName: thumbSuite) {
+                    defer { thumbDefaults.removePersistentDomain(forName: thumbSuite) }
+                    let s1 = ViewerSettings(defaults: thumbDefaults)
+                    try check(s1.showThumbnails, "Thumbnail bar is enabled by default")
+                    s1.showThumbnails = false
+                    let s2 = ViewerSettings(defaults: thumbDefaults)
+                    try check(!s2.showThumbnails, "Thumbnail bar preference persists across launches")
+                }
+
+                // 5. BFS firstReadableMedia, Live companion exclusion, recursive TCC error propagation & folder open indexing
+                let deepTree = directory.appendingPathComponent("深层目录测试", isDirectory: true)
+                let nestedLvl2 = deepTree.appendingPathComponent("lvl1/lvl2", isDirectory: true)
+                let nestedOther = deepTree.appendingPathComponent("other", isDirectory: true)
+                try FileManager.default.createDirectory(at: nestedLvl2, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: nestedOther, withIntermediateDirectories: true)
+                let n1 = nestedLvl2.appendingPathComponent("deep.png")
+                let n2 = nestedOther.appendingPathComponent("shallow.png")
+                try ImageEngine.export(image, to: n1, kind: .png)
+                try ImageEngine.export(image, to: n2, kind: .png)
+
+                let quickFirst = try ImageEngine.firstReadableMedia(in: deepTree, recursive: true)
+                try check(quickFirst?.lastPathComponent == "shallow.png", "BFS firstReadableMedia picks shallower nested image first")
+
+                let livePairDir = directory.appendingPathComponent("实况配对过滤", isDirectory: true)
+                try FileManager.default.createDirectory(at: livePairDir, withIntermediateDirectories: true)
+                let liveStill = livePairDir.appendingPathComponent("IMG_001.heic")
+                try ImageEngine.export(image, to: liveStill, kind: .heic)
+                try Data(count: 16).write(to: livePairDir.appendingPathComponent("IMG_001.mov"))
+                let quickLive = try ImageEngine.firstReadableMedia(in: livePairDir, recursive: true)
+                try check(quickLive?.pathExtension.lowercased() == "heic", "firstReadableMedia skips Live Photo companion MOV")
+
+                let deniedRecursive = directory.appendingPathComponent("无权限递归目录", isDirectory: true)
+                try FileManager.default.createDirectory(at: deniedRecursive, withIntermediateDirectories: true)
+                try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: deniedRecursive.path)
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: deniedRecursive.path) }
+                var recursivePermCaught = false
+                do { _ = try ImageEngine.readableFiles(in: deniedRecursive, recursive: true) } catch {
+                    recursivePermCaught = FolderAccessStore.isPermissionError(error)
+                }
+                var quickPermCaught = false
+                do { _ = try ImageEngine.firstReadableMedia(in: deniedRecursive, recursive: true) } catch {
+                    quickPermCaught = FolderAccessStore.isPermissionError(error)
+                }
+                try check(recursivePermCaught && quickPermCaught, "Recursive scans propagate root permission errors")
+
+                let folderModel = ViewerModel(imageLoader: ImageLoadService())
+                defer { folderModel.cleanup() }
+                folderModel.open([deepTree])
+                let waitNested = Date(timeIntervalSinceNow: 6)
+                while (folderModel.busy || folderModel.loadingImage || folderModel.items.count < 2 || !folderModel.hasImage) && Date() < waitNested {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                try check(folderModel.recursive && folderModel.items.count == 2 && folderModel.hasImage,
+                          "Opening a folder auto-enables recursive scan, loads first image and indexes all subfolders")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

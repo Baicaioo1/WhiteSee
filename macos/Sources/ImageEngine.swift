@@ -115,23 +115,43 @@ enum ImageEngine {
         (try? readableFiles(in: folder, recursive: recursive, filter: filter)) ?? []
     }
 
-    static func readableFiles(in folder: URL, recursive: Bool, filter: String = "") throws -> [URL] {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
-        let allowed = Set(filter.lowercased().split(whereSeparator: { ",; ，；".contains($0) }).map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }.filter { !$0.isEmpty })
-        let matches: (URL) -> Bool = { url in
-            guard isSupported(url), (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
-            return allowed.isEmpty || allowed.contains(url.pathExtension.lowercased())
+    private static let skipScanDirectories: Set<String> = ["__pycache__", "node_modules"]
+
+    private static func allowedExtensions(from filter: String) -> Set<String> {
+        Set(
+            filter.lowercased()
+                .split(whereSeparator: { ",; ，；".contains($0) })
+                .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    private static func partitionEntries(
+        _ children: [URL],
+        includeSubdirs: Bool,
+        allowed: Set<String>
+    ) -> (media: [URL], dirs: [URL]) {
+        var media: [URL] = []
+        var dirs: [URL] = []
+        for child in children {
+            let rv = try? child.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            if rv?.isSymbolicLink == true { continue }
+            if rv?.isDirectory == true {
+                if includeSubdirs && !skipScanDirectories.contains(child.lastPathComponent.lowercased()) {
+                    dirs.append(child)
+                }
+                continue
+            }
+            if rv?.isRegularFile == true && isSupported(child) && (allowed.isEmpty || allowed.contains(child.pathExtension.lowercased())) {
+                media.append(child)
+            }
         }
-        let rawMatches: [URL]
-        if recursive {
-            let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-            rawMatches = (enumerator?.allObjects as? [URL] ?? []).filter(matches)
-        } else {
-            let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-            rawMatches = children.filter(matches)
-        }
+        return (media, dirs)
+    }
+
+    private static func collapseLiveCompanions(_ urls: [URL], allowed: Set<String>) -> [URL] {
         var seenPaths = Set<String>()
-        let uniqueMatches = rawMatches.filter {
+        let uniqueMatches = urls.filter {
             seenPaths.insert($0.standardizedFileURL.resolvingSymlinksInPath().path).inserted
         }
         guard allowed.isEmpty else { return uniqueMatches }
@@ -148,6 +168,64 @@ enum ImageEngine {
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()
             return !liveKeys.contains("\(dir)|\(stem)")
         }
+    }
+
+    static func firstReadableMedia(in folder: URL, recursive: Bool, filter: String = "") throws -> URL? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        let allowed = allowedExtensions(from: filter)
+        let options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+        let topChildren = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: options)
+
+        let top = partitionEntries(topChildren, includeSubdirs: recursive, allowed: allowed)
+        if !top.media.isEmpty {
+            let candidates = collapseLiveCompanions(top.media, allowed: allowed)
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            if let first = candidates.first { return first }
+        }
+        guard recursive, !top.dirs.isEmpty else { return nil }
+
+        var queue = top.dirs.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        var head = 0
+        while head < queue.count {
+            let dir = queue[head]
+            head += 1
+            guard let children = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: options) else { continue }
+            let scanned = partitionEntries(children, includeSubdirs: true, allowed: allowed)
+            if !scanned.media.isEmpty {
+                let candidates = collapseLiveCompanions(scanned.media, allowed: allowed)
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                if let first = candidates.first { return first }
+            }
+            if !scanned.dirs.isEmpty {
+                let sortedDirs = scanned.dirs.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                queue.append(contentsOf: sortedDirs)
+            }
+        }
+        return nil
+    }
+
+    static func readableFiles(in folder: URL, recursive: Bool, filter: String = "") throws -> [URL] {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
+        let allowed = allowedExtensions(from: filter)
+        let options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+        let topChildren = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: options)
+
+        let initial = partitionEntries(topChildren, includeSubdirs: recursive, allowed: allowed)
+        if !recursive {
+            return collapseLiveCompanions(initial.media, allowed: allowed)
+        }
+
+        var rawMatches = initial.media
+        var stack: [URL] = initial.dirs.reversed()
+        while let dir = stack.popLast() {
+            guard let children = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: options) else { continue }
+            let part = partitionEntries(children, includeSubdirs: true, allowed: allowed)
+            rawMatches.append(contentsOf: part.media)
+            if !part.dirs.isEmpty {
+                stack.append(contentsOf: part.dirs.reversed())
+            }
+        }
+        return collapseLiveCompanions(rawMatches, allowed: allowed)
     }
 
     static func details(_ url: URL, page: Int = 0) -> ImageDetails {

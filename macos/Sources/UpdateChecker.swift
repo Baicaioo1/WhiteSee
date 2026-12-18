@@ -6,10 +6,10 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • 修复 Windows 11 首页与无边框透明窗体右上角系统原生控件透出导致的图标重叠问题。
-    • Windows 恢复系统原生「打开文件夹」选择框，并调整欢迎页突出唯一主按钮「打开图片」。
-    • 修复 Windows 打开图片/文件夹或点选缩略图后需先点击画面才能用左右方向键切图，以及缩略图按钮亮起却不显示的问题。
-    • 优化 Windows 大文件夹打开逻辑：秒开首图并自动在后台递归索引全部子文件夹图片与视频。
+    • 修复 macOS 打开文件/文件夹、点选缩略图或关闭弹窗后需先点击画面才能用左右方向键切图的问题。
+    • macOS 持久化底部缩略图栏显隐记忆（仅在浏览图集时高亮按钮），并将欢迎页调整为唯一主按钮「打开图片」+ 次级「打开文件夹」。
+    • 优化 macOS 大文件夹与多层目录打开体验：秒开首图并在后台递归索引全部子文件夹，同时修复递归模式下的权限授权触发。
+    • 修复 Windows 11 右上角原生窗口控件重影重叠及系列看图与缩略图体验优化。
     """
 
     struct ReleaseInfo: Equatable {

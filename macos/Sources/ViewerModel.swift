@@ -89,7 +89,7 @@ final class ViewerModel: ObservableObject {
     var effectiveZoom: CGFloat { zoom ?? fittedZoom }
     @Published var fitMode = "fit"
     @Published var imageID = UUID()
-    @Published var showGallery = true
+    @Published var showGallery = ViewerSettings.shared.showThumbnails
     @Published var inspector: InspectorTab?
     @Published var immersive = false
     @Published var barsPinned = false
@@ -338,11 +338,55 @@ final class ViewerModel: ObservableObject {
         }
     }
 
+    func toggleGallery() {
+        showGallery.toggle()
+        ViewerSettings.shared.showThumbnails = showGallery
+        restoreCanvasFocus()
+    }
+
+    func setRecursive(_ value: Bool) {
+        guard recursive != value else { return }
+        recursive = value
+        rescan()
+    }
+
+    func focusCanvas() {
+        guard let window, let canvas,
+              !showSettings, !showExport, !showBatch, !showHelp,
+              accessRequest == nil,
+              !(window.firstResponder is NSTextView) else { return }
+        if window.firstResponder === canvas.textOverlay && !selectedTextIDs.isEmpty { return }
+        if window.firstResponder !== canvas {
+            window.makeFirstResponder(canvas)
+        }
+    }
+
+    private func restoreCanvasFocus() {
+        focusCanvas()
+        DispatchQueue.main.async { [weak self] in
+            self?.focusCanvas()
+        }
+    }
+
+    private func handleScanFailure(_ problem: Error, folderURL: URL, selected: URL?, afterConfirmation: Bool) {
+        FolderAccessStore.shared.reportFailure(for: folderURL, error: problem)
+        if FolderAccessStore.isPermissionError(problem) {
+            stopSlideshow()
+            accessRequest = FolderAccessRequest(folder: folderURL, image: selected, retry: .scan, afterConfirmation: afterConfirmation)
+            if let selected {
+                folder = nil; items = [selected]; index = 0
+                loadCurrent(resetEdits: true)
+            }
+        } else { error = "无法读取文件夹：\(problem.localizedDescription)\n\n\(folderURL.path)" }
+        busy = false
+    }
+
     func openPanel(folderOnly: Bool = false) {
         let panel = NSOpenPanel()
         panel.title = folderOnly ? "打开图片文件夹" : "打开图片或文件夹"
         panel.canChooseDirectories = true; panel.canChooseFiles = !folderOnly; panel.allowsMultipleSelection = !folderOnly
         if panel.runModal() == .OK { open(panel.urls, rememberChosenDirectory: true) }
+        else { restoreCanvasFocus() }
     }
 
     func open(_ urls: [URL], pinWhenReady: Bool = false, rememberChosenDirectory: Bool = false) {
@@ -359,7 +403,8 @@ final class ViewerModel: ObservableObject {
             var isDirectory: ObjCBool = false
             if first.hasDirectoryPath || (FileManager.default.fileExists(atPath: first.path, isDirectory: &isDirectory) && isDirectory.boolValue) {
                 if rememberChosenDirectory { try? FolderAccessStore.shared.rememberSelectedFolder(first) }
-                scan(first, selected: nil)
+                recursive = true
+                scan(first, selected: nil, notifyIndexedCount: true)
             }
             else {
                 if pinWhenReady { stopWatchingFolder(); folder = nil; items = [first]; index = 0; loadCurrent(resetEdits: true) }
@@ -373,7 +418,7 @@ final class ViewerModel: ObservableObject {
         }
     }
 
-    func scan(_ folderURL: URL, selected: URL?, includeSelected: Bool = false, afterConfirmation: Bool = false) {
+    func scan(_ folderURL: URL, selected: URL?, includeSelected: Bool = false, afterConfirmation: Bool = false, notifyIndexedCount: Bool = false) {
         clearAccessRequest()
         cancelImageLoading()
         stopWatchingFolder()
@@ -381,22 +426,72 @@ final class ViewerModel: ObservableObject {
         let recursive = self.recursive, filter = extensionFilter, order = sortOrder, descending = self.descending
         FolderAccessStore.shared.activateRememberedAccess(to: folderURL)
         busy = true; busyText = "正在读取文件夹…"
+        if selected == nil && recursive {
+            Task {
+                let firstOutcome = await Task.detached(priority: .userInitiated) {
+                    Result { try ImageEngine.firstReadableMedia(in: folderURL, recursive: true, filter: filter) }
+                }.value
+                guard token == scanGeneration else { return }
+                guard case .success(let maybeFirst) = firstOutcome else {
+                    if case .failure(let problem) = firstOutcome {
+                        handleScanFailure(problem, folderURL: folderURL, selected: nil, afterConfirmation: afterConfirmation)
+                    }
+                    return
+                }
+                guard let first = maybeFirst else {
+                    image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); mediaKind = .none; title = folderURL.lastPathComponent; imageID = UUID()
+                    self.folder = folderURL; self.items = []; self.index = 0
+                    self.startWatchingFolder(folderURL)
+                    busy = false; notify("文件夹及子文件夹里没有符合筛选条件的图片或视频")
+                    ViewerSettings.shared.rememberBrowsingFolder(folderURL)
+                    return
+                }
+                self.folder = folderURL; self.items = [first]; self.index = 0; self.busy = false
+                requestImage(first, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
+                ViewerSettings.shared.rememberBrowsingFolder(folderURL)
+                restoreCanvasFocus()
+
+                let fullOutcome = await Task.detached(priority: .utility) {
+                    Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: true, filter: filter), descending: descending) }
+                }.value
+                guard token == scanGeneration, self.folder == folderURL else { return }
+                guard case .success(var files) = fullOutcome else {
+                    self.startWatchingFolder(folderURL)
+                    return
+                }
+                let active = self.currentURL ?? self.requestedURL ?? first
+                let activeCanon = active.standardizedFileURL.resolvingSymlinksInPath()
+                if !files.contains(active) {
+                    if let matchIdx = files.firstIndex(where: {
+                        $0.lastPathComponent == active.lastPathComponent && $0.standardizedFileURL.resolvingSymlinksInPath() == activeCanon
+                    }) {
+                        files[matchIdx] = active
+                    } else if FileManager.default.fileExists(atPath: active.path), filter.isEmpty, ImageEngine.isSupported(active) {
+                        files.append(active)
+                        files = order.sorted(files, descending: descending)
+                    }
+                }
+                self.items = files
+                if let idx = files.firstIndex(of: active) { self.index = idx }
+                else if files.isEmpty { self.index = 0 }
+                if let shown = self.displayedURL { self.displayedIndex = files.firstIndex(of: shown) }
+                self.startWatchingFolder(folderURL)
+                self.updateWindowTitle()
+                self.preloadNeighbors()
+                if notifyIndexedCount && files.count > 1 {
+                    notify("已索引共 \(files.count) 个媒体文件（含子文件夹）")
+                }
+            }
+            return
+        }
+
         Task {
             let outcome = await Task.detached(priority: .userInitiated) { Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: recursive, filter: filter), descending: descending) } }.value
             guard token == scanGeneration else { return }
             guard case .success(var files) = outcome else {
                 if case .failure(let problem) = outcome {
-                    FolderAccessStore.shared.reportFailure(for: folderURL, error: problem)
-                    if FolderAccessStore.isPermissionError(problem) {
-                        stopSlideshow()
-                        accessRequest = FolderAccessRequest(folder: folderURL, image: selected, retry: .scan, afterConfirmation: afterConfirmation)
-                        if let selected {
-                            folder = nil; items = [selected]; index = 0
-                            loadCurrent(resetEdits: true)
-                        }
-                    } else { error = "无法读取文件夹：\(problem.localizedDescription)\n\n\(folderURL.path)" }
+                    handleScanFailure(problem, folderURL: folderURL, selected: selected, afterConfirmation: afterConfirmation)
                 }
-                busy = false
                 return
             }
             if let selected, !files.contains(selected), includeSelected || (filter.isEmpty && ImageEngine.isSupported(selected)) {
@@ -414,7 +509,10 @@ final class ViewerModel: ObservableObject {
                 busy = false; notify("文件夹里没有符合筛选条件的图片或视频")
             } else {
                 busy = false
-                if let url = requestedURL { requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation) }
+                if let url = requestedURL {
+                    requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
+                    restoreCanvasFocus()
+                }
             }
             ViewerSettings.shared.rememberBrowsingFolder(folderURL)
         }
@@ -473,7 +571,7 @@ final class ViewerModel: ObservableObject {
         }
     }
 
-    func select(_ i: Int) { guard items.indices.contains(i) else { return }; navigationDirection = i >= index ? 1 : -1; index = i; loadCurrent(resetEdits: true) }
+    func select(_ i: Int) { guard items.indices.contains(i) else { return }; navigationDirection = i >= index ? 1 : -1; index = i; loadCurrent(resetEdits: true); restoreCanvasFocus() }
 
     func loadCurrent(resetEdits: Bool = false) {
         guard let url = requestedURL else { return }
@@ -535,6 +633,7 @@ final class ViewerModel: ObservableObject {
                 }
                 if !vid { self.prepareImageText() }
                 self.preloadNeighbors()
+                self.restoreCanvasFocus()
             } catch {
                 guard let self, token == self.generation, !Task.isCancelled else { return }
                 self.finishImageLoading()
@@ -596,6 +695,7 @@ final class ViewerModel: ObservableObject {
         cgImage = cg; image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)); title = name; imageID = UUID(); zoom = nil
         cancelTextRecognition(); busy = false; window?.representedURL = nil; updateWindowTitle()
         prepareImageText()
+        restoreCanvasFocus()
     }
 
     func stepPage(_ delta: Int) {
@@ -628,7 +728,7 @@ final class ViewerModel: ObservableObject {
         case .fullscreen: window?.toggleFullScreen(nil)
         case .immersive:
             if autoHidingBars { barsPinned.toggle() } else { immersive.toggle() }
-        case .gallery: showGallery.toggle()
+        case .gallery: toggleGallery()
         case .info: inspector = inspector == .info ? nil : .info
         case .ocr:
             guard mediaKind.supportsOCR else { notify("视频不支持原图选字，可先截帧后识别"); return }
