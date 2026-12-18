@@ -1,57 +1,252 @@
-# WhiteSee (v1.11.15)
+<div align="center">
 
-WhiteSee 是一款兼顾极简毛玻璃美学与高效交互的跨平台原生桌面看图与实况/视频浏览软件，已整合 **macOS**（Swift + AppKit + SwiftUI）与 **Windows**（Python + PySide6 / Qt6）双端代码，支持应用内检查更新与「蓝山摄影卡片」统一应用图标。
+<br />
 
-## Download based on your OS
+<img src="windows/assets/app_icon_256.png" width="88" height="88" alt="WhiteSee Logo" />
 
+# WhiteSee
+
+**兼顾极简毛玻璃美学与 4K 60fps 硬件流畅体验的跨平台原生看图与实况/视频浏览软件**
+
+<!-- AUTO:BADGES:START -->
+[![Version](https://img.shields.io/badge/version-v1.11.15-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-37-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
+[![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#直接下载)
+[![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)
+[![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)
+[![Releases](https://img.shields.io/github/downloads/Baicaioo1/WhiteSee/total?label=downloads&style=flat-square&color=F59E0B&labelColor=0F172A)](https://github.com/Baicaioo1/WhiteSee/releases)
+<!-- AUTO:BADGES:END -->
+
+<br />
+
+**[直接下载](#直接下载)** &nbsp;·&nbsp; **[最新更新](#最新更新)** &nbsp;·&nbsp; **[界面导览](#界面与功能导览)** &nbsp;·&nbsp; **[4K60 实测](#4k-60fps-零拷贝性能实测)** &nbsp;·&nbsp; **[双端架构](#双端原生架构)** &nbsp;·&nbsp; **[更新日志](CHANGELOG.md)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+  <img src="docs/assets/hero-dark.svg" width="900" alt="WhiteSee 跨平台极简毛玻璃看图与 4K60 视频浏览" />
+</picture>
+
+</div>
+
+<br />
+
+> 桌面看图不该在「颜值」与「性能」之间二选一，也不该把图片、实况照片与视频拆成三款软件。
+>
+> **WhiteSee** 采用 **macOS 原生 Swift** 与 **Windows 原生 PySide6 / Qt6** 双端独立实现，统一「蓝山摄影卡片」视觉标识、深黑曜石毛玻璃语言与极简交互，支持 **4K 59.94fps 零拷贝硬件视频直出**、**16 格高清进度条缩略图预览**、**格式全能转换**与**应用内热更新**。
+
+<br />
+
+## 直接下载
+
+<!-- AUTO:DOWNLOADS:START -->
 <table>
   <thead>
     <tr>
-      <th align="left">OS</th>
-      <th align="left">Download（点击直接下载 v1.11.15）</th>
+      <th align="left">系统平台</th>
+      <th align="left">系统要求</th>
+      <th align="left">直接下载（当前最新 v1.11.15）</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td>Windows</td>
+      <td><strong>Windows</strong></td>
+      <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Setup x64"></a><br>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="24" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
-      <td>macOS</td>
+      <td><strong>macOS</strong></td>
+      <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Apple%20Silicon%20%26%20Intel-000000?style=flat&logo=apple&logoColor=white" height="24" alt="macOS DMG"></a><br>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Apple%20Silicon%20%26%20Intel-0A84FF?style=flat&logo=apple&logoColor=white" height="24" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
 </table>
+<!-- AUTO:DOWNLOADS:END -->
 
-> 更多历史版本与完整说明见 [Releases](https://github.com/Baicaioo1/WhiteSee/releases)。Windows 提供 **Setup x64（`.exe` 直装版）** 与 **Portable x64（免安装便携版）**；macOS 提供 **Apple 芯片 & Intel 通用 `.dmg` / `.pkg`**。
+- **Windows（64 位）**：推荐 **Setup x64（`.exe` 直装版）**，免管理员权限自动创建快捷方式与右键「打开方式」；免安装用户可选 **Portable x64**，内置 `关联默认看图软件.bat` 一键注册当前用户关联。
+- **macOS（15+ 通用版）**：**DMG** 与 **PKG** 均同时支持 Apple 芯片与 Intel Mac。当前为未公证的内部测试临时签名版本，首次打开如遇安全拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」。
 
-## 仓库结构
+> 更多历史版本与完整说明见 [GitHub Releases](https://github.com/Baicaioo1/WhiteSee/releases)。
+
+## 最新更新
+
+<!-- AUTO:WHATS_NEW:START -->
+### v1.11.15（当前版本 · Build 37）
+
+- **重构 Windows 视频播放为 QVideoWidget + D3D11 QRhi 零拷贝硬件渲染管线**：彻底消除先前因软件画布 `QVideoSink` 导致的每帧 GPU→CPU 纹理回读（`NoHandle` 33MB/帧）与 `frame.toImage()` CPU 色彩转换开销，实测 4K 59.94fps H.264 视频激活 `RhiTextureHandle` 零拷贝直出并实现满帧流畅播放；旋转/翻转/缩放/裁剪时无缝回退至画布路径，截帧/复制/直方图按需读取当前帧。
+- **升级顶层悬浮提示与视频控制栏动态避让布局**：将 `ToastHUD` 与 `VideoPreviewPopup` 升级为免激活透明置顶浮窗确保清晰显示在原生视频层之上；控制栏显示时动态调整视频区域与边栏非重叠避让，自动隐藏后恢复全画布沉浸播放，并透传鼠标移动、双击全屏、右键菜单及滚轮切换事件。
+
+<details>
+<summary>展开查看近 4 个版本更新记录（完整日志见 CHANGELOG.md）</summary>
+
+#### v1.11.14
+
+- **消除 Windows 视频播放掉帧**：为 `VideoScrubberWidget` 16 格胶片条与 `VectorSvgIconEngine` 矢量图标补充高分位图缓存避免 60fps 下重复软件缩放与 SVG 光栅化；移除人为定时器延迟并启用 `PreciseTimer`；采用仅视频区域脏矩形局部更新与不透明底色填充；在视频播放期间自动暂停全窗 DWM Acrylic 模糊以保障满帧顺滑（停止或切回图片即自动恢复毛玻璃）。
+
+#### v1.11.13
+
+- **重构 Windows 视频播放渲染管线（修复卡顿与未响应）**：画布改为直接绘制 `QImage` 免除每帧 `QPixmap` 上传拷贝；改用单槽最新帧合并定时呈现、打开视频改为异步首帧解码并跳过相邻视频后台预加载；播放期间跳过主线程毛玻璃重算、限定 `QLabel` 固定最小宽度防止频繁触发布局、胶片条改为仅解关键帧并延后 `280ms` 启动，彻底解决高清/4K 视频播放卡顿及未响应。
+- **优化 Windows 偏好设置界面细节**：增强深色模式下 `QComboBox` 下拉框文字与指示箭头对比度，并为选中复选框补充醒目的白色内框标识。
+- **修复 macOS 云端构建报错**：清理 [MediaPlayer.swift](macos/Sources/MediaPlayer.swift) 异步兼容加载闭包内的重复 `let self` 解包，恢复 macOS Universal 构建。
+
+#### v1.11.12
+
+- **双端高清视频进度条预览**：将视频胶片轨道扩展至 16 格，提高条带与实时预览帧采样分辨率（Windows 启用 PyAV `BICUBIC` 缩放，macOS 启用 `.interpolation(.high)`），放大悬停缩略图浮窗尺寸并增加分格描边。
+- **双端多格式视频全兼容**：扩展支持 21 种主流视频格式（`MP4`、`MOV`、`M4V`、`MKV`、`WebM`、`AVI`、`WMV`、`FLV`、`F4V`、`TS`、`MTS`、`M2TS`、`MPG`、`MPEG`、`3GP`、`3G2`、`OGV`、`VOB`、`ASF`、`RM`、`RMVB`）；Windows 内置 PyAV 自动快速重封装 / 转码兜底，macOS 内置 `VideoCompatibilityBridge`（FFmpeg/FFprobe 首帧、元数据与兼容转码缓存）。
+- **双端视频音量调节**：在视频播放控制栏静音按钮旁新增可视化音量滑块，并持久化音量大小与静音状态。
+- **macOS 界面细节精修**：去除标题栏副标题与欢迎页默认 Slogan，重构信息面板（`InspectorView`）悬浮停靠坐标与宽高上限（位于顶栏之下、底栏与视频控制条之上，248–296pt 自适应宽度、112pt 紧凑预览图与双列排版），避免遮挡控制条或溢出窗口。
+
+#### v1.11.11
+
+- 修复 Windows 11 首页与无边框透明窗体右上角系统原生最小化/最大化/关闭重影与自绘图标重叠的问题（在应用 DWM 亚克力透明前清除 `WS_SYSMENU` 原生标题栏按钮残影并保留原生圆角与窗口管理）。
+- 同步修复 macOS 端同类交互与索引问题：打开图片/文件夹、点选底部缩略图及关闭弹窗后自动恢复画布焦点，支持立即使用 `←` / `→` 方向键切图；持久化底部缩略图栏开关状态并避免无图时按钮误亮；欢迎页突出唯一主按钮「打开图片」；打开大文件夹优先定位首图并在后台递归索引全部子文件夹，同时修复递归模式下的文件夹权限弹窗传递。
+
+→ [查看完整更新日志 CHANGELOG.md](CHANGELOG.md) · [前往全部 Releases](https://github.com/Baicaioo1/WhiteSee/releases)
+</details>
+<!-- AUTO:WHATS_NEW:END -->
+
+## 界面与功能导览
+
+<div align="center">
+
+<img src="docs/assets/screenshots/viewer-photo.webp" width="900" alt="WhiteSee 毛玻璃主看图界面：底部缩略图胶片条与右侧 EXIF / 直方图信息栏" />
+
+<sub>**沉浸式看图主界面** — 亚克力毛玻璃浮层工具栏、可拖拽调宽底部缩略图胶片条，右侧停靠 EXIF 参数与 256 阶平滑 RGB 直方图。</sub>
+
+<br /><br />
+
+<img src="docs/assets/screenshots/video-scrubber.webp" width="900" alt="WhiteSee 视频硬件播放界面：16 格高清进度条缩略图轨道、悬停预览浮窗与音量控制" />
+
+<sub>**4K60 硬件视频与苹果相册风进度条** — 16 格高清胶片缩略图轨道、悬停/拖拽顶部实时置顶预览浮窗、音量持久化记忆、`[ / ]` 按帧步进与一键截帧。</sub>
+
+<br /><br />
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshots/welcome.webp" width="430" alt="WhiteSee 极简欢迎页" /><br />
+      <sub><strong>极简无边框欢迎页</strong><br />突出唯一「打开图片」主入口，支持快速打开文件夹、格式关联与最近打开记录开关。</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshots/settings.webp" width="430" alt="WhiteSee 双栏偏好设置" /><br />
+      <sub><strong>双端统一双栏偏好设置</strong><br />左侧大类导航、右侧详情面板，覆盖毛玻璃外观、自动隐藏工具栏、多窗口策略、格式关联与热更新。</sub>
+    </td>
+  </tr>
+</table>
+
+</div>
+
+## 核心亮点
+
+| 能力模块 | macOS（Swift / AppKit） | Windows（PySide6 / Qt6） |
+| :--- | :---: | :---: |
+| 极简毛玻璃界面 & 工具栏自动隐藏 | 原生高通透毛玻璃 + 边沿动画唤起 | DWM Acrylic + 栏内模糊 + PotPlayer 风隐藏 |
+| 流畅缩放与防毛边渲染 | 原生 CoreGraphics 高精度渲染 | 60fps 平滑缩放 + Mipmap 抗锯齿金字塔 |
+| 4K 60fps 视频播放 | AVFoundation 硬件解码 | `QVideoWidget` + D3D11 `QRhi` 零拷贝直出 |
+| 16 格高清进度条缩略图 & 音量控制 | 高分插值预览 + 音量持久化 | PyAV `BICUBIC` 16 格条带 + 置顶预览浮窗 |
+| 实况照片（Live Photo）& 21 格式兼容 | `VideoCompatibilityBridge` 自动转码 | PyAV 自动重封装 / 转码兜底 |
+| 图片 / 视频 / 实况全能转换 | 单图/批量、GIF、MP4/MOV、帧图与实况组 | 同等支持，另含图片生成 MP4 短视频 |
+| 裁剪、桌面贴图、便签与离线识字 | 8 手柄裁剪、去透明边、贴图与系统能力 | 8 手柄裁剪、去透明边、贴图/便签、WinRT OCR |
+| 多窗口打开策略 & 全格式关联 | 同目录复用 / 不同目录新开、默认应用设置 | 同目录复用 / 不同目录新开、HKCU 无提权关联 |
+| 应用内检查更新与热更新 | GitHub Releases 检测、日志与一键升级 | 自动/手动检测、静默开关、下载替换重启 |
+
+## 4K 60fps 零拷贝性能实测
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/perf-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/perf-light.svg" />
+  <img src="docs/assets/perf-dark.svg" width="900" alt="4K 59.94fps H.264 High Profile 播放实测对比" />
+</picture>
+
+</div>
+
+| 版本与渲染路径 | 纹理句柄 | 实测帧率 | P50 / P95 间隔 | `>28ms` 掉帧 | 说明 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `v1.11.14` · `QVideoSink` 软件画布 | `NoHandle` | ~50–52 fps | — | 偶发明显掉帧 | 每帧 GPU→CPU 回读 33MB（`map 2.27ms + toImage 9.12ms`） |
+| **`v1.11.15` · `QVideoWidget` D3D11** | **`RhiTextureHandle`** | **61.79 fps** | **16.54 / 18.29 ms** | **0 次** | 显存直出零拷贝呈现；截帧/旋转/缩放/直方图按需回退 |
+
+<sub>测试条件：Windows 11、`3840×2160` 59.94fps H.264 High Profile、`enable_frosted_glass=True`、`QT_QPA_PLATFORM=windows` 真实窗口循环实测（80 帧 / 1.28s 采样窗口）。实际流畅度仍取决于测试机显卡驱动对对应编码的 D3D11VA 硬解支持。</sub>
+
+## 双端原生架构
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+  <img src="docs/assets/architecture-dark.svg" width="900" alt="WhiteSee 双端原生架构与 README 自动同步管线" />
+</picture>
+
+</div>
 
 | 路径 | 说明 |
 | :--- | :--- |
-| [`macos/`](macos/) | macOS 原生版本（Swift 5 / AppKit / SwiftUI / AVFoundation，Apple Silicon + Intel，macOS 15+） |
-| [`windows/`](windows/) | Windows 极简版（PySide6 / Qt6 + QtMultimedia + PyAV + WinRT 离线 OCR） |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 双端 GitHub Actions 自动构建与联合发布工作流 |
+| [`macos/`](macos/) | macOS 原生实现（Swift 5 / AppKit / SwiftUI / AVFoundation，macOS 15+） |
+| [`windows/`](windows/) | Windows 原生实现（Python 3.12 / PySide6 / Qt6 / `QVideoWidget` / PyAV / WinRT OCR） |
+| [`scripts/sync_readme.py`](scripts/sync_readme.py) | 零依赖自动同步脚本：读取版本、日志与格式定义，更新 `README.md` 与双主题 SVG |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | 双端发布构建与 GitHub Release 工作流 |
+| [`.github/workflows/sync-readme.yml`](.github/workflows/sync-readme.yml) | 每次更新/发布自动运行 `sync_readme.py` 并回写 `main` 的工作流 |
 
-## 核心特性（双端同步 v1.11.15）
+---
 
-- **丝滑缩放与 Mac 级毛玻璃视觉**：双端统一深黑曜石毛玻璃质感（Windows 支持原生 DWM Acrylic 透视窗体与栏内模糊），Mipmap 抗锯齿降采样与高精度矢量绘制彻底消除线条毛边；支持多窗口按不同文件夹自动独立打开。
-- **实况照片（Live Photo）与视频浏览**：双端自动识别 Apple 配对实况（HEIC/JPG + MOV）及动态照片，全面支持 21 种主流视频格式（含 MKV/WebM/AVI/WMV/FLV/TS/MPG/3GP/VOB/RMVB 兼容桥接）、16 格高清进度条缩略图放大预览、音量条调节、`[ / ]` 按帧步进、`Shift+←/→` 按秒定位及一键截取当前帧。
-- **图片、视频与实况全能转换**：支持单图 / 批量格式转换，支持视频与实况转 GIF 动图、MP4/MOV 视频、当前静态帧或导出实况配对组，也支持将静态图生成 MP4 短视频。
-- **应用内更新检查与下载（热更新）**：启动自动检测 GitHub Releases 新版本或手动「检查更新」，支持更新日志查看及一键下载安装包 / 便携版自动替换重启。
-- **非破坏性裁剪、贴图与系统关联**：8 手柄比例/透明边裁剪、桌面贴图与全局便签、离线 OCR 识字、透明棋盘格、以及图片/视频「打开方式」全格式注册（遵从 Windows UCPD 与 macOS 系统默认确认）。
+<details>
+<summary><strong>支持格式全清单（自动同步）</strong></summary>
 
-## 本地构建与验证
+<br />
 
-### macOS (`macos/`)
+<!-- AUTO:FORMATS:START -->
+> 由 `scripts/sync_readme.py` 自动从 `windows/picview/core/folder_scanner.py` 提取：**共 47 种图片扩展名 + 21 种视频扩展名**（另支持 Apple 配对实况 `HEIC/JPG + MOV` 与动图）。
 
-在安装 Xcode 与 macOS 15 SDK 的 Mac 上执行：
+| 分类 | 数量 | 支持扩展名 |
+| :--- | :---: | :--- |
+| 常见位图与动画 | 20 | `APNG` · `BMP` · `CUR` · `DIB` · `GIF` · `ICO` · `JFIF` · `JPE` · `JPEG` · `JPG` · `PBM` · `PGM` · `PNG` · `PNM` · `PPM` · `QOI` · `TGA` · `TIF` · `TIFF` · `WEBP` |
+| 矢量图形 | 2 | `SVG` · `SVGZ` |
+| 高效 HDR 图片 | 3 | `AVIF` · `HEIC` · `HEIF` |
+| 设计源文件 | 2 | `PSB` · `PSD` |
+| 相机 RAW | 20 | `3FR` · `ARW` · `CR2` · `CR3` · `DCR` · `DNG` · `ERF` · `IIQ` · `KDC` · `MRW` · `NEF` · `NRW` · `ORF` · `PEF` · `RAF` · `RW2` · `SR2` · `SRF` · `SRW` · `X3F` |
+| 主流与兼容视频 | 21 | `3G2` · `3GP` · `ASF` · `AVI` · `F4V` · `FLV` · `M2TS` · `M4V` · `MKV` · `MOV` · `MP4` · `MPEG` · `MPG` · `MTS` · `OGV` · `RM` · `RMVB` · `TS` · `VOB` · `WEBM` · `WMV` |
+<!-- AUTO:FORMATS:END -->
+
+</details>
+
+<details>
+<summary><strong>常用快捷键速查</strong></summary>
+
+<br />
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `←` / `→` 或 `A` / `D` | 上一张 / 下一张 |
+| `滚轮` / 按住中键拖动 | 平滑缩放（或翻页）/ 任意模式平移大图 |
+| `双击图片` | 默认切换全屏；可在设置切换为定点智能放大 / `1:1` |
+| `Space` / `[` `]` / `Shift+←/→` | 播放或暂停视频/动图 / 按帧步进 / 按秒快退快进 |
+| `1` / `0` / `F` / `Tab` | `1:1` 实际大小 / 适应窗口 / 全屏 / 临时固定工具栏 |
+| `C` / `Enter` / `Esc` | 裁剪与去透明边 / 应用裁剪 / 取消或退出全屏 |
+| `L` / `R` / `H` / `V` / `Ctrl+Z` | 左旋 / 右旋 / 水平镜像 / 垂直镜像 / 撤销编辑 |
+| `Ctrl+S` / `Ctrl+Shift+S` | 导出副本或格式转换 / 批量格式转换与缩放 |
+| `P` / `O` / `I` / `T` / `G` | 桌面贴图 / 离线 OCR / EXIF 直方图 / 胶片条 / 网格画廊 |
+| `Delete` / `,` | 移至回收站 / 打开偏好设置 |
+
+</details>
+
+<details>
+<summary><strong>本地源码构建、自检与自动发版</strong></summary>
+
+<br />
+
+#### macOS (`macos/`)
+
+在安装 Xcode 与 macOS 15 SDK 的 Mac 上执行（详见 [macOS 使用说明](macos/使用说明.txt)）：
 
 ```sh
 cd macos
@@ -62,11 +257,9 @@ python3 Tools/make_release.py dist
 python3 Tools/verify_release.py dist
 ```
 
-详细操作说明见 [macOS 使用说明](macos/使用说明.txt)。
+#### Windows (`windows/`)
 
-### Windows (`windows/`)
-
-在装有 Python 3.12+ 的 Windows 环境执行：
+在装有 Python 3.12+ 的 Windows 环境执行（详见 [Windows README](windows/README.md)）：
 
 ```powershell
 cd windows
@@ -81,13 +274,42 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm WhiteSee.spec --distpath dist
 ```
 
-详细快捷键与说明见 [Windows README](windows/README.md)。
+#### README 自动同步与打标发版
 
-## 自动发版工作流
-
-推送 `v*` 版本标签即可同时触发 GitHub Actions 中的 macOS 通用安装包（`.dmg` / `.pkg`）与 Windows 直装版/便携版（`Setup.exe` / `Portable.zip`）构建，并自动发布到同一个 GitHub Release：
+每次更新 `CHANGELOG.md`、版本号或支持格式后，可本地执行（或交由 GitHub Actions [`sync-readme.yml`](.github/workflows/sync-readme.yml) 自动提交同步）：
 
 ```sh
-git tag v1.11.4
-git push origin v1.11.4
+python scripts/sync_readme.py
+python scripts/sync_readme.py --check
 ```
+
+推送版本标签即可自动触发 Windows `Setup.exe` / `Portable.zip` 构建并发布到 GitHub Release（macOS 包通过 `workflow_dispatch` 或 Mac mini 补传）：
+
+<!-- AUTO:RELEASE_CMD:START -->
+```sh
+git tag v1.11.15
+git push origin v1.11.15
+```
+<!-- AUTO:RELEASE_CMD:END -->
+
+</details>
+
+---
+
+<div align="center">
+
+### Star History
+
+<a href="https://star-history.com/#Baicaioo1/WhiteSee&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Baicaioo1/WhiteSee&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Baicaioo1/WhiteSee&type=Date" />
+    <img alt="WhiteSee Star History Chart" src="https://api.star-history.com/svg?repos=Baicaioo1/WhiteSee&type=Date" width="760" />
+  </picture>
+</a>
+
+<br /><br />
+
+<sub>WhiteSee · 持续迭代中 · 问题反馈与建议欢迎提交 <a href="https://github.com/Baicaioo1/WhiteSee/issues">Issues</a></sub>
+
+</div>

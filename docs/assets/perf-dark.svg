@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 292" width="920" height="292" role="img" aria-label="4K 59.94fps H.264 零拷贝硬件渲染性能对比">
+  <defs>
+    <linearGradient id="p-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="p-new" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="290" rx="18" fill="url(#p-bg)" stroke="#1F2D46" stroke-width="1.5"/>
+
+  <g font-family="&quot;PingFang SC&quot;, &quot;Microsoft YaHei&quot;, &quot;Hiragino Sans GB&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Segoe UI&quot;, -apple-system, BlinkMacSystemFont, sans-serif">
+    <text x="32" y="42" font-size="18" font-weight="700" fill="#F8FAFC">4K 59.94fps H.264 High Profile 播放实测</text>
+    <rect x="642" y="20" width="246" height="26" rx="13" fill="#0C2D48" stroke="#1E5B85" stroke-width="1"/>
+    <text x="765" y="38" text-anchor="middle" font-size="11.5" font-weight="600" fill="#38BDF8">3840×2160 · 开启毛玻璃 · Windows</text>
+
+    <!-- 60 fps reference line with generous clearance below header pill -->
+    <line x1="598.8" y1="84" x2="598.8" y2="194" stroke="#34D399" stroke-width="1.4" stroke-dasharray="4,4" opacity="0.88"/>
+    <text x="598.8" y="76" text-anchor="middle" font-size="10.5" font-weight="600" fill="#34D399">60 fps 满帧线</text>
+
+    <!-- Row 1: v1.11.14 -->
+    <text x="32" y="112" font-size="13.5" font-weight="700" fill="#CBD5E1">v1.11.14 · QVideoSink</text>
+    <text x="32" y="130" font-size="11" fill="#A9B8CC">NoHandle · GPU→CPU 回读 33MB/帧</text>
+    <rect x="248" y="98" width="380" height="26" rx="7" fill="#1E293B"/>
+    <rect x="248" y="98" width="298.2" height="26" rx="7" fill="#D97706" opacity="0.9"/>
+    <text x="646" y="116" font-size="12.5" font-weight="700" fill="#F59E0B">~50–52 fps（105–109帧/2.1s）</text>
+    <text x="248" y="138" font-size="10.5" fill="#A9B8CC">map avg 2.27ms  +  toImage avg 9.12ms（逐帧软件转换）</text>
+
+    <!-- Row 2: v1.11.15 -->
+    <text x="32" y="164" font-size="13.5" font-weight="700" fill="#F8FAFC">v1.11.15 · QVideoWidget</text>
+    <text x="32" y="182" font-size="11" fill="#38BDF8">RhiTextureHandle · D3D11 零拷贝</text>
+    <rect x="248" y="150" width="380" height="26" rx="7" fill="#1E293B"/>
+    <rect x="248" y="150" width="361.2" height="26" rx="7" fill="url(#p-new)"/>
+    <text x="646" y="168" font-size="12.5" font-weight="700" fill="#34D399">61.79 fps（零丢帧）</text>
+    <text x="248" y="190" font-size="10.5" fill="#A9B8CC">显存直出呈现 · 播放期间零逐帧 CPU 转换（截帧/导出按需抓取）</text>
+
+    <!-- Bottom 3 KPI Cards -->
+    <rect x="32" y="214" width="276" height="54" rx="12" fill="#131D30" stroke="#26354F" stroke-width="1"/>
+    <text x="50" y="236" font-size="11.5" fill="#A9B8CC">实测平均帧率（1.28s / 80帧窗口）</text>
+    <text x="50" y="257" font-size="18" font-weight="800" fill="#34D399">61.79 fps</text>
+
+    <rect x="322" y="214" width="276" height="54" rx="12" fill="#131D30" stroke="#26354F" stroke-width="1"/>
+    <text x="340" y="236" font-size="11.5" fill="#A9B8CC">帧间隔稳定性（P50 / P95）</text>
+    <text x="340" y="257" font-size="18" font-weight="800" fill="#38BDF8">16.54 / 18.29 ms</text>
+
+    <rect x="612" y="214" width="276" height="54" rx="12" fill="#131D30" stroke="#26354F" stroke-width="1"/>
+    <text x="630" y="236" font-size="11.5" fill="#A9B8CC">&gt;28ms 严重迟到/掉帧次数</text>
+    <text x="630" y="257" font-size="18" font-weight="800" fill="#F8FAFC">0 次</text>
+  </g>
+</svg>
