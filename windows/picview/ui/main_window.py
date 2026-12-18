@@ -190,6 +190,11 @@ class PicViewMainWindow(QWidget):
         self._video_fallback_attempted: bool = False
         self._video_compat_worker: _VideoCompatWorker | None = None
         self._retired_compat_workers: list[_VideoCompatWorker] = []
+        self._pending_video_frame = None
+        self._video_present_scheduled: bool = False
+        self._last_video_present_cost_ms: float = 0.0
+        self._video_info_refreshed_gen: int = -1
+        self._last_pos_ui_ts: float = 0.0
         self._update_thread: UpdateCheckThread | None = None
         self._startup_update_scheduled: bool = False
         self._backdrop_rev: int = -1
@@ -242,14 +247,15 @@ class PicViewMainWindow(QWidget):
         if not self._cfg.enable_frosted_glass or not self.canvas.has_image() or self._is_gallery_visible():
             return None
         cur_sz = self.canvas.size()
-        if cur_sz.width() < 24 or cur_sz.height() < 24 or self.canvas._transformed_pixmap.isNull():
+        has_pix = not self.canvas._transformed_pixmap.isNull()
+        has_vimg = self.canvas._is_video_mode and not self.canvas._video_qimage.isNull()
+        if cur_sz.width() < 24 or cur_sz.height() < 24 or (not has_pix and not has_vimg):
             return None
         cur_rev = self.canvas._visual_rev
-        if self._backdrop_pm is not None and self._backdrop_rev == cur_rev and self._backdrop_size == cur_sz:
-            return self._backdrop_pm
+        if self._backdrop_pm is not None and self._backdrop_size == cur_sz:
+            if self.canvas._is_video_mode or self._backdrop_rev == cur_rev:
+                return self._backdrop_pm
         now = time.monotonic()
-        if self.canvas._is_video_mode and self._backdrop_pm is not None and (now - self._backdrop_last_ms) < 0.14:
-            return self._backdrop_pm
 
         cw = float(cur_sz.width())
         ch = float(cur_sz.height())
@@ -266,7 +272,10 @@ class PicViewMainWindow(QWidget):
             dst = QRectF(target.left() * sx, target.top() * sy, target.width() * sx, target.height() * sy)
             p = QPainter(img1)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            p.drawPixmap(dst, self.canvas._transformed_pixmap, QRectF(self.canvas._transformed_pixmap.rect()))
+            if has_pix:
+                p.drawPixmap(dst, self.canvas._transformed_pixmap, QRectF(self.canvas._transformed_pixmap.rect()))
+            else:
+                p.drawImage(dst, self.canvas._video_qimage)
             p.end()
 
         w2 = max(12, int(round(w1 * 0.42)))
@@ -561,6 +570,10 @@ class PicViewMainWindow(QWidget):
         self._seek_throttle_timer = QTimer(self)
         self._seek_throttle_timer.setSingleShot(True)
         self._seek_throttle_timer.timeout.connect(self._flush_throttled_seek)
+
+        self._video_present_timer = QTimer(self)
+        self._video_present_timer.setSingleShot(True)
+        self._video_present_timer.timeout.connect(self._present_pending_video_frame)
 
     def _apply_config_to_ui(self, skip_recent: bool = False) -> None:
         self.canvas.set_strategy(self._cfg.window_strategy)
@@ -1247,8 +1260,11 @@ class PicViewMainWindow(QWidget):
             if self._cfg.loop_navigation:
                 ni %= n
             if 0 <= ni < n and ni != index:
-                neighbors.append(self._image_list[ni])
-        self._cache.preload(neighbors)
+                cand = self._image_list[ni]
+                if not is_video_file(cand):
+                    neighbors.append(cand)
+        if neighbors:
+            self._cache.preload(neighbors)
 
     def open_path(self, path: str, _routed: bool = False) -> None:
         norm = os.path.normpath(path)
@@ -1279,10 +1295,16 @@ class PicViewMainWindow(QWidget):
             self._current_path = first
             self._pending_path = first
             cached = self._cache.get_cached(first)
-            if cached is None:
+            if cached is None and is_video_file(first):
+                self.canvas.set_loading(True)
+                self.titlebar.update_info(os.path.basename(first), 0, 1, "加载中…")
+                cached = self._cache.request_image(first)
+            if cached is not None:
+                self._display_loaded(cached, initial_open=True)
+            elif not is_video_file(first):
                 cached = load_image_sync(first)
                 self._cache.put_cached(first, cached)
-            self._display_loaded(cached, initial_open=True)
+                self._display_loaded(cached, initial_open=True)
             self._cfg_mgr.add_recent(first)
             self._sync_filmstrip_state(repopulate=True)
             self._layout_overlays()
@@ -1323,10 +1345,18 @@ class PicViewMainWindow(QWidget):
             self._current_index = 0
 
         cached = self._cache.get_cached(self._current_path)
-        if cached is None:
+        is_vid = is_video_file(self._current_path)
+        if cached is None and is_vid:
+            self._stop_video()
+            self.canvas.set_loading(True)
+            self.titlebar.update_info(os.path.basename(self._current_path), self._current_index, len(self._image_list), "加载中…")
+            cached = self._cache.request_image(self._current_path)
+        if cached is not None:
+            self._display_loaded(cached, initial_open=True)
+        elif not is_vid:
             cached = load_image_sync(self._current_path)
             self._cache.put_cached(self._current_path, cached)
-        self._display_loaded(cached, initial_open=True)
+            self._display_loaded(cached, initial_open=True)
         self._cfg_mgr.add_recent(self._current_path)
         self._sync_filmstrip_state(repopulate=True)
         if self._gallery is not None:
@@ -1462,12 +1492,14 @@ class PicViewMainWindow(QWidget):
             self.titlebar.update_info(name, self._current_index, len(self._image_list), "解码失败")
             return
 
+        is_vid = bool(loaded.path and is_video_file(loaded.path))
         self.setWindowTitle(f"{name} - WhiteSee")
         self.canvas.set_image(
             loaded.qimage,
             path=loaded.path,
             is_animated=loaded.is_animated,
             apply_strategy=True,
+            build_mipmaps=not is_vid,
         )
         self.toolbar.btn_undo.setEnabled(self.canvas.can_undo())
         if self.canvas.is_animated():
@@ -2028,6 +2060,11 @@ class PicViewMainWindow(QWidget):
         self._was_playing_before_scrub = False
         self._pending_seek_ms = None
         self._video_fallback_attempted = False
+        self._pending_video_frame = None
+        self._video_present_scheduled = False
+        self._video_info_refreshed_gen = -1
+        if hasattr(self, "_video_present_timer"):
+            self._video_present_timer.stop()
         if hasattr(self, "_seek_throttle_timer"):
             self._seek_throttle_timer.stop()
         if self._scrub_engine is not None:
@@ -2039,6 +2076,7 @@ class PicViewMainWindow(QWidget):
         self._live_video_path = None
         self._live_playing = False
         self._active_video_meta = None
+        self.canvas.set_video_playing(False)
         self.canvas.set_video_mode(False)
         if self._media_player is not None:
             try:
@@ -2218,7 +2256,7 @@ class PicViewMainWindow(QWidget):
     def _on_video_scrub_moved(self, pos_ms: int, anchor_x_in_bar: int) -> None:
         self._pending_seek_ms = max(0, int(pos_ms))
         if not self._seek_throttle_timer.isActive():
-            self._seek_throttle_timer.start(75)
+            self._seek_throttle_timer.start(180)
         self._show_scrubber_preview(pos_ms, anchor_x_in_bar=anchor_x_in_bar, scrubbing=True)
 
     def _flush_throttled_seek(self) -> None:
@@ -2400,19 +2438,51 @@ class PicViewMainWindow(QWidget):
             return
         if self._live_video_path and not self._live_playing:
             return
+        if not frame.isValid():
+            return
+        self._pending_video_frame = frame
+        if not self._video_present_scheduled:
+            self._video_present_scheduled = True
+            delay = 0 if self._last_video_present_cost_ms <= 12.0 else min(18, int(self._last_video_present_cost_ms * 0.5))
+            self._video_present_timer.start(delay)
+
+    def _present_pending_video_frame(self) -> None:
+        self._video_present_scheduled = False
+        frame = self._pending_video_frame
+        self._pending_video_frame = None
+        if frame is None or not self._active_video_path:
+            return
+        if self._live_video_path and not self._live_playing:
+            return
+        if not frame.isValid():
+            return
+        t0 = time.perf_counter()
         qimg = frame.toImage()
         if not qimg.isNull():
             self.canvas.set_video_frame(qimg, reset_view=False)
+            self._last_video_present_cost_ms = (time.perf_counter() - t0) * 1000.0
             if (
-                (self._info_panel_open or self._is_info_visible())
+                self._video_info_refreshed_gen != self._video_gen
+                and (self._info_panel_open or self._is_info_visible())
                 and self._info_panel is not None
                 and self._info_panel.histogram._data is None
             ):
+                self._video_info_refreshed_gen = self._video_gen
                 self._refresh_info_panel(force=True)
 
     def _on_video_position(self, pos_ms: int) -> None:
-        if self._video_bar is not None and self._video_bar.isVisible():
-            self._video_bar.set_position(pos_ms)
+        if self._video_bar is None or not self._video_bar.isVisible():
+            return
+        fade_entry = self._fade_map.get(self._video_bar)
+        if fade_entry is not None:
+            eff = fade_entry[0]
+            if eff.isEnabled() and eff.opacity() < 0.02:
+                return
+        now = time.monotonic()
+        if (now - self._last_pos_ui_ts) < 0.065 and not self._video_scrubbing:
+            return
+        self._last_pos_ui_ts = now
+        self._video_bar.set_position(pos_ms)
 
     def _on_video_duration(self, dur_ms: int) -> None:
         if self._video_bar is not None and dur_ms > 0:
@@ -2432,8 +2502,10 @@ class PicViewMainWindow(QWidget):
     def _on_video_state(self, state) -> None:
         from PySide6.QtMultimedia import QMediaPlayer
 
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.canvas.set_video_playing(playing)
         if self._video_bar is not None:
-            self._video_bar.set_playing(state == QMediaPlayer.PlaybackState.PlayingState)
+            self._video_bar.set_playing(playing)
 
     # ------------------------------------------------------------------
     # GitHub Releases Hot Update Checker & Downloader

@@ -1,5 +1,10 @@
 # WhiteSee 更新日志
 
+## v1.11.13
+- **重构 Windows 视频播放渲染管线（修复卡顿与未响应）**：画布改为直接绘制 `QImage` 免除每帧 `QPixmap` 上传拷贝；改用单槽最新帧合并定时呈现、打开视频改为异步首帧解码并跳过相邻视频后台预加载；播放期间跳过主线程毛玻璃重算、限定 `QLabel` 固定最小宽度防止频繁触发布局、胶片条改为仅解关键帧并延后 `280ms` 启动，彻底解决高清/4K 视频播放卡顿及未响应。
+- **优化 Windows 偏好设置界面细节**：增强深色模式下 `QComboBox` 下拉框文字与指示箭头对比度，并为选中复选框补充醒目的白色内框标识。
+- **修复 macOS 云端构建报错**：清理 [MediaPlayer.swift](macos/Sources/MediaPlayer.swift) 异步兼容加载闭包内的重复 `let self` 解包，恢复 macOS Universal 构建。
+
 ## v1.11.12
 - **双端高清视频进度条预览**：将视频胶片轨道扩展至 16 格，提高条带与实时预览帧采样分辨率（Windows 启用 PyAV `BICUBIC` 缩放，macOS 启用 `.interpolation(.high)`），放大悬停缩略图浮窗尺寸并增加分格描边。
 - **双端多格式视频全兼容**：扩展支持 21 种主流视频格式（`MP4`、`MOV`、`M4V`、`MKV`、`WebM`、`AVI`、`WMV`、`FLV`、`F4V`、`TS`、`MTS`、`M2TS`、`MPG`、`MPEG`、`3GP`、`3G2`、`OGV`、`VOB`、`ASF`、`RM`、`RMVB`）；Windows 内置 PyAV 自动快速重封装 / 转码兜底，macOS 内置 `VideoCompatibilityBridge`（FFmpeg/FFprobe 首帧、元数据与兼容转码缓存）。

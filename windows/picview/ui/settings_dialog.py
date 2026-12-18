@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -41,6 +44,27 @@ from ..core.win_integration import (
     unregister_context_menu_and_openwith,
 )
 from .theme import get_app_icon, get_icon
+
+
+def _ensure_settings_qss_glyphs() -> tuple[str, str]:
+    cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeUiCache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    chk_path = cache_dir / "check_white_24_v1.png"
+    arr_path = cache_dir / "chevron_down_20_v1.png"
+    if not chk_path.exists():
+        pm = get_icon("check", "#FFFFFF", 14).pixmap(QSize(24, 24))
+        pm.save(str(chk_path))
+    if not arr_path.exists():
+        pm = QPixmap(20, 20)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(QPen(QColor("#CBD5E1"), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawLine(QPointF(5.5, 8.0), QPointF(10.0, 12.5))
+        p.drawLine(QPointF(10.0, 12.5), QPointF(14.5, 8.0))
+        p.end()
+        pm.save(str(arr_path))
+    return chk_path.as_posix(), arr_path.as_posix()
 
 
 class _SidebarCategoryButton(QPushButton):
@@ -118,59 +142,94 @@ class SettingsDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(820, 620)
         self.setMinimumSize(740, 540)
+        chk_url, arr_url = _ensure_settings_qss_glyphs()
         self.setStyleSheet(
-            """
-            QDialog {
+            f"""
+            QDialog {{
                 background: transparent;
                 color: #EAECEF;
-            }
-            QWidget#SidebarRail {
+            }}
+            QWidget#SidebarRail {{
                 background-color: rgba(7, 8, 12, 148);
                 border-right: 1px solid rgba(255, 255, 255, 24);
-            }
-            QWidget#HeaderBar {
+            }}
+            QWidget#HeaderBar {{
                 background: transparent;
                 border-bottom: 1px solid rgba(255, 255, 255, 22);
-            }
-            QWidget#FooterBar {
+            }}
+            QWidget#FooterBar {{
                 background: transparent;
                 border-top: 1px solid rgba(255, 255, 255, 22);
-            }
-            QLabel#GroupTitle {
+            }}
+            QLabel#GroupTitle {{
                 font-size: 12px;
                 font-weight: 600;
                 color: #93C5FD;
                 margin-top: 2px;
                 background: transparent;
-            }
-            QWidget#Card {
+            }}
+            QWidget#Card {{
                 background-color: rgba(255, 255, 255, 11);
                 border: 1px solid rgba(255, 255, 255, 20);
                 border-radius: 12px;
-            }
-            QCheckBox {
+            }}
+            QCheckBox {{
                 font-size: 13px;
                 color: #E2E8F0;
                 spacing: 8px;
                 background: transparent;
-            }
-            QCheckBox::indicator {
+            }}
+            QCheckBox::indicator {{
                 width: 16px; height: 16px; border-radius: 4px;
                 border: 1px solid rgba(255, 255, 255, 72);
                 background: rgba(255, 255, 255, 12);
-            }
-            QCheckBox::indicator:checked {
+            }}
+            QCheckBox::indicator:checked {{
                 background: #0A84FF;
                 border: 1px solid #0A84FF;
-            }
-            QDoubleSpinBox, QSpinBox {
+                image: url({chk_url});
+            }}
+            QComboBox {{
+                background-color: rgba(255, 255, 255, 16);
+                border: 1px solid rgba(255, 255, 255, 26);
+                border-radius: 7px;
+                padding: 5px 28px 5px 10px;
+                color: #F0F2F5;
+                font-size: 13px;
+            }}
+            QComboBox:hover {{
+                background-color: rgba(255, 255, 255, 24);
+                border: 1px solid rgba(255, 255, 255, 42);
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                border: none;
+            }}
+            QComboBox::down-arrow {{
+                image: url({arr_url});
+                width: 11px;
+                height: 11px;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: #1D1F27;
+                border: 1px solid rgba(255, 255, 255, 28);
+                border-radius: 8px;
+                padding: 4px;
+                selection-background-color: #0A84FF;
+                selection-color: #FFFFFF;
+                color: #EAECEF;
+                outline: 0;
+            }}
+            QDoubleSpinBox, QSpinBox {{
                 background: rgba(255, 255, 255, 16);
                 border: 1px solid rgba(255, 255, 255, 24);
                 border-radius: 7px;
                 padding: 4px 8px;
                 color: #F8FAFC;
                 font-size: 13px;
-            }
+            }}
             """
         )
 

@@ -295,6 +295,7 @@ class ImageCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._base_qimage: QImage = QImage()
+        self._video_qimage: QImage = QImage()
         self._transformed_pixmap: QPixmap = QPixmap()
         self._mipmaps: list[QPixmap] = []
         self._visual_rev: int = 0
@@ -317,6 +318,7 @@ class ImageCanvas(QWidget):
         self._zoom_timer.setInterval(14)
         self._zoom_timer.timeout.connect(self._on_zoom_tick)
         self._is_video_mode: bool = False
+        self._video_playing: bool = False
         self._strategy: str = WindowStrategy.SMART_FIT
         self._show_checkerboard: bool = True
         self._checker_tone: str = "soft"
@@ -381,7 +383,11 @@ class ImageCanvas(QWidget):
         return QBrush(tile)
 
     def has_image(self) -> bool:
-        return not self._base_qimage.isNull() or (self._movie is not None and self._movie.isValid())
+        return (
+            not self._base_qimage.isNull()
+            or (self._is_video_mode and not self._video_qimage.isNull())
+            or (self._movie is not None and self._movie.isValid())
+        )
 
     def set_strategy(self, strategy: str) -> None:
         self._strategy = strategy
@@ -399,6 +405,16 @@ class ImageCanvas(QWidget):
 
     def set_video_mode(self, enabled: bool) -> None:
         self._is_video_mode = bool(enabled)
+        if not self._is_video_mode:
+            self._video_qimage = QImage()
+            self._video_playing = False
+
+    def set_video_playing(self, playing: bool) -> None:
+        next_state = bool(playing)
+        if self._video_playing != next_state:
+            self._video_playing = next_state
+            if not next_state and self._is_video_mode:
+                self.update()
 
     def _stop_zoom_anim(self) -> None:
         self._zoom_timer.stop()
@@ -486,9 +502,11 @@ class ImageCanvas(QWidget):
         self._stop_zoom_anim()
         self._stop_movie()
         self._is_video_mode = False
+        self._video_playing = False
         self._cropping = False
         self._undo_stack.clear()
         self._base_qimage = QImage()
+        self._video_qimage = QImage()
         self._transformed_pixmap = QPixmap()
         self._mipmaps = []
         self._visual_rev += 1
@@ -505,10 +523,13 @@ class ImageCanvas(QWidget):
         path: str | None = None,
         is_animated: bool = False,
         apply_strategy: bool = True,
+        build_mipmaps: bool = True,
     ) -> None:
         self._stop_zoom_anim()
         self._stop_movie()
         self._is_video_mode = False
+        self._video_playing = False
+        self._video_qimage = QImage()
         self._cropping = False
         self._crop_drag_mode = ""
         self._undo_stack.clear()
@@ -540,7 +561,7 @@ class ImageCanvas(QWidget):
         else:
             self._is_animated = False
 
-        self._rebuild_transformed_pixmap()
+        self._rebuild_transformed_pixmap(build_mipmaps=build_mipmaps)
         if apply_strategy:
             self.apply_initial_zoom()
         self.update()
@@ -642,6 +663,8 @@ class ImageCanvas(QWidget):
         self._visual_rev += 1
 
     def image_size(self) -> QSize:
+        if self._is_video_mode and not self._video_qimage.isNull():
+            return self._video_qimage.size()
         if self._transformed_pixmap.isNull():
             return QSize(0, 0)
         return self._transformed_pixmap.size()
@@ -699,7 +722,7 @@ class ImageCanvas(QWidget):
         self.update()
 
     def set_video_frame(self, qimg: QImage, reset_view: bool = False) -> None:
-        """Update canvas with a decoded video / Live Photo frame while preserving zoom & pan."""
+        """Update canvas directly with a decoded QImage video frame (zero QPixmap upload copy per frame)."""
         if qimg.isNull():
             return
         had_img = self.has_image()
@@ -708,19 +731,45 @@ class ImageCanvas(QWidget):
         self._loading = False
         self._error_message = ""
         self._base_qimage = qimg
+        if not self._transformed_pixmap.isNull():
+            self._transformed_pixmap = QPixmap()
+            self._mipmaps = []
+        if self._rotation == 0 and not self._flip_h and not self._flip_v:
+            self._video_qimage = qimg
+        else:
+            self._video_qimage = self.get_current_transformed_qimage()
         self.welcome.setVisible(False)
-        self._rebuild_transformed_pixmap(build_mipmaps=False)
         new_sz = self.image_size()
+        if not had_img or new_sz != prev_sz:
+            self._visual_rev += 1
         if reset_view or not had_img or (self._fit_mode and new_sz != prev_sz):
             self.apply_initial_zoom()
         else:
             self._clamp_offset()
             self.update()
 
+    def _refresh_video_transform(self, refit: bool = False) -> None:
+        if not self._base_qimage.isNull():
+            self._video_qimage = (
+                self._base_qimage
+                if (self._rotation == 0 and not self._flip_h and not self._flip_v)
+                else self.get_current_transformed_qimage()
+            )
+            self._visual_rev += 1
+            if refit and self._fit_mode:
+                self.fit_to_window()
+            else:
+                self._clamp_offset()
+            self.update()
+
     def rotate_cw(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated() or self._is_video_mode:
+        if self._is_video_mode:
+            self._rotation = (self._rotation + 90) % 360
+            self._refresh_video_transform(refit=True)
+            return
+        if self.is_animated():
             self._rotation = (self._rotation + 90) % 360
             self._rebuild_transformed_pixmap()
             if self._fit_mode:
@@ -732,7 +781,11 @@ class ImageCanvas(QWidget):
     def rotate_ccw(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated() or self._is_video_mode:
+        if self._is_video_mode:
+            self._rotation = (self._rotation - 90) % 360
+            self._refresh_video_transform(refit=True)
+            return
+        if self.is_animated():
             self._rotation = (self._rotation - 90) % 360
             self._rebuild_transformed_pixmap()
             if self._fit_mode:
@@ -744,7 +797,11 @@ class ImageCanvas(QWidget):
     def flip_horizontal(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated() or self._is_video_mode:
+        if self._is_video_mode:
+            self._flip_h = not self._flip_h
+            self._refresh_video_transform(refit=False)
+            return
+        if self.is_animated():
             self._flip_h = not self._flip_h
             self._rebuild_transformed_pixmap()
             self.update()
@@ -754,7 +811,11 @@ class ImageCanvas(QWidget):
     def flip_vertical(self) -> None:
         if not self.has_image():
             return
-        if self.is_animated() or self._is_video_mode:
+        if self._is_video_mode:
+            self._flip_v = not self._flip_v
+            self._refresh_video_transform(refit=False)
+            return
+        if self.is_animated():
             self._flip_v = not self._flip_v
             self._rebuild_transformed_pixmap()
             self.update()
@@ -1173,13 +1234,14 @@ class ImageCanvas(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "正在解码图片…")
             return
 
-        if self._transformed_pixmap.isNull():
+        use_video_qimg = self._is_video_mode and not self._video_qimage.isNull()
+        if not use_video_qimg and self._transformed_pixmap.isNull():
             return
 
         target = self._image_rect()
 
         # Checkerboard clipped strictly behind transparent image bounds
-        if self._show_checkerboard and self._base_qimage.hasAlphaChannel():
+        if not use_video_qimg and self._show_checkerboard and self._base_qimage.hasAlphaChannel():
             painter.save()
             painter.setClipRect(target)
             painter.fillRect(target, self._checker_brush)
@@ -1187,15 +1249,21 @@ class ImageCanvas(QWidget):
 
         # Crisp mipmapped anti-aliasing for zoomed-out images; nearest-neighbor at >= 500% zoom
         smooth = self._zoom < 5.0
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
-        src_pm = self._transformed_pixmap
-        if smooth and self._mipmaps:
-            phys_w = target.width() * max(1.0, self.devicePixelRatioF())
-            for mip in reversed(self._mipmaps):
-                if mip.width() >= phys_w * 0.95:
-                    src_pm = mip
-                    break
-        painter.drawPixmap(target, src_pm, QRectF(src_pm.rect()))
+        if use_video_qimg:
+            if self._video_playing and self._video_qimage.width() > 1920 and self._zoom < 1.0:
+                smooth = False
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
+            painter.drawImage(target, self._video_qimage)
+        else:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
+            src_pm = self._transformed_pixmap
+            if smooth and self._mipmaps:
+                phys_w = target.width() * max(1.0, self.devicePixelRatioF())
+                for mip in reversed(self._mipmaps):
+                    if mip.width() >= phys_w * 0.95:
+                        src_pm = mip
+                        break
+            painter.drawPixmap(target, src_pm, QRectF(src_pm.rect()))
 
         # Draw subtle pixel grid when zoomed >= 1000%
         if self._zoom >= 10.0:

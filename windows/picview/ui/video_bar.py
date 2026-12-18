@@ -531,6 +531,7 @@ class VideoControlBar(QWidget):
         lay.addWidget(self.scrubber, 1)
 
         self.lbl_time = QLabel("00:00.00 / 00:00.00 · 帧 0/0")
+        self.lbl_time.setMinimumWidth(168)
         self.lbl_time.setStyleSheet(
             "font-size: 11px; color: #CBD5E1; background: transparent; font-family: Consolas, monospace; padding: 0 4px;"
         )

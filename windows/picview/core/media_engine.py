@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -192,9 +193,9 @@ def probe_and_first_frame(path: str) -> tuple[VideoMeta, QImage]:
             meta, vs, rot = _meta_from_container(container)
             if vs is None:
                 return meta, QImage()
-            vs.thread_type = "AUTO"
+            vs.thread_count = 2
             for frame in container.decode(video=0):
-                return meta, _reformat_av_frame_to_qimage(frame, max_dim=0, rotation=rot)
+                return meta, _reformat_av_frame_to_qimage(frame, max_dim=1920, rotation=rot, interp="BILINEAR")
             return meta, QImage()
     except Exception:
         return VideoMeta(), QImage()
@@ -216,7 +217,9 @@ def format_video_info_rows(vmeta: VideoMeta, is_live: bool = False) -> list[tupl
     return rows
 
 
-def _reformat_av_frame_to_qimage(frame, max_dim: int = 0, rotation: int = 0) -> QImage:
+def _reformat_av_frame_to_qimage(
+    frame, max_dim: int = 0, rotation: int = 0, interp: str = "BICUBIC"
+) -> QImage:
     """Convert PyAV VideoFrame to an independent RGB QImage, using C-level libswscale downscaling when requested."""
     import numpy as np
 
@@ -227,7 +230,7 @@ def _reformat_av_frame_to_qimage(frame, max_dim: int = 0, rotation: int = 0) -> 
         tw = max(2, int(round(fw * scale)) & ~1)
         th = max(2, int(round(fh * scale)) & ~1)
         try:
-            rf = frame.reformat(width=tw, height=th, format="rgb24", interpolation="BICUBIC")
+            rf = frame.reformat(width=tw, height=th, format="rgb24", interpolation=interp)
         except (TypeError, ValueError):
             rf = frame.reformat(width=tw, height=th, format="rgb24")
     else:
@@ -461,6 +464,12 @@ class VideoScrubEngine(QObject):
         self._worker.join(timeout=0.35)
 
     def _run_filmstrip(self, gen: int, path: str, duration_ms: int) -> None:
+        # Yield briefly so initial QMediaPlayer buffering & UI presentation start smoothly without CPU/GIL contention
+        for _ in range(7):
+            time.sleep(0.04)
+            with self._lock:
+                if not self._alive or self._gen != gen:
+                    return
         try:
             import av
 
@@ -468,10 +477,9 @@ class VideoScrubEngine(QObject):
                 if not container.streams.video:
                     return
                 vs = container.streams.video[0]
-                vs.thread_type = "AUTO"
+                vs.thread_count = 2
                 rot = _stream_rotation(vs)
                 dur_sec = max(0.05, duration_ms / 1000.0)
-                step_sec = dur_sec / float(self.FILMSTRIP_SLOTS)
 
                 for i in range(self.FILMSTRIP_SLOTS):
                     with self._lock:
@@ -485,27 +493,18 @@ class VideoScrubEngine(QObject):
                             pass
 
                     best_frame = None
-                    min_ok = max(0.0, t_sec - max(0.08, step_sec * 0.35))
-                    for f_idx, frame in enumerate(container.decode(video=0)):
-                        with self._lock:
-                            if not self._alive or self._gen != gen:
-                                return
+                    for frame in container.decode(video=0):
                         best_frame = frame
-                        f_sec = (
-                            float(frame.pts * vs.time_base)
-                            if (frame.pts is not None and vs.time_base is not None)
-                            else t_sec
-                        )
-                        if f_sec >= min_ok or f_idx >= 80:
-                            break
+                        break
 
                     if best_frame is not None:
-                        qimg = _reformat_av_frame_to_qimage(best_frame, max_dim=360, rotation=rot)
+                        qimg = _reformat_av_frame_to_qimage(best_frame, max_dim=360, rotation=rot, interp="BILINEAR")
                         if not qimg.isNull():
                             try:
                                 self.filmstrip_slot_ready.emit(gen, i, qimg)
                             except RuntimeError:
                                 return
+                    time.sleep(0.02)
         except Exception:
             return
 
@@ -564,7 +563,7 @@ class VideoScrubEngine(QObject):
                         close_container()
                         continue
                     vs = container.streams.video[0]
-                    vs.thread_type = "AUTO"
+                    vs.thread_count = 2
                     rot = _stream_rotation(vs)
 
                 target_sec = max(0.0, time_ms / 1000.0)
@@ -593,7 +592,7 @@ class VideoScrubEngine(QObject):
                         if (frame.pts is not None and vs.time_base is not None)
                         else target_sec
                     )
-                    if (f_idx == 0 and f_sec >= target_sec - tol) or f_sec >= target_sec - 0.04 or f_idx >= 75:
+                    if (f_idx == 0 and f_sec >= target_sec - tol) or f_sec >= target_sec - 0.04 or f_idx >= 18:
                         break
 
                 if aborted or best_frame is None:
