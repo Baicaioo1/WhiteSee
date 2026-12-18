@@ -61,6 +61,9 @@ final class ViewerSettings: ObservableObject {
     @Published var continueBrowsingEnabled: Bool {
         didSet { defaults.set(continueBrowsingEnabled, forKey: "continueBrowsingEnabled") }
     }
+    @Published var showThumbnails: Bool {
+        didSet { defaults.set(showThumbnails, forKey: "showThumbnails") }
+    }
     @Published var theme: String { didSet { defaults.set(theme, forKey: "theme") } }
     @Published var background: String { didSet { defaults.set(background, forKey: "background") } }
     @Published var transparencyCheckerboard: Bool { didSet { defaults.set(transparencyCheckerboard, forKey: "transparencyCheckerboard") } }
@@ -103,6 +106,7 @@ final class ViewerSettings: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         continueBrowsingEnabled = defaults.bool(forKey: "continueBrowsingEnabled")
+        showThumbnails = defaults.object(forKey: "showThumbnails") as? Bool ?? true
         theme = defaults.string(forKey: "theme") ?? "dark"
         background = defaults.string(forKey: "background") ?? "dark"
         transparencyCheckerboard = defaults.object(forKey: "transparencyCheckerboard") as? Bool ?? true
