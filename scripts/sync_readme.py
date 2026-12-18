@@ -516,6 +516,7 @@ def build_badges_block(meta: RepoMeta) -> str:
             f'[![Formats](https://img.shields.io/badge/formats-{fmt_enc}-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)',
             '[![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)',
             f'[![Releases](https://img.shields.io/github/downloads/{REPO_SLUG}/total?label=downloads&style=flat-square&color=F59E0B&labelColor=0F172A)](https://github.com/{REPO_SLUG}/releases)',
+            '[![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square&labelColor=0F172A)](LICENSE)',
         ]
     )
 

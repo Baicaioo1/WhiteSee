@@ -8,6 +8,8 @@
 
 **兼顾极简毛玻璃美学与 4K 60fps 硬件流畅体验的跨平台原生看图与实况/视频浏览软件**
 
+**简体中文（当前）** | [English](docs/README.en.md)
+
 <!-- AUTO:BADGES:START -->
 [![Version](https://img.shields.io/badge/version-v1.11.15-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
 [![Build](https://img.shields.io/badge/build-37-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
@@ -15,6 +17,7 @@
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)
 [![Releases](https://img.shields.io/github/downloads/Baicaioo1/WhiteSee/total?label=downloads&style=flat-square&color=F59E0B&labelColor=0F172A)](https://github.com/Baicaioo1/WhiteSee/releases)
+[![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square&labelColor=0F172A)](LICENSE)
 <!-- AUTO:BADGES:END -->
 
 <br />
