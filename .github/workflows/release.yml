@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build-macos:
+    if: github.event_name == 'workflow_dispatch'
     name: Build macOS Universal (.dmg / .pkg)
     runs-on: macos-26
     env:
@@ -146,11 +147,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows]
-    if: >-
-      always() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      (needs.build-macos.result == 'success' || needs.build-windows.result == 'success')
+    needs: [build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -159,8 +157,8 @@ jobs:
       - name: Download built artifacts
         uses: actions/download-artifact@v4
         with:
+          name: whitesee-windows
           path: artifacts
-          merge-multiple: true
 
       - name: Generate release notes with download badges
         shell: bash
@@ -238,20 +236,3 @@ jobs:
           name: WhiteSee ${{ github.ref_name }}
           files: artifacts/*
           body_path: release_body.md
-
-      - name: Clean obsolete assets from Release
-        if: needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          REPO="${{ github.repository }}"
-          TAG="${{ github.ref_name }}"
-          gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | while IFS= read -r name; do
-            [ -z "$name" ] && continue
-            if [ ! -f "artifacts/$name" ]; then
-              echo "Deleting obsolete asset: $name"
-              gh release delete-asset "$TAG" "$name" -R "$REPO" --yes
-            fi
-          done
