@@ -6,10 +6,10 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • 修复 macOS 打开文件/文件夹、点选缩略图或关闭弹窗后需先点击画面才能用左右方向键切图的问题。
-    • macOS 持久化底部缩略图栏显隐记忆（仅在浏览图集时高亮按钮），并将欢迎页调整为唯一主按钮「打开图片」+ 次级「打开文件夹」。
-    • 优化 macOS 大文件夹与多层目录打开体验：秒开首图并在后台递归索引全部子文件夹，同时修复递归模式下的权限授权触发。
-    • 修复 Windows 11 右上角原生窗口控件重影重叠及系列看图与缩略图体验优化。
+    • 双端提升视频进度条放大与预览画质：缩略图轨道扩至 16 格并提高采样分辨率与高质量缩放，放大悬停预览更锐利、带分格描边。
+    • 双端新增视频音量条滑块控制并持久化音量与静音状态，拖拽滑条即可实时调节音量。
+    • 双端扩展至 21 种主流视频格式（MP4/MOV/MKV/WebM/AVI/WMV/FLV/TS/MPG/3GP/VOB/RMVB 等），不支持原生解码时自动桥接转码兼容播放。
+    • macOS 去掉默认 Slogan，并重构信息侧栏尺寸与停靠定位（顶栏下方、底栏与视频控制条上方、双列紧凑排版）。
     """
 
     struct ReleaseInfo: Equatable {
@@ -39,7 +39,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.11"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.12"
     }
 
     func presentWindow() {

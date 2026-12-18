@@ -17,7 +17,12 @@ struct ImageAssociation: Identifiable {
             ("SVG", "svg", false), ("PSD", "psd", false), ("PDF", "pdf", false),
             ("DNG", "dng", false), ("CR2", "cr2", false), ("CR3", "cr3", false),
             ("NEF", "nef", false), ("ARW", "arw", false),
-            ("MP4 视频", "mp4", false), ("MOV 实况/视频", "mov", false)
+            ("MP4 视频", "mp4", false), ("MOV 实况/视频", "mov", false),
+            ("M4V 视频", "m4v", false), ("MKV 视频", "mkv", false),
+            ("WebM 视频", "webm", false), ("AVI 视频", "avi", false),
+            ("WMV 视频", "wmv", false), ("FLV 视频", "flv", false),
+            ("TS 视频流", "ts", false), ("MPEG / MPG 视频", "mpg", false),
+            ("3GP 视频", "3gp", false)
         ]
         var seen = Set<String>()
         return entries.compactMap { title, ext, common in

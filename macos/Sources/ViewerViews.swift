@@ -160,7 +160,7 @@ struct ViewerRoot: View {
                     if canShowSideNav {
                         let showLeft = edgeNavSide == .left || hoverLeftNav
                         let inspectorBlocked = (docked && model.inspector != nil && !model.cropping)
-                            || (floating && model.inspector != nil && (model.barsPinned || reveal.visible == .right))
+                            || (floating && model.inspector != nil)
                         let showRight = !inspectorBlocked && (edgeNavSide == .right || hoverRightNav)
                         HStack {
                             EdgeNavArrowButton(symbol: "chevron.left", help: "上一张 ←", onHoverChange: { hoverLeftNav = $0 }) {
@@ -205,7 +205,7 @@ struct ViewerRoot: View {
                     }
                 }
                 .clipped()
-                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 300).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
+                if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 280).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
             }
             if hasVideoBar && docked {
                 VideoControls(model: model, player: model.mediaPlayer, onScrubbingChanged: { scrubbingVideo = $0 })
@@ -256,7 +256,7 @@ struct ViewerRoot: View {
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
         }
         .onChange(of: model.inspector) { _, tab in
-            if floating && !model.barsPinned { reveal.show(tab == nil ? nil : .right, briefly: tab != nil) }
+            if floating && tab != nil { edgeNavSide = nil }
         }
         .onChange(of: model.showGallery) { _, shown in
             if floating && shown && !model.barsPinned { reveal.show(.bottom, briefly: true) }
@@ -290,7 +290,7 @@ struct ViewerRoot: View {
         let topGuard = (showTop || docked) ? settings[.top] + 10 : 54
         let bottomGuard = (showBottom || docked) ? bottomHeight + 10 : (hasVideoBar ? 74 : 54)
         let inspectorVisible = (docked && model.inspector != nil && !model.cropping)
-            || (floating && model.inspector != nil && (model.barsPinned || reveal.visible == .right))
+            || (floating && model.inspector != nil)
         let next: SideNavEdge?
         if point.y > topGuard && (size.height - point.y) > bottomGuard {
             if point.x <= 110 { next = .left }
@@ -340,13 +340,24 @@ struct ViewerRoot: View {
             let compact = geometry.size.width < 760
             let spaceForGallery = geometry.size.height > bottomHeight + settings[.top] + 48
             let glassBehindWindow = model.barsPinned && model.zoom == nil
-            ZStack(alignment: .trailing) {
-                if model.inspector != nil && (model.barsPinned || reveal.visible == .right) {
+            let topInset = showTop ? (settings[.top] + 10) : 12
+            let galleryBarHeight = (hasGallery && spaceForGallery) ? (settings[.thumbnails] + 1) : 0
+            let bottomBarHeight = showBottom ? (settings[.bottom] + galleryBarHeight + 10) : 12
+            let videoBarReserve: CGFloat = hasVideoBar ? (showBottom ? 96 : 116) : 0
+            let bottomInset = bottomBarHeight + videoBarReserve
+            let desiredInspectorWidth = min(CGFloat(296), max(CGFloat(248), geometry.size.width * 0.27))
+            let inspectorWidth = min(desiredInspectorWidth, max(CGFloat(220), geometry.size.width - 24))
+            let maxCardHeight = min(CGFloat(580), max(CGFloat(200), geometry.size.height - topInset - bottomInset))
+            ZStack(alignment: .topTrailing) {
+                if model.inspector != nil {
                     InspectorView(model: model)
-                        .frame(width: min(300, geometry.size.width))
-                        .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
-                        .padding(.top, showTop ? settings[.top] + 1 : 0)
-                        .padding(.bottom, showBottom ? settings[.bottom] + (hasGallery && spaceForGallery ? settings[.thumbnails] + 1 : 0) : 0)
+                        .frame(width: inspectorWidth)
+                        .frame(maxHeight: maxCardHeight, alignment: .top)
+                        .whiteseeGlass(cornerRadius: 14, bordered: true, behindWindow: glassBehindWindow)
+                        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+                        .padding(.top, topInset)
+                        .padding(.trailing, 10)
+                        .zIndex(10)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 VStack(spacing: 0) {
@@ -428,7 +439,9 @@ struct ViewerRoot: View {
                         MediaKindBadge(kind: model.mediaKind, title: badge)
                     }
                 }
-                Text(model.folder?.lastPathComponent ?? "轻一点，看清每一张").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                if let folderName = model.folder?.lastPathComponent {
+                    Text(folderName).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 4)
             HStack(spacing: 3) {
                 if model.mediaKind == .video {
@@ -475,7 +488,7 @@ struct ViewerRoot: View {
     private var emptyState: some View {
         VStack(spacing: 22) {
             Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high).frame(width: 100, height: 100)
-            VStack(spacing: 9) { Text("WhiteSee").font(.system(size: 32, weight: .semibold, design: .rounded)); Text("把图片放进来，让画面留在眼前").font(.system(size: 14)).foregroundStyle(.secondary) }
+            VStack(spacing: 9) { Text("WhiteSee").font(.system(size: 32, weight: .semibold, design: .rounded)) }
             VStack(spacing: 15) {
                 Text("拖入图片或整个文件夹").font(.system(size: 15, weight: .medium))
                 Text("也可以粘贴图片 · 浏览相邻文件 · 识别图中文字").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -672,13 +685,13 @@ struct InspectorView: View {
                 }
                 Spacer()
                 ToolButton(symbol: "xmark", help: "关闭面板") { model.inspector = nil }
-            }.padding(.horizontal, 16).frame(height: 47)
+            }.padding(.horizontal, 14).frame(height: 40)
             Divider()
             if model.inspector == .text && model.mediaKind.supportsOCR {
-                VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 11) {
                     Text("在原图文字上按住鼠标拖选，半透明色块表示选中文字，右键或 ⌘C 复制。关闭侧栏后仍可直接选字。").font(.caption).foregroundStyle(.secondary)
                     HStack { Button { model.recognize() } label: { Label("重新识别", systemImage: "arrow.clockwise") }.disabled(model.recognizing || !model.hasImage || model.loadingImage); Spacer(); if model.recognizing { ProgressView().controlSize(.small) } }
-                    VStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(model.recognizing ? "正在识别图中文字…" : (model.selectedText.isEmpty ? "在原图拖选文字" : "已选 \(model.selectedText.count) 个字符")).font(.caption).foregroundStyle(.secondary)
                             Spacer()
@@ -689,19 +702,25 @@ struct InspectorView: View {
                         }
                         Button { model.copySelectedText() } label: { Label("复制选中文字", systemImage: "doc.on.doc").frame(maxWidth: .infinity) }
                             .buttonStyle(.borderedProminent).disabled(model.selectedText.isEmpty || model.recognizing || model.loadingImage)
-                    }.padding(11).background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                    }.padding(10).background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
                     Text("全文 · 可编辑").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $model.ocrText).font(.system(size: 13)).scrollContentBackground(.hidden).padding(8).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                         .overlay { if model.ocrText.isEmpty && !model.recognizing { Text(model.ocrFailure ?? "未识别到文字\n试试清晰的截图或文档图片").font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center).allowsHitTesting(false) } }
                     HStack { Button("复制全文") { model.copyText() }; Button("翻译") { translate = true }.translationPresentation(isPresented: $translate, text: model.ocrText) }.disabled(model.ocrText.isEmpty || model.recognizing || model.loadingImage)
                     Text("识别在本机完成。首次翻译可能需要下载系统语言包。").font(.system(size: 10)).foregroundStyle(.tertiary)
-                }.padding(16)
+                }.padding(12)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
                         if let image = model.image {
                             ZStack(alignment: .bottomTrailing) {
-                                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 155).frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 8))
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxHeight: 112)
+                                    .frame(maxWidth: .infinity)
+                                    .background(Color.black.opacity(0.28))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                 if model.mediaKind == .video, !model.videoDetailLabel.isEmpty {
                                     Text(model.videoDetailLabel)
                                         .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -716,16 +735,16 @@ struct InspectorView: View {
 
                         if !model.details.sections.isEmpty {
                             ForEach(Array(model.details.sections.enumerated()), id: \.offset) { _, section in
-                                VStack(alignment: .leading, spacing: 9) {
+                                VStack(alignment: .leading, spacing: 6) {
                                     Text(section.title)
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 6) {
                                         ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
                                             detailRow(row)
                                         }
                                     }
-                                    .padding(10)
+                                    .padding(8)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                                 }
@@ -746,7 +765,7 @@ struct InspectorView: View {
                         Button(role: .destructive) { model.trash() } label: { Label("移到废纸篓…", systemImage: "trash") }
                             .disabled(model.currentURL.map { !model.canManageFile($0) } ?? true)
                         Button(exportActionTitle) { model.showExport = true }.disabled(!model.hasImage)
-                    }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }.background(.primary.opacity(0.015))
@@ -754,11 +773,27 @@ struct InspectorView: View {
 
     @ViewBuilder
     private func detailRow(_ row: (String, String)) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(row.0).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-            Text(row.1).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if row.0 == "GPS", let url = URL(string: "https://maps.apple.com/?ll=" + row.1.replacingOccurrences(of: " ", with: "")) {
-                Link("在地图中查看", destination: url).font(.caption)
+        if row.0 == "位置" {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.0).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                Text(row.1).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                Text(row.0)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 64, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.1)
+                        .font(.system(size: 11.5))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if row.0 == "GPS", let url = URL(string: "https://maps.apple.com/?ll=" + row.1.replacingOccurrences(of: " ", with: "")) {
+                        Link("在地图中查看", destination: url).font(.caption)
+                    }
+                }
             }
         }
     }

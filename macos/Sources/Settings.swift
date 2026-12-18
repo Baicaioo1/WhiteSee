@@ -64,6 +64,16 @@ final class ViewerSettings: ObservableObject {
     @Published var showThumbnails: Bool {
         didSet { defaults.set(showThumbnails, forKey: "showThumbnails") }
     }
+    @Published var videoVolume: Double {
+        didSet {
+            let clamped = min(1, max(0, videoVolume.isFinite ? videoVolume : 1))
+            if clamped != videoVolume { videoVolume = clamped; return }
+            defaults.set(clamped, forKey: "videoVolume")
+        }
+    }
+    @Published var videoMuted: Bool {
+        didSet { defaults.set(videoMuted, forKey: "videoMuted") }
+    }
     @Published var theme: String { didSet { defaults.set(theme, forKey: "theme") } }
     @Published var background: String { didSet { defaults.set(background, forKey: "background") } }
     @Published var transparencyCheckerboard: Bool { didSet { defaults.set(transparencyCheckerboard, forKey: "transparencyCheckerboard") } }
@@ -107,6 +117,9 @@ final class ViewerSettings: ObservableObject {
         self.defaults = defaults
         continueBrowsingEnabled = defaults.bool(forKey: "continueBrowsingEnabled")
         showThumbnails = defaults.object(forKey: "showThumbnails") as? Bool ?? true
+        let savedVol = defaults.object(forKey: "videoVolume") as? Double ?? 1.0
+        videoVolume = min(1, max(0, savedVol.isFinite ? savedVol : 1.0))
+        videoMuted = defaults.bool(forKey: "videoMuted")
         theme = defaults.string(forKey: "theme") ?? "dark"
         background = defaults.string(forKey: "background") ?? "dark"
         transparencyCheckerboard = defaults.object(forKey: "transparencyCheckerboard") as? Bool ?? true

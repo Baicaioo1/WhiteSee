@@ -96,16 +96,32 @@ struct VideoControls: View {
                     .fixedSize()
                     .whiteseeTooltip("切换视频播放倍速", placement: .above)
 
-                    Button {
-                        FloatingTooltipController.shared.hide()
-                        player.toggleMute()
-                    } label: {
-                        Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 12))
-                            .frame(width: 26, height: 26)
+                    HStack(spacing: 4) {
+                        Button {
+                            FloatingTooltipController.shared.hide()
+                            player.toggleMute()
+                        } label: {
+                            Image(systemName: volumeSymbolName)
+                                .font(.system(size: 12))
+                                .frame(width: 24, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .whiteseeTooltip(
+                            player.isMuted ? "已静音（点击取消静音）" : "音量 \(Int((player.volume * 100).rounded()))%（点击静音）",
+                            placement: .above
+                        )
+
+                        Slider(
+                            value: Binding(
+                                get: { Double(player.isMuted ? 0 : player.volume) },
+                                set: { player.setVolume(Float($0)) }
+                            ),
+                            in: 0...1
+                        )
+                        .controlSize(.mini)
+                        .frame(width: 66)
+                        .whiteseeTooltip("调节音量（当前 \(Int(((player.isMuted ? 0 : player.volume) * 100).rounded()))%）", placement: .above)
                     }
-                    .buttonStyle(.plain)
-                    .whiteseeTooltip(player.isMuted ? "取消静音" : "静音", placement: .above)
 
                     Menu {
                         Button("保存当前帧为 PNG…") { model.captureVideoFrame(.save) }
@@ -144,8 +160,30 @@ struct VideoControls: View {
         .padding(.horizontal, 12)
         .padding(.vertical, scrubbing ? 9 : 7)
         .whiteseeGlass(cornerRadius: 14, bordered: true)
-        .frame(maxWidth: scrubbing ? 1060 : 880)
+        .overlay(alignment: .top) {
+            if let compatMsg = player.compatibilityMessage, !compatMsg.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(compatMsg)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .whiteseeCapsuleGlass()
+                .offset(y: -30)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: scrubbing ? 1080 : 960)
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: scrubbing)
+    }
+
+    private var volumeSymbolName: String {
+        if player.isMuted || player.volume <= 0.01 { return "speaker.slash.fill" }
+        if player.volume < 0.34 { return "speaker.wave.1.fill" }
+        if player.volume < 0.68 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
     }
 
     private func stepButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
@@ -207,18 +245,27 @@ private struct VideoScrubberView: View {
                 HStack(spacing: 0) {
                     if !player.filmstrip.isEmpty {
                         let tileW = width / CGFloat(player.filmstrip.count)
-                        ForEach(Array(player.filmstrip.enumerated()), id: \.offset) { _, thumb in
-                            if let thumb {
-                                Image(nsImage: thumb)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: tileW, height: height)
-                                    .clipped()
-                            } else {
-                                Rectangle()
-                                    .fill(Color.primary.opacity(0.09))
-                                    .frame(width: tileW, height: height)
+                        ForEach(Array(player.filmstrip.enumerated()), id: \.offset) { idx, thumb in
+                            ZStack(alignment: .leading) {
+                                if let thumb {
+                                    Image(nsImage: thumb)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .scaledToFill()
+                                        .frame(width: tileW, height: height)
+                                        .clipped()
+                                } else {
+                                    Rectangle()
+                                        .fill(Color.primary.opacity(0.09))
+                                        .frame(width: tileW, height: height)
+                                }
+                                if idx > 0 {
+                                    Rectangle()
+                                        .fill(Color.black.opacity(0.28))
+                                        .frame(width: 0.5, height: height)
+                                }
                             }
+                            .frame(width: tileW, height: height)
                         }
                     } else {
                         Rectangle().fill(Color.primary.opacity(0.12))
@@ -324,8 +371,8 @@ private struct VideoScrubberView: View {
                 if let frac = previewFraction, player.duration > 0 {
                     let previewTime = frac * safeDuration
                     let previewFrame = min(player.totalFrames, max(1, Int((previewTime * max(1, player.fps)).rounded()) + 1))
-                    let cardW: CGFloat = scrubbing ? 196 : 164
-                    let cardH: CGFloat = scrubbing ? 118 : 98
+                    let cardW: CGFloat = scrubbing ? 224 : 180
+                    let cardH: CGFloat = scrubbing ? 136 : 108
                     let rawX = CGFloat(frac) * width - cardW / 2
                     let clampedX = min(max(0, rawX), max(0, width - cardW))
                     let previewImg = player.scrubPreview ?? player.filmstripFallback(at: previewTime)
@@ -335,6 +382,7 @@ private struct VideoScrubberView: View {
                         if let img = previewImg {
                             Image(nsImage: img)
                                 .resizable()
+                                .interpolation(.high)
                                 .scaledToFit()
                                 .frame(width: cardW, height: cardH)
                         } else {

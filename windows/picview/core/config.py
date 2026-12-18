@@ -98,6 +98,8 @@ class AppConfig:
     background_opacity: int = 216  # 150..255
     confirm_delete: bool = False
     enable_recent_files: bool = True
+    video_volume: int = 100  # 0..100
+    video_muted: bool = False
     auto_register_openwith: bool = True
     associated_extensions: list[str] = field(default_factory=list)
     ocr_language: str = "auto"  # "auto", "zh-Hans-CN", "en-US", etc.

@@ -55,7 +55,8 @@ enum MediaConversionTarget: String, CaseIterable, Identifiable {
 enum MediaConverter {
     static func transcodeVideo(source: URL, destination: URL, fileType: AVFileType) async throws {
         try? FileManager.default.removeItem(at: destination)
-        let asset = AVURLAsset(url: source)
+        let playable = try await VideoCompatibilityBridge.shared.preparePlayableURL(for: source)
+        let asset = AVURLAsset(url: playable)
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw ViewerError.message("无法初始化视频导出任务。")
         }
@@ -65,7 +66,8 @@ enum MediaConverter {
     static func videoToGIF(source: URL, destination: URL, fps: Int = 12, maxEdge: Int = 640) async throws {
         let clampedFPS = max(2, min(24, fps))
         let targetMax = maxEdge > 0 ? maxEdge : 640
-        let meta = await VideoPlaybackController.probeMetadata(url: source)
+        let playable = try await VideoCompatibilityBridge.shared.preparePlayableURL(for: source)
+        let meta = await VideoPlaybackController.probeMetadata(url: playable)
         let dur = max(0.2, min(15.0, meta.duration > 0 ? meta.duration : 3.0))
         let total = min(150, max(2, Int((dur * Double(clampedFPS)).rounded())))
         let times = (0..<total).map { idx in
@@ -73,7 +75,7 @@ enum MediaConverter {
         }
 
         try await Task.detached(priority: .userInitiated) {
-            let asset = AVURLAsset(url: source)
+            let asset = AVURLAsset(url: playable)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 20)
