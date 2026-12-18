@@ -132,6 +132,23 @@ class _FolderScanWorker(QThread):
         self.finished_scan.emit(self.gen, self.folder, files)
 
 
+class _VideoCompatWorker(QThread):
+    """Background PyAV remux/transcode fallback for exotic video containers on Windows."""
+
+    ready = Signal(int, str, str)
+
+    def __init__(self, gen: int, orig_path: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.gen = gen
+        self.orig_path = orig_path
+
+    def run(self) -> None:
+        from ..core.media_engine import prepare_compatible_playback_mp4
+
+        out = prepare_compatible_playback_mp4(self.orig_path) or ""
+        self.ready.emit(self.gen, self.orig_path, out)
+
+
 class PicViewMainWindow(QWidget):
     """Frameless dark frosted-glass image viewer with instant startup and PotPlayer-style auto-hide toolbar."""
 
@@ -170,6 +187,9 @@ class PicViewMainWindow(QWidget):
         self._live_video_path: str | None = None
         self._live_playing: bool = False
         self._active_video_meta: VideoMeta | None = None
+        self._video_fallback_attempted: bool = False
+        self._video_compat_worker: _VideoCompatWorker | None = None
+        self._retired_compat_workers: list[_VideoCompatWorker] = []
         self._update_thread: UpdateCheckThread | None = None
         self._startup_update_scheduled: bool = False
         self._backdrop_rev: int = -1
@@ -356,9 +376,11 @@ class PicViewMainWindow(QWidget):
             self._video_bar.hover_preview_cleared.connect(self._on_video_hover_cleared)
             self._video_bar.rate_changed.connect(self.set_video_rate)
             self._video_bar.mute_toggled.connect(self.toggle_video_mute)
+            self._video_bar.volume_changed.connect(self.set_video_volume)
             self._video_bar.capture_frame_requested.connect(self.capture_video_frame)
             self._video_bar.convert_requested.connect(self.export_current_image)
             self._video_bar.layout_changed.connect(self._layout_overlays)
+            self._video_bar.set_volume(self._cfg.video_volume / 100.0, bool(self._cfg.video_muted))
             self._attach_fade_widget(self._video_bar)
         return self._video_bar
 
@@ -1987,6 +2009,9 @@ class PicViewMainWindow(QWidget):
 
         self._media_player = QMediaPlayer(self)
         self._audio_output = QAudioOutput(self)
+        init_vol = max(0.0, min(1.0, self._cfg.video_volume / 100.0))
+        self._audio_output.setVolume(init_vol)
+        self._audio_output.setMuted(bool(self._cfg.video_muted))
         self._video_sink = QVideoSink(self)
         self._media_player.setAudioOutput(self._audio_output)
         self._media_player.setVideoSink(self._video_sink)
@@ -1995,12 +2020,14 @@ class PicViewMainWindow(QWidget):
         self._media_player.positionChanged.connect(self._on_video_position)
         self._media_player.durationChanged.connect(self._on_video_duration)
         self._media_player.playbackStateChanged.connect(self._on_video_state)
+        self._media_player.errorOccurred.connect(self._on_media_player_error)
 
     def _stop_video(self) -> None:
         self._video_gen += 1
         self._video_scrubbing = False
         self._was_playing_before_scrub = False
         self._pending_seek_ms = None
+        self._video_fallback_attempted = False
         if hasattr(self, "_seek_throttle_timer"):
             self._seek_throttle_timer.stop()
         if self._scrub_engine is not None:
@@ -2030,6 +2057,7 @@ class PicViewMainWindow(QWidget):
 
         self._ensure_media_player()
         self._active_video_path = path
+        self._video_fallback_attempted = False
         meta = None
         if (
             not is_live
@@ -2049,7 +2077,12 @@ class PicViewMainWindow(QWidget):
         )
         bar.clear_filmstrip()
         bar.set_live_state(is_live=is_live, active=is_live)
-        bar.set_muted(self._audio_output.isMuted() if self._audio_output else False)
+        vol = max(0.0, min(1.0, self._cfg.video_volume / 100.0))
+        muted = bool(self._cfg.video_muted)
+        if self._audio_output:
+            self._audio_output.setVolume(vol)
+            self._audio_output.setMuted(muted)
+        bar.set_volume(vol, muted)
         bar.setVisible(not self._is_gallery_visible())
         self._video_gen = self._ensure_scrub_engine().start_video(path, self._active_video_meta.duration_ms)
         self._media_player.setSource(QUrl.fromLocalFile(path))
@@ -2268,16 +2301,63 @@ class PicViewMainWindow(QWidget):
         if self._active_video_path:
             self.canvas.set_video_frame(qimg, reset_view=False)
 
+    def _on_media_player_error(self, _error, _error_str: str = "") -> None:
+        if not self._active_video_path or self._video_fallback_attempted:
+            return
+        self._video_fallback_attempted = True
+        self.show_toast("正在兼容解码该视频格式…", 2200)
+        if self._video_compat_worker is not None and self._video_compat_worker.isRunning():
+            self._retired_compat_workers.append(self._video_compat_worker)
+        worker = _VideoCompatWorker(self._video_gen, self._active_video_path, self)
+        worker.ready.connect(self._on_video_compat_ready)
+        worker.finished.connect(lambda w=worker: self._cleanup_compat_worker(w))
+        self._video_compat_worker = worker
+        worker.start()
+
+    def _cleanup_compat_worker(self, worker: _VideoCompatWorker) -> None:
+        if worker in self._retired_compat_workers:
+            self._retired_compat_workers.remove(worker)
+        if worker is self._video_compat_worker and not worker.isRunning():
+            self._video_compat_worker = None
+        worker.deleteLater()
+
+    def _on_video_compat_ready(self, gen: int, orig_path: str, compat_mp4: str) -> None:
+        if gen != self._video_gen or not self._active_video_path:
+            return
+        if os.path.normpath(self._active_video_path) != os.path.normpath(orig_path):
+            return
+        if compat_mp4 and os.path.exists(compat_mp4) and self._media_player is not None:
+            self._media_player.setSource(QUrl.fromLocalFile(compat_mp4))
+            self._media_player.play()
+        else:
+            self.show_toast("当前视频编码暂不支持直接播放", 2400)
+
     def set_video_rate(self, rate: float) -> None:
         if self._media_player:
             self._media_player.setPlaybackRate(float(rate))
 
-    def toggle_video_mute(self) -> None:
+    def set_video_volume(self, volume: float) -> None:
+        v = max(0.0, min(1.0, float(volume)))
+        self._cfg.video_volume = int(round(v * 100))
+        self._cfg.video_muted = v <= 0.001
+        self._cfg_mgr.save()
         if self._audio_output:
-            muted = not self._audio_output.isMuted()
+            self._audio_output.setVolume(v)
+            self._audio_output.setMuted(bool(self._cfg.video_muted))
+        if self._video_bar is not None:
+            self._video_bar.set_volume(v, bool(self._cfg.video_muted))
+
+    def toggle_video_mute(self) -> None:
+        muted = not bool(self._cfg.video_muted)
+        if not muted and self._cfg.video_volume <= 0:
+            self._cfg.video_volume = 70
+        self._cfg.video_muted = muted
+        self._cfg_mgr.save()
+        if self._audio_output:
+            self._audio_output.setVolume(self._cfg.video_volume / 100.0)
             self._audio_output.setMuted(muted)
-            if self._video_bar is not None:
-                self._video_bar.set_muted(muted)
+        if self._video_bar is not None:
+            self._video_bar.set_volume(self._cfg.video_volume / 100.0, muted)
 
     def capture_video_frame(self, mode: str = "save") -> None:
         qimg = self.canvas.get_current_transformed_qimage()
@@ -2976,7 +3056,13 @@ class PicViewMainWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         self._scan_gen += 1
-        for worker in [self._scan_worker, *self._retired_scan_workers]:
+        self._video_gen += 1
+        for worker in [
+            self._scan_worker,
+            *self._retired_scan_workers,
+            self._video_compat_worker,
+            *self._retired_compat_workers,
+        ]:
             if worker is not None and worker.isRunning():
                 worker.wait(1200)
         self._stop_video()

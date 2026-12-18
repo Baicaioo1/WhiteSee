@@ -97,7 +97,11 @@ enum ImageEngine {
     static func editingFormat(_ cg: CGImage) -> CIFormat { cg.bitsPerComponent > 8 ? .RGBA16 : .RGBA8 }
     static let thumbnails = NSCache<NSURL, NSImage>()
     static let extensions: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "icns", "svg", "pdf", "psd", "ai", "eps", "ps", "sketch", "jp2", "jxl", "dng", "cr2", "cr3", "nef", "nrw", "arw", "raf", "rw2", "orf", "pef", "srw", "raw", "exr", "hdr", "tga"]
-    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "avi"]
+    static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv",
+        "flv", "f4v", "ts", "mts", "m2ts", "mpg", "mpeg",
+        "3gp", "3g2", "ogv", "vob", "asf", "rm", "rmvb"
+    ]
     static let liveStillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
     static let documentExtensions: Set<String> = ["pdf", "ai"]
 
@@ -348,7 +352,10 @@ enum ImageEngine {
             for t in probeTimes {
                 if let cg = try? gen.copyCGImage(at: t, actualTime: nil) { return cg }
             }
-            // Fallback placeholder poster if first keyframes fail, so AVPlayer can still play the video safely.
+            if let ffPoster = VideoCompatibilityBridge.extractPosterImage(url: url, maxDimension: capped) {
+                return ffPoster
+            }
+            // Fallback placeholder poster if first keyframes fail, so AVPlayer / compat loader can handle it safely.
             let color = CGColorSpaceCreateDeviceRGB()
             if let ctx = CGContext(data: nil, width: 16, height: 9, bitsPerComponent: 8, bytesPerRow: 0, space: color, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
                 ctx.setFillColor(CGColor(gray: 0.05, alpha: 1))

@@ -217,6 +217,23 @@ enum SelfTest {
                 try check(folderModel.recursive && folderModel.items.count == 2 && folderModel.hasImage,
                           "Opening a folder auto-enables recursive scan, loads first image and indexes all subfolders")
 
+                // 6. Video volume persistence & expanded format recognition
+                let volSuite = "local.baicai.yinglan.volume-test." + UUID().uuidString
+                if let volDefaults = UserDefaults(suiteName: volSuite) {
+                    defer { volDefaults.removePersistentDomain(forName: volSuite) }
+                    let vs1 = ViewerSettings(defaults: volDefaults)
+                    try check(abs(vs1.videoVolume - 1.0) < 0.001 && !vs1.videoMuted, "Default video volume is 100% unmuted")
+                    vs1.videoVolume = 0.42
+                    vs1.videoMuted = true
+                    let vs2 = ViewerSettings(defaults: volDefaults)
+                    try check(abs(vs2.videoVolume - 0.42) < 0.01 && vs2.videoMuted, "Video volume and mute state persist across launches")
+                }
+                let majorExts = ["mkv", "webm", "flv", "ts", "wmv", "mpg", "3gp", "ogv", "rmvb"]
+                try check(majorExts.allSatisfy { ext in
+                    let u = URL(fileURLWithPath: "/tmp/sample.\(ext)")
+                    return ImageEngine.isVideo(u) && ImageEngine.isSupported(u) && !VideoMetadataInfo.containerLabel(for: u).isEmpty
+                }, "All major video containers are recognized on macOS")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

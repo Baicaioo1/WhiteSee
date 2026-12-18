@@ -21,10 +21,10 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 修复 Windows 11 首页与无边框透明窗体右上角系统原生控件透出导致的图标重叠问题。\n"
-    "• Windows 恢复系统原生「打开文件夹」选择框，并调整欢迎页突出唯一主按钮「打开图片」。\n"
-    "• 修复 Windows 打开图片/文件夹或点选缩略图后需先点击画面才能用左右方向键切图，以及缩略图按钮亮起却不显示的问题。\n"
-    "• 优化 Windows 大文件夹打开逻辑：秒开首图并自动在后台递归索引全部子文件夹图片与视频。"
+    "• 双端提升视频进度条放大与预览画质：扩展至 16 格缩略图轨道、提高采样分辨率与 BICUBIC 缩放，悬停浮窗预览更清晰。\n"
+    "• 双端新增视频音量滑块控制与持久化音量/静音状态。\n"
+    "• 双端扩展至 21 种主流视频格式（MKV/WebM/AVI/WMV/FLV/TS/MPG/3GP/VOB/RMVB 等），内置自动快速封装与转码兼容兜底。\n"
+    "• macOS 端去除默认 Slogan，并修复信息详情面板位置遮挡与尺寸排版问题。"
 )
 
 

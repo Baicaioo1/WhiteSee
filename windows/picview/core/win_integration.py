@@ -30,7 +30,11 @@ FORMAT_GROUPS: list[tuple[str, str, list[str]]] = [
     (
         "video",
         "视频与实况格式",
-        [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv"],
+        [
+            ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv",
+            ".flv", ".f4v", ".ts", ".mts", ".m2ts", ".mpg", ".mpeg",
+            ".3gp", ".3g2", ".ogv", ".vob", ".asf", ".rm", ".rmvb",
+        ],
     ),
     (
         "pro",

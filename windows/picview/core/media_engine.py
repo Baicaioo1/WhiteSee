@@ -226,7 +226,10 @@ def _reformat_av_frame_to_qimage(frame, max_dim: int = 0, rotation: int = 0) -> 
         scale = max_dim / max(fw, fh)
         tw = max(2, int(round(fw * scale)) & ~1)
         th = max(2, int(round(fh * scale)) & ~1)
-        rf = frame.reformat(width=tw, height=th, format="rgb24")
+        try:
+            rf = frame.reformat(width=tw, height=th, format="rgb24", interpolation="BICUBIC")
+        except (TypeError, ValueError):
+            rf = frame.reformat(width=tw, height=th, format="rgb24")
     else:
         rf = frame.to_rgb()
     rgb = rf.to_ndarray()
@@ -373,9 +376,9 @@ def generate_video_thumbnail(path: str, max_size: int = 180) -> QImage:
 
 
 class VideoScrubEngine(QObject):
-    """Background 12-slot progressive filmstrip & latest-target chase-seek preview decoder."""
+    """Background 16-slot progressive filmstrip & latest-target chase-seek preview decoder."""
 
-    FILMSTRIP_SLOTS = 12
+    FILMSTRIP_SLOTS = 16
     CACHE_BUCKETS = 72
 
     filmstrip_slot_ready = Signal(int, int, QImage)  # gen, slot_idx, qimg
@@ -497,7 +500,7 @@ class VideoScrubEngine(QObject):
                             break
 
                     if best_frame is not None:
-                        qimg = _reformat_av_frame_to_qimage(best_frame, max_dim=180, rotation=rot)
+                        qimg = _reformat_av_frame_to_qimage(best_frame, max_dim=360, rotation=rot)
                         if not qimg.isNull():
                             try:
                                 self.filmstrip_slot_ready.emit(gen, i, qimg)
@@ -596,7 +599,7 @@ class VideoScrubEngine(QObject):
                 if aborted or best_frame is None:
                     continue
 
-                preview_img = _reformat_av_frame_to_qimage(best_frame, max_dim=360, rotation=rot)
+                preview_img = _reformat_av_frame_to_qimage(best_frame, max_dim=640, rotation=rot)
                 with self._lock:
                     valid = self._alive and self._gen == gen
                     if valid and not preview_img.isNull():
@@ -773,6 +776,8 @@ def _transcode_video(
             out_v.width = out_w
             out_v.height = out_h
             out_v.pix_fmt = "yuv420p"
+            if codec == "libx264":
+                out_v.options = {"preset": "veryfast", "crf": "20"}
 
             out_a = None
             resampler = None
@@ -937,3 +942,68 @@ def convert_media(
         return False, f"不支持的目标格式：{target_fmt}"
     except Exception as exc:
         return False, f"转换失败：{exc}"
+
+
+_COMPAT_LOCK = threading.Lock()
+
+
+def prepare_compatible_playback_mp4(path: str) -> str | None:
+    """Create or reuse a cached H.264/AAC MP4 copy so exotic video containers play smoothly in QMediaPlayer."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        import av
+
+        st = os.stat(path)
+        cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeTranscode"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha1(f"{os.path.normpath(path)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+        target_mp4 = cache_dir / f"{digest}.mp4"
+        if target_mp4.exists() and target_mp4.stat().st_size > 1024:
+            return os.path.normpath(str(target_mp4))
+
+        with _COMPAT_LOCK:
+            if target_mp4.exists() and target_mp4.stat().st_size > 1024:
+                return os.path.normpath(str(target_mp4))
+            tmp_mp4 = cache_dir / f"{digest}.{threading.get_ident()}.tmp.mp4"
+            try:
+                # 1. Try instant packet remux when streams are already MP4-compatible (e.g. MKV/FLV/TS with H.264+AAC).
+                remuxed = False
+                try:
+                    with av.open(path) as in_c:
+                        vstreams = in_c.streams.video
+                        astreams = in_c.streams.audio
+                        if vstreams:
+                            in_v = vstreams[0]
+                            v_name = (in_v.codec_context.name or "").lower()
+                            in_a = astreams[0] if astreams else None
+                            a_name = (in_a.codec_context.name or "").lower() if in_a is not None else ""
+                            if v_name in ("h264", "hevc") and (in_a is None or a_name in ("aac", "mp3")):
+                                with av.open(str(tmp_mp4), mode="w", format="mp4") as out_c:
+                                    out_v = out_c.add_stream_from_template(in_v)
+                                    out_a = out_c.add_stream_from_template(in_a) if in_a is not None else None
+                                    demux_streams = [in_v] + ([in_a] if in_a is not None else [])
+                                    for pkt in in_c.demux(demux_streams):
+                                        if pkt.dts is None:
+                                            continue
+                                        pkt.stream = out_v if pkt.stream == in_v else out_a
+                                        out_c.mux(pkt)
+                                remuxed = tmp_mp4.exists() and tmp_mp4.stat().st_size > 1024
+                except Exception:
+                    remuxed = False
+                    if tmp_mp4.exists():
+                        tmp_mp4.unlink(missing_ok=True)
+
+                if not remuxed:
+                    ok, _msg = _transcode_video(path, tmp_mp4, "mp4", max_edge=0)
+                    if not ok or not tmp_mp4.exists() or tmp_mp4.stat().st_size <= 1024:
+                        tmp_mp4.unlink(missing_ok=True)
+                        return None
+
+                os.replace(tmp_mp4, target_mp4)
+                return os.path.normpath(str(target_mp4))
+            except Exception:
+                tmp_mp4.unlink(missing_ok=True)
+                return None
+    except Exception:
+        return None

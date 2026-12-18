@@ -55,7 +55,7 @@ class VideoPreviewPopup(QWidget):
         parent_canvas_w: int,
         scrubbing: bool,
     ) -> None:
-        w, h = (208, 126) if scrubbing else (172, 104)
+        w, h = (224, 136) if scrubbing else (184, 110)
         if self.width() != w or self.height() != h:
             self.resize(w, h)
         if qimg is not None and not qimg.isNull():
@@ -140,9 +140,9 @@ class VideoPreviewPopup(QWidget):
 
 
 class VideoScrubberWidget(QWidget):
-    """Apple Photos-style progressive 12-tile filmstrip scrubber that stretches while dragging."""
+    """Apple Photos-style progressive 16-tile filmstrip scrubber that stretches while dragging."""
 
-    FILMSTRIP_SLOTS = 12
+    FILMSTRIP_SLOTS = 16
 
     scrub_pressed = Signal(int)
     scrub_moved = Signal(int, int)
@@ -330,6 +330,8 @@ class VideoScrubberWidget(QWidget):
                 p.drawImage(tile_rect, img, src)
             else:
                 p.fillRect(tile_rect, QColor(255, 255, 255, 18 if i % 2 == 0 else 12))
+            if i > 0:
+                p.fillRect(QRectF(tx - 0.5, track_rect.top() + 1.0, 1.0, track_rect.height() - 2.0), QColor(0, 0, 0, 58))
 
         frac = self._displayed_fraction()
         play_x = track_rect.left() + frac * track_rect.width()
@@ -361,6 +363,111 @@ class VideoScrubberWidget(QWidget):
         p.drawRoundedRect(QRectF(bx, by, bar_w, bar_h), bar_w * 0.5, bar_w * 0.5)
 
 
+class _VolumeSlider(QWidget):
+    """Compact anti-aliased horizontal volume slider (0.0..1.0)."""
+
+    volume_changed = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(64, 24)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._value: float = 1.0
+        self._muted: bool = False
+        self._hovered: bool = False
+        self._dragging: bool = False
+
+    def value(self) -> float:
+        return self._value
+
+    def set_state(self, volume: float, muted: bool) -> None:
+        self._value = max(0.0, min(1.0, float(volume)))
+        self._muted = bool(muted)
+        self.setToolTip(f"音量 {int(round(self._value * 100))}%（拖动或滚轮调节）")
+        self.update()
+
+    def _emit_at(self, x: float) -> None:
+        pad = 6.0
+        usable = max(1.0, float(self.width()) - pad * 2.0)
+        frac = max(0.0, min(1.0, (x - pad) / usable))
+        self._value = frac
+        self._muted = frac <= 0.001
+        self.setToolTip(f"音量 {int(round(frac * 100))}%（拖动或滚轮调节）")
+        self.volume_changed.emit(frac)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._emit_at(float(event.position().x()))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._emit_at(float(event.position().x()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y()
+        if delta != 0:
+            step = 0.05 if delta > 0 else -0.05
+            new_val = max(0.0, min(1.0, self._value + step))
+            self._value = new_val
+            self._muted = new_val <= 0.001
+            self.setToolTip(f"音量 {int(round(new_val * 100))}%（拖动或滚轮调节）")
+            self.volume_changed.emit(new_val)
+            self.update()
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pad = 6.0
+        usable = max(4.0, float(self.width()) - pad * 2.0)
+        cy = float(self.height()) * 0.5
+        track_h = 4.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 42))
+        p.drawRoundedRect(QRectF(pad, cy - track_h * 0.5, usable, track_h), 2.0, 2.0)
+
+        shown = 0.0 if self._muted else self._value
+        fill_w = usable * shown
+        if fill_w > 0.5:
+            p.setBrush(QColor(10, 132, 255, 235))
+            p.drawRoundedRect(QRectF(pad, cy - track_h * 0.5, fill_w, track_h), 2.0, 2.0)
+
+        knob_x = pad + fill_w
+        r = 5.2 if (self._hovered or self._dragging) else 4.2
+        p.setBrush(QColor(255, 255, 255, 245 if not self._muted else 185))
+        p.drawEllipse(QPointF(knob_x, cy), r, r)
+
+
 class VideoControlBar(QWidget):
     """Obsidian frosted floating control bar with Apple Photos expandable filmstrip scrubber."""
 
@@ -376,6 +483,7 @@ class VideoControlBar(QWidget):
     hover_preview_cleared = Signal()
     rate_changed = Signal(float)
     mute_toggled = Signal()
+    volume_changed = Signal(float)
     capture_frame_requested = Signal(str)  # "save", "copy", "pin"
     convert_requested = Signal()
     layout_changed = Signal()
@@ -437,6 +545,10 @@ class VideoControlBar(QWidget):
         self.btn_mute.clicked.connect(self.mute_toggled.emit)
         lay.addWidget(self.btn_mute)
 
+        self.volume_slider = _VolumeSlider(self)
+        self.volume_slider.volume_changed.connect(self.volume_changed.emit)
+        lay.addWidget(self.volume_slider)
+
         self.btn_capture = QPushButton(" 截帧")
         self._refresh_capture_btn()
         self.btn_capture.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -462,7 +574,7 @@ class VideoControlBar(QWidget):
         self.btn_convert.setFixedWidth(44)
         lay.addWidget(self.btn_convert)
 
-        self._right_extra_btns = (self.btn_rate, self.btn_mute, self.btn_capture, self.btn_convert)
+        self._right_extra_btns = (self.btn_rate, self.btn_mute, self.volume_slider, self.btn_capture, self.btn_convert)
 
         self._fps = 30.0
         self._duration_ms = 0
@@ -513,8 +625,8 @@ class VideoControlBar(QWidget):
         self.hover_preview_requested.emit(pos_ms, int(round(mapped.x())))
 
     def target_width(self, canvas_w: int) -> int:
-        base_w = min(max(self.sizeHint().width(), 820), max(380, canvas_w - 28))
-        max_w = min(1080, max(380, canvas_w - 28))
+        base_w = min(max(self.sizeHint().width(), 880), max(380, canvas_w - 28))
+        max_w = min(1120, max(380, canvas_w - 28))
         return int(round(base_w + (max_w - base_w) * self._anim_progress))
 
     def frame_number_for_ms(self, pos_ms: int) -> int:
@@ -606,8 +718,15 @@ class VideoControlBar(QWidget):
     def set_playing(self, playing: bool) -> None:
         self.btn_play.set_icon_name("pause" if playing else "play")
 
+    def set_volume(self, volume: float, muted: bool) -> None:
+        v = max(0.0, min(1.0, float(volume)))
+        is_muted = bool(muted) or v <= 0.001
+        self.btn_mute.set_icon_name("volume_off" if is_muted else "volume_on")
+        self.btn_mute.setToolTip("已静音（点击取消静音）" if is_muted else f"音量 {int(round(v * 100))}%（点击静音）")
+        self.volume_slider.set_state(v, bool(muted))
+
     def set_muted(self, muted: bool) -> None:
-        self.btn_mute.set_icon_name("volume_off" if muted else "volume_on")
+        self.set_volume(self.volume_slider.value(), muted)
 
     def set_position(self, pos_ms: int) -> None:
         self.scrubber.set_position_ms(pos_ms)
