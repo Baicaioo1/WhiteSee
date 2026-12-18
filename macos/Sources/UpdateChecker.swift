@@ -6,10 +6,9 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • 双端提升视频进度条放大与预览画质：缩略图轨道扩至 16 格并提高采样分辨率与高质量缩放，放大悬停预览更锐利、带分格描边。
-    • 双端新增视频音量条滑块控制并持久化音量与静音状态，拖拽滑条即可实时调节音量。
-    • 双端扩展至 21 种主流视频格式（MP4/MOV/MKV/WebM/AVI/WMV/FLV/TS/MPG/3GP/VOB/RMVB 等），不支持原生解码时自动桥接转码兼容播放。
-    • macOS 去掉默认 Slogan，并重构信息侧栏尺寸与停靠定位（顶栏下方、底栏与视频控制条上方、双列紧凑排版）。
+    • 大幅优化 Windows 高清/4K 视频播放流畅度：画布改为 QImage 直绘、合并丢弃积压帧、屏蔽播放期间毛玻璃重绘并采用关键帧轻量生成进度条，彻底解决播放卡顿与未响应问题。
+    • 优化 Windows 偏好设置下拉框与复选框深色对比度，保持左右分栏排版清晰锐利。
+    • 修复 macOS 异步视频兼容性加载的 Swift 编译错误，保留 16 格高清预览、21 种视频格式兼容、音量滑块及精修信息面板。
     """
 
     struct ReleaseInfo: Equatable {
@@ -39,7 +38,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.12"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.13"
     }
 
     func presentWindow() {

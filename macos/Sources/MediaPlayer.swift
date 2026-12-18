@@ -850,7 +850,7 @@ final class VideoPlaybackController: ObservableObject {
                 do {
                     resolvedURL = try await VideoCompatibilityBridge.shared.preparePlayableURL(for: url)
                 } catch {
-                    guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
+                    guard !Task.isCancelled, self.loadGeneration == token else { return }
                     self.compatibilityMessage = error.localizedDescription
                     let meta = await Self.probeMetadata(url: url)
                     guard !Task.isCancelled, self.loadGeneration == token else { return }
@@ -860,7 +860,7 @@ final class VideoPlaybackController: ObservableObject {
                     self.onMetadataReady?(url, meta)
                     return
                 }
-                guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
+                guard !Task.isCancelled, self.loadGeneration == token else { return }
                 self.compatibilityMessage = nil
                 self.playbackURL = resolvedURL
                 if !isAppleContainer || resolvedURL != url {

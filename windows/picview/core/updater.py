@@ -21,10 +21,10 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 双端提升视频进度条放大与预览画质：扩展至 16 格缩略图轨道、提高采样分辨率与 BICUBIC 缩放，悬停浮窗预览更清晰。\n"
-    "• 双端新增视频音量滑块控制与持久化音量/静音状态。\n"
-    "• 双端扩展至 21 种主流视频格式（MKV/WebM/AVI/WMV/FLV/TS/MPG/3GP/VOB/RMVB 等），内置自动快速封装与转码兼容兜底。\n"
-    "• macOS 端去除默认 Slogan，并修复信息详情面板位置遮挡与尺寸排版问题。"
+    "• 彻底重构 Windows 视频播放管线：跳过每帧 QPixmap 拷贝改用画布 QImage 直绘、最新帧合并呈现与异步打开视频，消除高清/4K 视频播放卡顿及未响应问题。\n"
+    "• 优化视频播放期进度条 16 格胶片与直方图开销（关键帧直采 + 280ms 延后启动、跳过相邻视频预加载与重复面板重算）。\n"
+    "• 优化 Windows 偏好设置下拉框（QComboBox）文字/箭头对比度与复选框选中标识。\n"
+    "• 延续 v1.11.12 双端 21 种视频格式兼容、高清 16 格预览、音量控制及 macOS 编译修复。"
 )
 
 
