@@ -78,6 +78,7 @@ class VectorSvgIconEngine(QIconEngine):
         super().__init__()
         self._svg_bytes = svg_bytes
         self._renderer = QSvgRenderer(QByteArray(svg_bytes))
+        self._pm_cache: dict[tuple[int, int, int], QPixmap] = {}
 
     def clone(self) -> QIconEngine:
         eng = VectorSvgIconEngine(self._svg_bytes)
@@ -87,11 +88,16 @@ class VectorSvgIconEngine(QIconEngine):
     def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
         if rect.isEmpty():
             return
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        self._renderer.render(painter, QRectF(rect))
-        painter.restore()
+        dev = painter.device()
+        dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None else 1.0
+        key = (rect.width(), rect.height(), int(round(dpr * 100)))
+        pm = self._pm_cache.get(key)
+        if pm is None or pm.isNull():
+            pm = self.scaledPixmap(rect.size(), mode, state, dpr)
+            if len(self._pm_cache) >= 8:
+                self._pm_cache.clear()
+            self._pm_cache[key] = pm
+        painter.drawPixmap(rect, pm)
 
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
         return self.scaledPixmap(size, mode, state, 1.0)

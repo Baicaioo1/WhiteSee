@@ -572,6 +572,7 @@ class PicViewMainWindow(QWidget):
         self._seek_throttle_timer.timeout.connect(self._flush_throttled_seek)
 
         self._video_present_timer = QTimer(self)
+        self._video_present_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._video_present_timer.setSingleShot(True)
         self._video_present_timer.timeout.connect(self._present_pending_video_frame)
 
@@ -610,16 +611,24 @@ class PicViewMainWindow(QWidget):
             self._set_chrome_visible(True, instant=True)
         elif not self.canvas.has_image():
             self._set_chrome_visible(False, keep_titlebar=True, instant=True)
+        self._sync_window_backdrop()
         if self.isVisible():
-            apply_windows_dwm_style(
-                int(self.winId()),
-                rounded=not self._is_fullscreen,
-                backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
-                hide_caption_buttons=self._native_dwm_frameless,
-            )
             self._sync_global_hotkey()
         self._backdrop_rev = -1
         self.update()
+
+    def _sync_window_backdrop(self) -> None:
+        if not self.isVisible():
+            return
+        want_acrylic = bool(
+            self._cfg.enable_frosted_glass and not self._is_fullscreen and not self._active_video_path
+        )
+        apply_windows_dwm_style(
+            int(self.winId()),
+            rounded=not self._is_fullscreen,
+            backdrop="acrylic" if want_acrylic else "none",
+            hide_caption_buttons=self._native_dwm_frameless,
+        )
 
     def _sync_filmstrip_state(self, repopulate: bool = False) -> None:
         media_active = (
@@ -671,12 +680,7 @@ class PicViewMainWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        apply_windows_dwm_style(
-            int(self.winId()),
-            rounded=not self._is_fullscreen,
-            backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
-            hide_caption_buttons=self._native_dwm_frameless,
-        )
+        self._sync_window_backdrop()
         self._sync_global_hotkey()
         self._layout_overlays()
         if self._filmstrip is not None and self._filmstrip.isVisible():
@@ -2089,6 +2093,7 @@ class PicViewMainWindow(QWidget):
             self._video_bar.set_live_state(is_live=False, active=False)
             self._video_bar.clear_filmstrip()
             self._video_bar.hide()
+        self._sync_window_backdrop()
 
     def _start_video(self, path: str, is_live: bool = False, autoplay: bool = True) -> None:
         from ..core.media_engine import VideoMeta, probe_video
@@ -2096,6 +2101,7 @@ class PicViewMainWindow(QWidget):
         self._ensure_media_player()
         self._active_video_path = path
         self._video_fallback_attempted = False
+        self._sync_window_backdrop()
         meta = None
         if (
             not is_live
@@ -2158,6 +2164,7 @@ class PicViewMainWindow(QWidget):
             self._active_video_path = None
             self._live_playing = False
             self.canvas.set_video_mode(False)
+            self._sync_window_backdrop()
             if self._video_bar is not None:
                 self._video_bar.set_live_state(is_live=True, active=False)
                 self._video_bar.set_playing(False)
@@ -2443,8 +2450,7 @@ class PicViewMainWindow(QWidget):
         self._pending_video_frame = frame
         if not self._video_present_scheduled:
             self._video_present_scheduled = True
-            delay = 0 if self._last_video_present_cost_ms <= 12.0 else min(18, int(self._last_video_present_cost_ms * 0.5))
-            self._video_present_timer.start(delay)
+            self._video_present_timer.start(0)
 
     def _present_pending_video_frame(self) -> None:
         self._video_present_scheduled = False
@@ -2777,12 +2783,7 @@ class PicViewMainWindow(QWidget):
         self.setWindowFlags(flags)
         self.setGeometry(geo)
         self.show()
-        apply_windows_dwm_style(
-            int(self.winId()),
-            rounded=not self._is_fullscreen,
-            backdrop="acrylic" if (self._cfg.enable_frosted_glass and not self._is_fullscreen) else "none",
-            hide_caption_buttons=self._native_dwm_frameless,
-        )
+        self._sync_window_backdrop()
         self.titlebar.set_always_on_top(self._cfg.always_on_top)
         self.show_toast("窗口已置顶" if self._cfg.always_on_top else "已取消窗口置顶")
 
@@ -2805,24 +2806,14 @@ class PicViewMainWindow(QWidget):
             self.showNormal()
             if self._normal_geometry:
                 self.setGeometry(self._normal_geometry)
-            apply_windows_dwm_style(
-                int(self.winId()),
-                rounded=True,
-                backdrop="acrylic" if self._cfg.enable_frosted_glass else "none",
-                hide_caption_buttons=self._native_dwm_frameless,
-            )
+            self._sync_window_backdrop()
             self.toolbar.btn_full.set_icon_name("fullscreen")
             self.toolbar.btn_full.set_active(False)
         else:
             self._normal_geometry = self.geometry()
             self._is_fullscreen = True
             self.showFullScreen()
-            apply_windows_dwm_style(
-                int(self.winId()),
-                rounded=False,
-                backdrop="none",
-                hide_caption_buttons=self._native_dwm_frameless,
-            )
+            self._sync_window_backdrop()
             self.toolbar.btn_full.set_icon_name("exit_fullscreen")
             self.toolbar.btn_full.set_active(True)
             self._cursor_hide_timer.start(2200)

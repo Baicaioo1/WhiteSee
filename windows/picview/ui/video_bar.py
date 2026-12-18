@@ -11,7 +11,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -163,6 +163,9 @@ class VideoScrubberWidget(QWidget):
         self._pos_ms: int = 0
         self._track_h: float = 26.0
         self._slots: list[QImage | None] = [None] * self.FILMSTRIP_SLOTS
+        self._strip_rev: int = 0
+        self._strip_cache_key: tuple[int, int, int, int, int] | None = None
+        self._strip_cache_pm: QPixmap | None = None
 
         self._is_pressing: bool = False
         self._scrubbing: bool = False
@@ -187,11 +190,14 @@ class VideoScrubberWidget(QWidget):
 
     def clear_filmstrip(self) -> None:
         self._slots = [None] * self.FILMSTRIP_SLOTS
+        self._strip_rev += 1
+        self._strip_cache_pm = None
         self.update()
 
     def set_filmstrip_slot(self, slot_idx: int, qimg: QImage) -> None:
         if 0 <= slot_idx < self.FILMSTRIP_SLOTS and not qimg.isNull():
             self._slots[slot_idx] = qimg
+            self._strip_rev += 1
             self.update()
 
     def filmstrip_fallback(self, time_ms: int) -> QImage | None:
@@ -292,6 +298,59 @@ class VideoScrubberWidget(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def _get_strip_pixmap(self, track_w: float, track_h: float, radius: float) -> QPixmap:
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        key = (
+            max(1, int(round(track_w))),
+            max(1, int(round(track_h))),
+            int(round(dpr * 100)),
+            int(round(radius * 10)),
+            self._strip_rev,
+        )
+        if self._strip_cache_pm is not None and self._strip_cache_key == key:
+            return self._strip_cache_pm
+
+        pw = max(2, int(round(track_w * dpr)))
+        ph = max(2, int(round(track_h * dpr)))
+        pm = QPixmap(pw, ph)
+        pm.fill(Qt.GlobalColor.transparent)
+        sp = QPainter(pm)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        sp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        local_rect = QRectF(0.0, 0.0, float(pw), float(ph))
+        clip = QPainterPath()
+        clip.addRoundedRect(local_rect, radius * dpr, radius * dpr)
+        sp.setClipPath(clip)
+        sp.fillRect(local_rect, QColor(255, 255, 255, 22))
+
+        tile_w = float(pw) / float(self.FILMSTRIP_SLOTS)
+        for i in range(self.FILMSTRIP_SLOTS):
+            tx = i * tile_w
+            tile_rect = QRectF(tx, 0.0, tile_w + dpr, float(ph))
+            img = self._slots[i]
+            if img is not None and not img.isNull():
+                iw = max(1.0, float(img.width()))
+                ih = max(1.0, float(img.height()))
+                tile_aspect = max(0.1, tile_rect.width() / max(1.0, tile_rect.height()))
+                img_aspect = iw / ih
+                if img_aspect > tile_aspect:
+                    crop_w = ih * tile_aspect
+                    src = QRectF((iw - crop_w) * 0.5, 0.0, crop_w, ih)
+                else:
+                    crop_h = iw / tile_aspect
+                    src = QRectF(0.0, (ih - crop_h) * 0.5, iw, crop_h)
+                sp.drawImage(tile_rect, img, src)
+            else:
+                sp.fillRect(tile_rect, QColor(255, 255, 255, 18 if i % 2 == 0 else 12))
+            if i > 0:
+                sp.fillRect(QRectF(tx - 0.5 * dpr, dpr, dpr, max(1.0, float(ph) - 2.0 * dpr)), QColor(0, 0, 0, 58))
+        sp.end()
+        pm.setDevicePixelRatio(dpr)
+        self._strip_cache_key = key
+        self._strip_cache_pm = pm
+        return pm
+
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -307,38 +366,17 @@ class VideoScrubberWidget(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(track_rect, radius, radius)
 
-        p.save()
-        p.setClipPath(clip)
-        p.fillRect(track_rect, QColor(255, 255, 255, 22))
-
-        tile_w = track_rect.width() / float(self.FILMSTRIP_SLOTS)
-        for i in range(self.FILMSTRIP_SLOTS):
-            tx = track_rect.left() + i * tile_w
-            tile_rect = QRectF(tx, track_rect.top(), tile_w + 0.6, track_rect.height())
-            img = self._slots[i]
-            if img is not None and not img.isNull():
-                iw = max(1.0, float(img.width()))
-                ih = max(1.0, float(img.height()))
-                tile_aspect = max(0.1, tile_rect.width() / max(1.0, tile_rect.height()))
-                img_aspect = iw / ih
-                if img_aspect > tile_aspect:
-                    crop_w = ih * tile_aspect
-                    src = QRectF((iw - crop_w) * 0.5, 0.0, crop_w, ih)
-                else:
-                    crop_h = iw / tile_aspect
-                    src = QRectF(0.0, (ih - crop_h) * 0.5, iw, crop_h)
-                p.drawImage(tile_rect, img, src)
-            else:
-                p.fillRect(tile_rect, QColor(255, 255, 255, 18 if i % 2 == 0 else 12))
-            if i > 0:
-                p.fillRect(QRectF(tx - 0.5, track_rect.top() + 1.0, 1.0, track_rect.height() - 2.0), QColor(0, 0, 0, 58))
+        strip_pm = self._get_strip_pixmap(track_rect.width(), track_rect.height(), radius)
+        p.drawPixmap(track_rect.topLeft(), strip_pm)
 
         frac = self._displayed_fraction()
         play_x = track_rect.left() + frac * track_rect.width()
         unplayed = QRectF(play_x, track_rect.top(), max(0.0, track_rect.right() - play_x), track_rect.height())
         if unplayed.width() > 0.5:
+            p.save()
+            p.setClipPath(clip)
             p.fillRect(unplayed, QColor(0, 0, 0, 74 if self._scrubbing else 112))
-        p.restore()
+            p.restore()
 
         p.setPen(QPen(QColor(255, 255, 255, 165 if self._scrubbing else 46), 1.4 if self._scrubbing else 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
