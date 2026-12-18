@@ -564,9 +564,10 @@ class ToastHUD(QLabel):
     """Sleek floating macOS-style translucent HUD pill for zoom % and action feedback."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet(
             """
@@ -580,12 +581,9 @@ class ToastHUD(QLabel):
             }
             """
         )
-        self._opacity = QGraphicsOpacityEffect(self)
-        self._opacity.setOpacity(0.0)
-        self._opacity.setEnabled(False)
-        self.setGraphicsEffect(self._opacity)
+        self.setWindowOpacity(0.0)
 
-        self._anim = QPropertyAnimation(self._opacity, b"opacity", self)
+        self._anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._anim.setDuration(220)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.finished.connect(self._on_anim_done)
@@ -610,29 +608,24 @@ class ToastHUD(QLabel):
         self.setText(text)
         self.adjustSize()
         if self.parentWidget():
-            pw = self.parentWidget().width()
-            self.move((pw - self.width()) // 2, 62)
+            parent_w = self.parentWidget()
+            pw = parent_w.width()
+            self.move(parent_w.mapToGlobal(QPoint((pw - self.width()) // 2, 62)))
         self.show()
         self.raise_()
 
         self._anim.stop()
-        cur = self._opacity.opacity() if self._opacity.isEnabled() else 1.0
-        self._opacity.setEnabled(True)
-        self._anim.setStartValue(cur)
+        self._anim.setStartValue(self.windowOpacity())
         self._anim.setEndValue(1.0)
         self._anim.start()
         self._timer.start(duration_ms)
 
     def _fade_out(self) -> None:
         self._anim.stop()
-        self._opacity.setEnabled(True)
-        self._anim.setStartValue(self._opacity.opacity())
+        self._anim.setStartValue(self.windowOpacity())
         self._anim.setEndValue(0.0)
         self._anim.start()
 
     def _on_anim_done(self) -> None:
-        if self._opacity.opacity() <= 0.01:
-            self._opacity.setEnabled(False)
+        if self.windowOpacity() <= 0.01:
             self.hide()
-        elif self._opacity.opacity() >= 0.99:
-            self._opacity.setEnabled(False)

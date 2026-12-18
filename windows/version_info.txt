@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 11, 14, 0),
-    prodvers=(1, 11, 14, 0),
+    filevers=(1, 11, 15, 0),
+    prodvers=(1, 11, 15, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'WhiteSee'),
             StringStruct('FileDescription', 'WhiteSee'),
-            StringStruct('FileVersion', '1.11.14'),
+            StringStruct('FileVersion', '1.11.15'),
             StringStruct('InternalName', 'WhiteSee'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 WhiteSee'),
             StringStruct('OriginalFilename', 'WhiteSee.exe'),
             StringStruct('ProductName', 'WhiteSee'),
-            StringStruct('ProductVersion', '1.11.14')
+            StringStruct('ProductVersion', '1.11.15')
           ]
         )
       ]

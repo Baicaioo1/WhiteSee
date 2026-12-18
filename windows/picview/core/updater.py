@@ -21,9 +21,9 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 彻底消除 Windows 播放高清/4K60fps 视频时的肉眼掉帧问题。\n"
-    "• 为视频 16 格胶片条与矢量 SVG 图标加入分层高分位图缓存，大幅减少重绘 CPU 开销。\n"
-    "• 启用高精度零延迟视频帧呈现定时器、局部脏矩形刷新与视频播放期全窗 DWM Acrylic 自动暂休（停止或切回图片即恢复）。"
+    "• 重构 Windows 高清/4K 60fps 视频播放管线，切换至原生 QVideoWidget 硬件渲染路径（D3D11VA + QRhi 零拷贝）。\n"
+    "• 消除视频播放每帧 GPU->CPU 纹理回读与 33MB ARGB32 软件拷贝开销，4K 59.94fps H.264 稳定满帧呈现，大幅降低 GPU/CPU 占用。\n"
+    "• 浮动提示与进度条缩略图浮窗升级为顶层透传渲染，播放控制栏与边栏采用零重叠动态避让布局，支持暂停/旋转/缩放/截取当前帧。"
 )
 
 

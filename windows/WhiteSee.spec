@@ -13,6 +13,7 @@ hiddenimports = [
     'picview.ui.video_bar',
     'picview.ui.update_dialog',
     'PySide6.QtMultimedia',
+    'PySide6.QtMultimediaWidgets',
     'pillow_heif',
     'rawpy',
     'psd_tools',

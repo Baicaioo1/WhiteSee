@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QPoint,
     QPointF,
     QRectF,
     QSize,
@@ -35,8 +36,9 @@ class VideoPreviewPopup(QWidget):
     """Floating anti-aliased frame preview card displayed above the video scrubber playhead."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._qimg: QImage | None = None
         self._time_ms: int = 0
@@ -68,7 +70,10 @@ class VideoPreviewPopup(QWidget):
 
         x = max(12, min(max(12, parent_canvas_w - w - 12), anchor_x_in_parent - w // 2))
         y = max(52, bar_top_y_in_parent - h - 10)
-        self.move(x, y)
+        if self.parentWidget():
+            self.move(self.parentWidget().mapToGlobal(QPoint(x, y)))
+        else:
+            self.move(x, y)
         self.show()
         self.raise_()
         self.update()
