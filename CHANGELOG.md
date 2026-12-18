@@ -1,5 +1,9 @@
 # WhiteSee 更新日志
 
+## v1.11.15
+- **重构 Windows 视频播放为 QVideoWidget + D3D11 QRhi 零拷贝硬件渲染管线**：彻底消除先前因软件画布 `QVideoSink` 导致的每帧 GPU→CPU 纹理回读（`NoHandle` 33MB/帧）与 `frame.toImage()` CPU 色彩转换开销，实测 4K 59.94fps H.264 视频激活 `RhiTextureHandle` 零拷贝直出并实现满帧流畅播放；旋转/翻转/缩放/裁剪时无缝回退至画布路径，截帧/复制/直方图按需读取当前帧。
+- **升级顶层悬浮提示与视频控制栏动态避让布局**：将 `ToastHUD` 与 `VideoPreviewPopup` 升级为免激活透明置顶浮窗确保清晰显示在原生视频层之上；控制栏显示时动态调整视频区域与边栏非重叠避让，自动隐藏后恢复全画布沉浸播放，并透传鼠标移动、双击全屏、右键菜单及滚轮切换事件。
+
 ## v1.11.14
 - **消除 Windows 视频播放掉帧**：为 `VideoScrubberWidget` 16 格胶片条与 `VectorSvgIconEngine` 矢量图标补充高分位图缓存避免 60fps 下重复软件缩放与 SVG 光栅化；移除人为定时器延迟并启用 `PreciseTimer`；采用仅视频区域脏矩形局部更新与不透明底色填充；在视频播放期间自动暂停全窗 DWM Acrylic 模糊以保障满帧顺滑（停止或切回图片即自动恢复毛玻璃）。
 

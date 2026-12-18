@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -35,6 +36,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QWindow,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -178,6 +180,11 @@ class PicViewMainWindow(QWidget):
         self._media_player = None
         self._audio_output = None
         self._video_sink = None
+        self._video_widget = None
+        self._hw_video_active: bool = False
+        self._app_event_filter_installed: bool = False
+        self._last_hw_hover_global: QPoint | None = None
+        self._hw_drag_press_global: QPoint | None = None
         self._scrub_engine: VideoScrubEngine | None = None
         self._video_gen: int = 0
         self._video_scrubbing: bool = False
@@ -248,7 +255,13 @@ class PicViewMainWindow(QWidget):
             return None
         cur_sz = self.canvas.size()
         has_pix = not self.canvas._transformed_pixmap.isNull()
-        has_vimg = self.canvas._is_video_mode and not self.canvas._video_qimage.isNull()
+        poster_img = (
+            self._current_loaded.qimage
+            if (self._current_loaded is not None and not self._current_loaded.qimage.isNull())
+            else QImage()
+        )
+        vimg = self.canvas._video_qimage if not self.canvas._video_qimage.isNull() else poster_img
+        has_vimg = self.canvas._is_video_mode and not vimg.isNull()
         if cur_sz.width() < 24 or cur_sz.height() < 24 or (not has_pix and not has_vimg):
             return None
         cur_rev = self.canvas._visual_rev
@@ -275,7 +288,7 @@ class PicViewMainWindow(QWidget):
             if has_pix:
                 p.drawPixmap(dst, self.canvas._transformed_pixmap, QRectF(self.canvas._transformed_pixmap.rect()))
             else:
-                p.drawImage(dst, self.canvas._video_qimage)
+                p.drawImage(dst, vimg)
             p.end()
 
         w2 = max(12, int(round(w1 * 0.42)))
@@ -511,9 +524,9 @@ class PicViewMainWindow(QWidget):
         self.toolbar = FloatingToolBar(self)
         self.toolbar.prev_clicked.connect(self.prev_image)
         self.toolbar.next_clicked.connect(self.next_image)
-        self.toolbar.zoom_out_clicked.connect(lambda: self.canvas.zoom_by(1 / 1.25))
-        self.toolbar.fit_or_actual_clicked.connect(lambda: self.canvas.toggle_fit_or_actual())
-        self.toolbar.zoom_in_clicked.connect(lambda: self.canvas.zoom_by(1.25))
+        self.toolbar.zoom_out_clicked.connect(lambda: self._zoom_canvas_by(1 / 1.25))
+        self.toolbar.fit_or_actual_clicked.connect(self._toggle_fit_or_actual)
+        self.toolbar.zoom_in_clicked.connect(lambda: self._zoom_canvas_by(1.25))
         self.toolbar.rotate_ccw_clicked.connect(self._rotate_ccw)
         self.toolbar.rotate_cw_clicked.connect(self._rotate_cw)
         self.toolbar.flip_h_clicked.connect(self._flip_h)
@@ -795,6 +808,37 @@ class PicViewMainWindow(QWidget):
         self.toast.raise_()
 
         self._update_nav_button_visibility()
+        if self._video_widget is not None:
+            if (
+                self._hw_video_active
+                and not self._is_gallery_visible()
+                and not self._is_crop_visible()
+                and not self.canvas.is_cropping()
+            ):
+                # Keep native D3D11 QWindow non-overlapping with visible bars so chrome stays clickable & sharp.
+                chrome_vis = self._toolbar_visible
+                top_pad = title_h if chrome_vis else 0
+                bot_limit = canvas_h
+                if chrome_vis:
+                    if self.toolbar.isVisible():
+                        bot_limit = min(bot_limit, self.toolbar.y())
+                    if self._is_video_visible():
+                        bot_limit = min(bot_limit, self._video_bar.y())
+                    if bot_limit < canvas_h:
+                        bot_limit = max(top_pad + 80, bot_limit - 4)
+                nav_pad = 0
+                if chrome_vis and self.btn_edge_prev.isVisible():
+                    nav_pad = max(self.btn_edge_prev.width(), self.btn_edge_next.width()) + 22
+                vw_x = nav_pad
+                vw_w = max(80, canvas_w - nav_pad * 2)
+                vw_h = max(80, bot_limit - top_pad)
+                self._video_widget.setGeometry(vw_x, top_pad, vw_w, vw_h)
+                if not self._video_widget.isVisible():
+                    self._video_widget.show()
+                self._video_widget.lower()
+                self.canvas.lower()
+            elif self._video_widget.isVisible():
+                self._video_widget.hide()
 
     def _update_nav_button_visibility(self) -> None:
         gal = self._is_gallery_visible()
@@ -926,12 +970,13 @@ class PicViewMainWindow(QWidget):
         instant: bool = False,
     ) -> None:
         self._toolbar_visible = visible
+        use_instant = instant or self._hw_video_active
         for w, (eff, anim) in list(self._fade_map.items()):
             w_vis = True if (w is self.titlebar and keep_titlebar) else visible
             target = 1.0 if w_vis else 0.0
             anim.stop()
             cur_op = eff.opacity() if eff.isEnabled() else 1.0
-            if instant or abs(cur_op - target) < 0.02:
+            if use_instant or abs(cur_op - target) < 0.02:
                 eff.setOpacity(target)
                 eff.setEnabled(target < 0.99)
             else:
@@ -942,6 +987,8 @@ class PicViewMainWindow(QWidget):
                 anim.setEndValue(target)
                 anim.start()
             w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not w_vis)
+        if self._hw_video_active:
+            self._layout_overlays()
 
     # ------------------------------------------------------------------
     # Native frameless window move & edge resize (Windows 10/11 smooth)
@@ -1079,6 +1126,109 @@ class PicViewMainWindow(QWidget):
         else:
             self.unsetCursor()
         super().mouseMoveEvent(event)
+
+    def _is_hw_video_event_target(self, obj) -> bool:
+        vw = self._video_widget
+        if vw is None or not self._hw_video_active or not vw.isVisible():
+            return False
+        if obj is vw:
+            return True
+        if isinstance(obj, QWidget):
+            return vw.isAncestorOf(obj)
+        if isinstance(obj, QWindow):
+            vh = vw.windowHandle()
+            cur: QWindow | None = obj
+            while cur is not None:
+                if vh is not None and cur is vh:
+                    return True
+                cur = cur.parent()
+            wh = self.windowHandle()
+            if wh is not None and obj.parent() is wh:
+                return vw.geometry().contains(self.mapFromGlobal(self.cursor().pos()))
+        return False
+
+    def eventFilter(self, obj, event) -> bool:
+        if self._hw_video_active and self._is_hw_video_event_target(obj):
+            et = event.type()
+            if et in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+                gpos = self.cursor().pos()
+                if self._hw_drag_press_global is not None:
+                    if (gpos - self._hw_drag_press_global).manhattanLength() >= 5:
+                        self._hw_drag_press_global = None
+                        self._start_system_move()
+                        return True
+                if (
+                    self._last_hw_hover_global is None
+                    or (gpos - self._last_hw_hover_global).manhattanLength() >= 2
+                ):
+                    self._last_hw_hover_global = gpos
+                    self._on_mouse_activity(self.mapFromGlobal(gpos))
+                edges = self._edges_at(self.mapFromGlobal(gpos))
+                if edges and self._video_widget is not None:
+                    if edges in (Qt.Edge.LeftEdge | Qt.Edge.TopEdge, Qt.Edge.RightEdge | Qt.Edge.BottomEdge):
+                        self._video_widget.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                    elif edges in (Qt.Edge.RightEdge | Qt.Edge.TopEdge, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge):
+                        self._video_widget.setCursor(Qt.CursorShape.SizeBDiagCursor)
+                    elif edges in (Qt.Edge.LeftEdge, Qt.Edge.RightEdge):
+                        self._video_widget.setCursor(Qt.CursorShape.SizeHorCursor)
+                    elif edges in (Qt.Edge.TopEdge, Qt.Edge.BottomEdge):
+                        self._video_widget.setCursor(Qt.CursorShape.SizeVerCursor)
+                elif self._video_widget is not None:
+                    self._video_widget.unsetCursor()
+            elif et == QEvent.Type.MouseButtonPress:
+                btn = event.button()
+                if btn == Qt.MouseButton.LeftButton:
+                    edges = self._edges_at(self.mapFromGlobal(self.cursor().pos()))
+                    if edges and self.windowHandle():
+                        self.windowHandle().startSystemResize(edges)
+                        return True
+                    self._hw_drag_press_global = self.cursor().pos()
+                    self._focus_canvas()
+                elif btn == Qt.MouseButton.RightButton:
+                    self._show_canvas_context_menu(self.cursor().pos())
+                    return True
+                elif btn == Qt.MouseButton.BackButton:
+                    self._navigate_delta(-1)
+                    return True
+                elif btn == Qt.MouseButton.ForwardButton:
+                    self._navigate_delta(1)
+                    return True
+            elif et == QEvent.Type.MouseButtonRelease:
+                self._hw_drag_press_global = None
+            elif et == QEvent.Type.MouseButtonDblClick:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._hw_drag_press_global = None
+                    anchor = QPointF(self.canvas.mapFromGlobal(self.cursor().pos()))
+                    self._on_image_double_clicked(anchor, event.modifiers())
+                    return True
+            elif et == QEvent.Type.Wheel:
+                delta = event.angleDelta().y() or event.angleDelta().x()
+                if delta != 0:
+                    mods = event.modifiers()
+                    do_zoom = (self._cfg.wheel_action == "zoom") or bool(mods & Qt.KeyboardModifier.ControlModifier)
+                    if mods & Qt.KeyboardModifier.ShiftModifier:
+                        do_zoom = not do_zoom
+                    if do_zoom:
+                        self._zoom_canvas_by(1.15 ** (delta / 120.0))
+                    else:
+                        self._navigate_delta(-1 if delta > 0 else 1)
+                    return True
+        return super().eventFilter(obj, event)
+
+    def _hide_floating_tooltips(self) -> None:
+        if self._video_preview_popup is not None:
+            self._video_preview_popup.hide()
+        if hasattr(self, "toast") and self.toast is not None:
+            self.toast.hide()
+
+    def hideEvent(self, event) -> None:
+        self._hide_floating_tooltips()
+        super().hideEvent(event)
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            self._hide_floating_tooltips()
+        super().changeEvent(event)
 
     # ------------------------------------------------------------------
     # Opening files, folders, clipboard, and drag & drop
@@ -1611,18 +1761,22 @@ class PicViewMainWindow(QWidget):
         self.titlebar.update_zoom(zoom, visible=has_img)
 
     def _rotate_cw(self) -> None:
+        self._ensure_canvas_video_fallback()
         self.canvas.rotate_cw()
         self.show_toast("向右旋转 90°", 800)
 
     def _rotate_ccw(self) -> None:
+        self._ensure_canvas_video_fallback()
         self.canvas.rotate_ccw()
         self.show_toast("向左旋转 90°", 800)
 
     def _flip_h(self) -> None:
+        self._ensure_canvas_video_fallback()
         self.canvas.flip_horizontal()
         self.show_toast("水平镜像", 800)
 
     def _flip_v(self) -> None:
+        self._ensure_canvas_video_fallback()
         self.canvas.flip_vertical()
         self.show_toast("垂直镜像", 800)
 
@@ -1648,6 +1802,7 @@ class PicViewMainWindow(QWidget):
         if not self.canvas.has_image() or self._is_gallery_visible():
             self.show_toast("请先打开一张图片")
             return
+        self._ensure_canvas_video_fallback()
         if not self.canvas.start_crop():
             return
         if self._filmstrip is not None:
@@ -1730,7 +1885,7 @@ class PicViewMainWindow(QWidget):
             self.show_toast("已撤销上一步编辑")
 
     def export_current_image(self) -> None:
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull() and not self._current_path:
             self.show_toast("当前没有可导出的图片或视频")
             return
@@ -1799,7 +1954,7 @@ class PicViewMainWindow(QWidget):
         self.new_sticky_note(txt if txt else "")
 
     def pin_current_image(self) -> None:
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull():
             self.show_toast("当前没有可贴图的图片")
             return
@@ -1828,7 +1983,7 @@ class PicViewMainWindow(QWidget):
         return self._ocr_runner
 
     def trigger_ocr(self) -> None:
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull():
             self.show_toast("请先打开一张图片")
             return
@@ -1842,7 +1997,7 @@ class PicViewMainWindow(QWidget):
     def _run_ocr_with_lang(self, lang_tag: str) -> None:
         self._cfg.ocr_language = lang_tag
         self._cfg_mgr.save()
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull():
             return
         self.ocr_panel.set_busy()
@@ -1905,6 +2060,8 @@ class PicViewMainWindow(QWidget):
                 self._video_bar.hide()
             if self._video_preview_popup is not None:
                 self._video_preview_popup.hide()
+            if self._video_widget is not None:
+                self._video_widget.hide()
             if self._ocr_panel is not None:
                 self._ocr_panel.hide()
         else:
@@ -2007,9 +2164,7 @@ class PicViewMainWindow(QWidget):
             return
         from ..core.metadata import compute_histogram, extract_metadata
 
-        qimg = self.canvas.get_current_transformed_qimage()
-        if qimg.isNull() and self._current_loaded is not None and not self._current_loaded.qimage.isNull():
-            qimg = self._current_loaded.qimage
+        qimg = self._get_current_video_qimage()
         if qimg.isNull() and not self._current_path:
             self.info_panel.show_empty_state()
             return
@@ -2038,25 +2193,118 @@ class PicViewMainWindow(QWidget):
             self._scrub_engine.paused_frame_ready.connect(self._on_video_paused_frame)
         return self._scrub_engine
 
+    def _should_use_hw_video(self) -> bool:
+        return bool(
+            self._active_video_path
+            and self._video_widget is not None
+            and not self._is_gallery_visible()
+            and not self._is_crop_visible()
+            and not self.canvas.is_cropping()
+        )
+
+    def _get_current_video_qimage(self) -> QImage:
+        if not self._hw_video_active:
+            qimg = self.canvas.get_current_transformed_qimage()
+            if not qimg.isNull():
+                return qimg
+        if self._video_widget is not None:
+            try:
+                frame = self._video_widget.videoSink().videoFrame()
+                if frame.isValid():
+                    qimg = frame.toImage()
+                    if not qimg.isNull():
+                        return qimg
+            except Exception:
+                pass
+        qimg = self.canvas.get_current_transformed_qimage()
+        if not qimg.isNull():
+            return qimg
+        if self._current_loaded is not None and not self._current_loaded.qimage.isNull():
+            return self._current_loaded.qimage
+        return QImage()
+
+    def _set_hw_video_active(self, active: bool) -> None:
+        target = bool(active and self._video_widget is not None and self._active_video_path)
+        prev = self._hw_video_active
+        self._hw_video_active = target
+        self._hw_drag_press_global = None
+        if self._video_widget is None:
+            return
+        if target:
+            self._video_widget.setVisible(not self._is_gallery_visible())
+            self._layout_overlays()
+            self._video_widget.lower()
+            self.canvas.lower()
+        else:
+            if prev:
+                cur_qimg = self._get_current_video_qimage()
+                if not cur_qimg.isNull():
+                    self.canvas.set_video_frame(cur_qimg, reset_view=False)
+            self._video_widget.hide()
+            self._layout_overlays()
+
+    def _ensure_canvas_video_fallback(self) -> None:
+        if self._hw_video_active:
+            self._set_hw_video_active(False)
+
+    def _zoom_canvas_by(self, factor: float, anchor: QPointF | None = None) -> None:
+        self._ensure_canvas_video_fallback()
+        self.canvas.zoom_by(factor, anchor=anchor)
+
+    def _toggle_fit_or_actual(self, anchor: QPointF | None = None) -> float:
+        self._ensure_canvas_video_fallback()
+        return self.canvas.toggle_fit_or_actual(anchor=anchor)
+
+    def _set_actual_size(self) -> None:
+        self._ensure_canvas_video_fallback()
+        self.canvas.set_actual_size()
+
+    def _fit_canvas_to_window(self) -> None:
+        self.canvas.fit_to_window()
+        if (
+            self._should_use_hw_video()
+            and (self.canvas._rotation % 360 == 0)
+            and not self.canvas._flip_h
+            and not self.canvas._flip_v
+        ):
+            self._set_hw_video_active(True)
+
+    def _smart_zoom_canvas(self, anchor: QPointF | None = None) -> float:
+        self._ensure_canvas_video_fallback()
+        return self.canvas.smart_zoom_toggle(anchor=anchor)
+
     def _ensure_media_player(self) -> None:
         if self._media_player is not None:
             return
-        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimediaWidgets import QVideoWidget
 
         self._media_player = QMediaPlayer(self)
         self._audio_output = QAudioOutput(self)
         init_vol = max(0.0, min(1.0, self._cfg.video_volume / 100.0))
         self._audio_output.setVolume(init_vol)
         self._audio_output.setMuted(bool(self._cfg.video_muted))
-        self._video_sink = QVideoSink(self)
+
+        self._video_widget = QVideoWidget(self)
+        self._video_widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self._video_widget.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+        self._video_widget.setStyleSheet("background-color: #0b0d12;")
+        self._video_widget.hide()
+
+        self._video_sink = self._video_widget.videoSink()
         self._media_player.setAudioOutput(self._audio_output)
-        self._media_player.setVideoSink(self._video_sink)
+        self._media_player.setVideoOutput(self._video_widget)
         self._media_player.setLoops(QMediaPlayer.Loops.Infinite)
         self._video_sink.videoFrameChanged.connect(self._on_video_frame)
         self._media_player.positionChanged.connect(self._on_video_position)
         self._media_player.durationChanged.connect(self._on_video_duration)
         self._media_player.playbackStateChanged.connect(self._on_video_state)
         self._media_player.errorOccurred.connect(self._on_media_player_error)
+
+        app = QApplication.instance()
+        if app is not None and not self._app_event_filter_installed:
+            app.installEventFilter(self)
+            self._app_event_filter_installed = True
 
     def _stop_video(self) -> None:
         self._video_gen += 1
@@ -2076,6 +2324,10 @@ class PicViewMainWindow(QWidget):
         if self._video_preview_popup is not None:
             self._video_preview_popup.hide()
             self._video_preview_popup.clear_image()
+        self._hw_video_active = False
+        self._hw_drag_press_global = None
+        if self._video_widget is not None:
+            self._video_widget.hide()
         self._active_video_path = None
         self._live_video_path = None
         self._live_playing = False
@@ -2130,6 +2382,7 @@ class PicViewMainWindow(QWidget):
         bar.setVisible(not self._is_gallery_visible())
         self._video_gen = self._ensure_scrub_engine().start_video(path, self._active_video_meta.duration_ms)
         self._media_player.setSource(QUrl.fromLocalFile(path))
+        self._set_hw_video_active(self._should_use_hw_video())
         if autoplay:
             self._media_player.play()
         self._layout_overlays()
@@ -2159,6 +2412,7 @@ class PicViewMainWindow(QWidget):
             self._live_playing = True
             self._start_video(self._live_video_path, is_live=True, autoplay=True)
         else:
+            self._set_hw_video_active(False)
             if self._media_player is not None:
                 self._media_player.stop()
             self._active_video_path = None
@@ -2338,6 +2592,8 @@ class PicViewMainWindow(QWidget):
     def _on_video_paused_frame(self, gen: int, time_ms: int, qimg: QImage) -> None:
         if gen != self._video_gen or qimg.isNull():
             return
+        if self._hw_video_active:
+            return
         if self._media_player is not None:
             from PySide6.QtMultimedia import QMediaPlayer
 
@@ -2405,7 +2661,7 @@ class PicViewMainWindow(QWidget):
             self._video_bar.set_volume(self._cfg.video_volume / 100.0, muted)
 
     def capture_video_frame(self, mode: str = "save") -> None:
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull():
             self.show_toast("当前没有可截取的画面帧")
             return
@@ -2447,6 +2703,18 @@ class PicViewMainWindow(QWidget):
             return
         if not frame.isValid():
             return
+        if self._hw_video_active:
+            if (
+                self._video_info_refreshed_gen != self._video_gen
+                and (self._info_panel_open or self._is_info_visible())
+                and self._info_panel is not None
+                and self._info_panel.histogram._data is None
+                and not self._video_present_scheduled
+            ):
+                self._pending_video_frame = frame
+                self._video_present_scheduled = True
+                self._video_present_timer.start(0)
+            return
         self._pending_video_frame = frame
         if not self._video_present_scheduled:
             self._video_present_scheduled = True
@@ -2461,6 +2729,20 @@ class PicViewMainWindow(QWidget):
         if self._live_video_path and not self._live_playing:
             return
         if not frame.isValid():
+            return
+        if self._hw_video_active:
+            # Zero-copy D3D11 QRhi active: only extract QImage once when info panel histogram needs populating.
+            if (
+                self._video_info_refreshed_gen != self._video_gen
+                and (self._info_panel_open or self._is_info_visible())
+                and self._info_panel is not None
+                and self._info_panel.histogram._data is None
+            ):
+                qimg = frame.toImage()
+                if not qimg.isNull():
+                    self.canvas.set_video_frame(qimg, reset_view=False)
+                    self._video_info_refreshed_gen = self._video_gen
+                    self._refresh_info_panel(force=True)
             return
         t0 = time.perf_counter()
         qimg = frame.toImage()
@@ -2580,7 +2862,7 @@ class PicViewMainWindow(QWidget):
             self.show_toast("已停止幻灯片播放")
 
     def copy_image_to_clipboard(self) -> None:
-        qimg = self.canvas.get_current_transformed_qimage()
+        qimg = self._get_current_video_qimage()
         if qimg.isNull():
             return
         QGuiApplication.clipboard().setImage(qimg)
@@ -2765,10 +3047,10 @@ class PicViewMainWindow(QWidget):
         if action == DoubleClickAction.FULLSCREEN:
             self.toggle_fullscreen()
         elif action == DoubleClickAction.ACTUAL_SIZE:
-            z = self.canvas.toggle_fit_or_actual(anchor=anchor)
+            z = self._toggle_fit_or_actual(anchor=anchor)
             self.show_toast(f"缩放 {round(z * 100)}%", 750)
         else:
-            z = self.canvas.smart_zoom_toggle(anchor=anchor)
+            z = self._smart_zoom_canvas(anchor=anchor)
             self.show_toast(f"缩放 {round(z * 100)}%", 750)
 
     def toggle_always_on_top(self) -> None:
@@ -2891,9 +3173,9 @@ class PicViewMainWindow(QWidget):
 
         if has_img:
             view_menu = menu.addMenu("视图与缩放")
-            view_menu.addAction("适应窗口 (0)", self.canvas.fit_to_window)
-            view_menu.addAction("实际大小 1:1 (1)", lambda: self.canvas.set_actual_size())
-            view_menu.addAction("定点智能放大 / 还原", lambda: self.canvas.smart_zoom_toggle())
+            view_menu.addAction("适应窗口 (0)", self._fit_canvas_to_window)
+            view_menu.addAction("实际大小 1:1 (1)", self._set_actual_size)
+            view_menu.addAction("定点智能放大 / 还原", self._smart_zoom_canvas)
             view_menu.addSeparator()
 
             st_menu = view_menu.addMenu("窗口适应策略")
@@ -3062,14 +3344,14 @@ class PicViewMainWindow(QWidget):
         elif key == Qt.Key.Key_End and self._image_list:
             self.goto_index(len(self._image_list) - 1)
         elif key in (Qt.Key.Key_Up, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            self.canvas.zoom_by(1.22)
+            self._zoom_canvas_by(1.22)
         elif key in (Qt.Key.Key_Down, Qt.Key.Key_Minus):
-            self.canvas.zoom_by(1 / 1.22)
+            self._zoom_canvas_by(1 / 1.22)
         elif key == Qt.Key.Key_1:
-            self.canvas.set_actual_size()
+            self._set_actual_size()
             self.show_toast("实际大小 100%", 800)
         elif key == Qt.Key.Key_0:
-            self.canvas.fit_to_window()
+            self._fit_canvas_to_window()
             self.show_toast("适应窗口", 800)
         elif key == Qt.Key.Key_R:
             self._rotate_cw()
@@ -3120,6 +3402,15 @@ class PicViewMainWindow(QWidget):
     def closeEvent(self, event) -> None:
         self._scan_gen += 1
         self._video_gen += 1
+        self._hide_floating_tooltips()
+        if self._app_event_filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                try:
+                    app.removeEventFilter(self)
+                except Exception:
+                    pass
+            self._app_event_filter_installed = False
         for worker in [
             self._scan_worker,
             *self._retired_scan_workers,
