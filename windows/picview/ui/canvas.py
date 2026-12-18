@@ -746,7 +746,7 @@ class ImageCanvas(QWidget):
             self.apply_initial_zoom()
         else:
             self._clamp_offset()
-            self.update()
+            self.update(self._image_rect().toAlignedRect())
 
     def _refresh_video_transform(self, refit: bool = False) -> None:
         if not self._base_qimage.isNull():
@@ -1220,7 +1220,12 @@ class ImageCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         if not self.welcome.isVisible():
-            painter.fillRect(self.rect(), self._bg_color)
+            if self._is_video_mode:
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                painter.fillRect(event.rect(), QColor(self._bg_color.red(), self._bg_color.green(), self._bg_color.blue(), 255))
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            else:
+                painter.fillRect(self.rect(), self._bg_color)
 
         if self._error_message:
             painter.setPen(QColor(235, 110, 110))

@@ -21,10 +21,9 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 彻底重构 Windows 视频播放管线：跳过每帧 QPixmap 拷贝改用画布 QImage 直绘、最新帧合并呈现与异步打开视频，消除高清/4K 视频播放卡顿及未响应问题。\n"
-    "• 优化视频播放期进度条 16 格胶片与直方图开销（关键帧直采 + 280ms 延后启动、跳过相邻视频预加载与重复面板重算）。\n"
-    "• 优化 Windows 偏好设置下拉框（QComboBox）文字/箭头对比度与复选框选中标识。\n"
-    "• 延续 v1.11.12 双端 21 种视频格式兼容、高清 16 格预览、音量控制及 macOS 编译修复。"
+    "• 彻底消除 Windows 播放高清/4K60fps 视频时的肉眼掉帧问题。\n"
+    "• 为视频 16 格胶片条与矢量 SVG 图标加入分层高分位图缓存，大幅减少重绘 CPU 开销。\n"
+    "• 启用高精度零延迟视频帧呈现定时器、局部脏矩形刷新与视频播放期全窗 DWM Acrylic 自动暂休（停止或切回图片即恢复）。"
 )
 
 

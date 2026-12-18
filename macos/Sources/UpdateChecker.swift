@@ -6,9 +6,9 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • 大幅优化 Windows 高清/4K 视频播放流畅度：画布改为 QImage 直绘、合并丢弃积压帧、屏蔽播放期间毛玻璃重绘并采用关键帧轻量生成进度条，彻底解决播放卡顿与未响应问题。
-    • 优化 Windows 偏好设置下拉框与复选框深色对比度，保持左右分栏排版清晰锐利。
-    • 修复 macOS 异步视频兼容性加载的 Swift 编译错误，保留 16 格高清预览、21 种视频格式兼容、音量滑块及精修信息面板。
+    • 优化 Windows 高帧率视频播放流畅度，消除控制栏与毛玻璃开启时的掉帧现象。
+    • 为矢量图标与视频 16 格胶片条增加高分位图缓存、启用高精度呈现定时器，并在视频播放期间自动暂停全窗 DWM Acrylic 模糊以保障满帧顺滑。
+    • 延续双端 21 种视频格式兼容、高清进度条预览、音量调节及 macOS 编译修复与信息栏精修。
     """
 
     struct ReleaseInfo: Equatable {
@@ -38,7 +38,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.13"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.14"
     }
 
     func presentWindow() {
