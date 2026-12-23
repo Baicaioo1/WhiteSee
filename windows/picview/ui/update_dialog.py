@@ -26,11 +26,12 @@ from ..core.updater import (
     CURRENT_RELEASE_NOTES,
     GITHUB_REPO,
     UpdateInfo,
-    download_file,
+    cleanup_obsolete_cache,
     fetch_latest_release,
-    get_update_temp_dir,
+    find_cached_package,
     launch_update_install,
-    preferred_download_url,
+    obtain_update_package,
+    preferred_download_asset,
     prepare_portable_extract,
 )
 from ..core.win_integration import apply_windows_dwm_style
@@ -55,15 +56,14 @@ class UpdateCheckThread(QThread):
 
 
 class _DownloadThread(QThread):
-    progress = Signal(int, int)
+    progress = Signal(int, int, float, str)
     status_changed = Signal(str)
-    finished_ok = Signal(str, str)
+    finished_ok = Signal(str, str, bool)
     failed = Signal(str)
 
-    def __init__(self, url: str, dest: Path, is_setup: bool, parent=None) -> None:
+    def __init__(self, info: UpdateInfo, is_setup: bool, parent=None) -> None:
         super().__init__(parent)
-        self._url = url
-        self._dest = dest
+        self._info = info
         self._is_setup = is_setup
         self._cancelled = False
 
@@ -72,17 +72,17 @@ class _DownloadThread(QThread):
 
     def run(self) -> None:
         try:
-            out = download_file(
-                self._url,
-                self._dest,
-                progress_cb=lambda d, t: self.progress.emit(d, t),
+            out, is_setup, from_cache = obtain_update_package(
+                self._info,
+                progress_cb=lambda d, t, spd, route: self.progress.emit(d, t, spd, route),
+                status_cb=lambda msg: self.status_changed.emit(msg),
                 cancel_check=lambda: self._cancelled,
             )
             prepared = ""
-            if not self._is_setup:
-                self.status_changed.emit("下载完成，正在解压校验更新文件…")
+            if not is_setup:
+                self.status_changed.emit("安装包就绪，正在解压校验更新文件…")
                 prepared = str(prepare_portable_extract(out))
-            self.finished_ok.emit(str(out), prepared)
+            self.finished_ok.emit(str(out), prepared, from_cache)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -112,6 +112,7 @@ class UpdateDialog(QDialog):
         self._dl_thread: _DownloadThread | None = None
         self._dl_url = ""
         self._is_setup = True
+        self._cached_pkg: Path | None = None
 
         self.setWindowIcon(get_app_icon(64))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -280,6 +281,9 @@ class UpdateDialog(QDialog):
             rounded=True,
             backdrop="acrylic" if self._cfg.enable_frosted_glass else "none",
         )
+        if self._mode == "whats_new":
+            self.raise_()
+            self.activateWindow()
 
     def _refresh_pref_hint(self) -> None:
         if self.chk_mute_prompts.isChecked():
@@ -311,14 +315,34 @@ class UpdateDialog(QDialog):
             self.btn_update.hide()
             self.btn_close.setText("取消")
         elif mode == "available" and self._info is not None:
-            dl_url, is_setup = preferred_download_url(self._info)
+            dl_url, is_setup, exp_size, exp_sha = preferred_download_asset(self._info)
             self._dl_url = dl_url
             self._is_setup = is_setup
+            asset_name = dl_url.rsplit("/", 1)[-1]
+            try:
+                cleanup_obsolete_cache(keep_version=self._info.version)
+                self._cached_pkg = find_cached_package(
+                    self._info.version,
+                    asset_name,
+                    is_setup,
+                    expected_size=exp_size,
+                    expected_sha256=exp_sha,
+                )
+            except Exception:
+                self._cached_pkg = None
             pkg_type = "应用内静默安装并自动重启 (Setup)" if is_setup else "应用内自动替换更新并重启 (绿色版)"
             self.setWindowTitle("发现 WhiteSee 新版本")
             self.lbl_hdr.setText(f"发现新版本 {self._info.tag}（当前 v{self._current_version}）")
-            self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
-            self.lbl_banner.setText(f"更新方式：{pkg_type}")
+            if self._cached_pkg is not None:
+                cached_mb = self._cached_pkg.stat().st_size / (1024 * 1024)
+                self.lbl_banner.setStyleSheet("font-size: 12px; color: #4ADE80;")
+                self.lbl_banner.setText(f"已缓存 {self._info.tag} 安装包（{cached_mb:.1f} MB），无需重新下载 · {pkg_type}")
+                self.btn_update.setText("直接安装已缓存更新并重启")
+            else:
+                size_hint = f"（约 {exp_size / (1024 * 1024):.1f} MB）" if exp_size > 0 else ""
+                self.lbl_banner.setStyleSheet("font-size: 12px; color: #93C5FD;")
+                self.lbl_banner.setText(f"更新方式：{pkg_type}{size_hint}")
+                self.btn_update.setText("立即更新并重启")
             self.txt_notes.setPlainText(self._info.notes or f"WhiteSee {self._info.tag} 更新已发布。")
             self.btn_ignore.show()
             self.btn_recheck.hide()
@@ -327,6 +351,10 @@ class UpdateDialog(QDialog):
             self.btn_update.setEnabled(True)
             self.btn_close.setText("稍后再说")
         elif mode in ("up_to_date", "whats_new"):
+            try:
+                cleanup_obsolete_cache(current_version=self._current_version)
+            except Exception:
+                pass
             is_whats_new = mode == "whats_new"
             self.setWindowTitle("WhiteSee 本次更新内容" if is_whats_new else "WhiteSee 软件更新")
             self.lbl_hdr.setText(
@@ -405,16 +433,17 @@ class UpdateDialog(QDialog):
         self.reject()
 
     def _start_download(self) -> None:
-        if not self._dl_url:
+        if self._info is None or not self._dl_url:
             return
         self.btn_update.setEnabled(False)
         self.progress.show()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.lbl_status.show()
-        self.lbl_status.setText("正在后台拉取更新包…")
-        dest = get_update_temp_dir() / self._dl_url.rsplit("/", 1)[-1]
-        self._dl_thread = _DownloadThread(self._dl_url, dest, self._is_setup, self)
+        self.lbl_status.setText(
+            "正在校验并复用本地缓存安装包…" if self._cached_pkg is not None else "正在优选最快的 GitHub 下载通道…"
+        )
+        self._dl_thread = _DownloadThread(self._info, self._is_setup, self)
         self._dl_thread.progress.connect(self._on_progress)
         self._dl_thread.status_changed.connect(self._on_dl_status)
         self._dl_thread.finished_ok.connect(self._on_downloaded)
@@ -422,25 +451,38 @@ class UpdateDialog(QDialog):
         self._dl_thread.start()
 
     def _on_dl_status(self, text: str) -> None:
-        self.progress.setRange(0, 0)
+        if "解压" in text or "优选" in text:
+            self.progress.setRange(0, 0)
         self.lbl_status.setText(text)
 
-    def _on_progress(self, done: int, total: int) -> None:
+    def _on_progress(self, done: int, total: int, speed_bps: float, route: str) -> None:
+        spd_txt = f" · {speed_bps / (1024 * 1024):.2f} MB/s" if speed_bps > 1024 else ""
+        route_txt = f"（{route}）" if route else ""
         if total > 0:
-            pct = int(done * 100 / total)
+            self.progress.setRange(0, 100)
+            pct = min(100, int(done * 100 / total))
             self.progress.setValue(pct)
-            self.lbl_status.setText(f"正在应用内下载更新… {done / (1024*1024):.1f} / {total / (1024*1024):.1f} MB ({pct}%)")
+            self.lbl_status.setText(
+                f"正在下载更新{route_txt}… {done / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB ({pct}%){spd_txt}"
+            )
         else:
             self.progress.setRange(0, 0)
-            self.lbl_status.setText(f"正在应用内下载更新… {done / (1024*1024):.1f} MB")
+            self.lbl_status.setText(f"正在下载更新{route_txt}… {done / (1024 * 1024):.1f} MB{spd_txt}")
 
-    def _on_downloaded(self, path_str: str, prepared_str: str) -> None:
+    def _on_downloaded(self, path_str: str, prepared_str: str, from_cache: bool) -> None:
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         try:
             prepared_dir = Path(prepared_str) if prepared_str else None
-            should_quit, msg = launch_update_install(Path(path_str), self._is_setup, prepared_dir=prepared_dir)
-            self.lbl_status.setText(msg)
+            target_ver = self._info.version if self._info is not None else ""
+            should_quit, msg = launch_update_install(
+                Path(path_str),
+                self._is_setup,
+                prepared_dir=prepared_dir,
+                target_version=target_ver,
+            )
+            prefix = "已复用本地缓存，" if from_cache else ""
+            self.lbl_status.setText(prefix + msg)
             if should_quit:
                 QApplication.quit()
             else:

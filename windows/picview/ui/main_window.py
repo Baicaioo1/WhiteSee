@@ -702,15 +702,30 @@ class PicViewMainWindow(QWidget):
             QTimer.singleShot(0, self._focus_canvas)
         if not self._startup_update_scheduled:
             self._startup_update_scheduled = True
-            from ..core.updater import parse_version
+            from ..core.updater import cleanup_obsolete_cache, consume_pending_update_version, parse_version
+
+            just_updated = False
+            try:
+                just_updated = ("--just-updated" in sys.argv) or consume_pending_update_version(__version__)
+                cleanup_obsolete_cache(current_version=__version__)
+            except Exception:
+                pass
 
             last_seen = self._cfg.last_seen_version
+            show_upgraded = False
             if last_seen != __version__:
                 show_upgraded = bool(last_seen and parse_version(__version__) > parse_version(last_seen))
                 self._cfg.last_seen_version = __version__
                 self._cfg_mgr.save()
-                if show_upgraded and not self._cfg.mute_update_prompts:
-                    QTimer.singleShot(1200, self.show_whats_new_dialog)
+            if just_updated or (show_upgraded and not self._cfg.mute_update_prompts):
+                self.raise_()
+                self.activateWindow()
+                if sys.platform == "win32":
+                    try:
+                        ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+                    except Exception:
+                        pass
+                QTimer.singleShot(600, self.show_whats_new_dialog)
             if self._cfg.auto_check_updates and not self._cfg.mute_update_prompts:
                 QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
 

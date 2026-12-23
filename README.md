@@ -11,8 +11,8 @@
 **简体中文（当前）** | [English](docs/README.en.md)
 
 <!-- AUTO:BADGES:START -->
-[![Version](https://img.shields.io/badge/version-v1.11.16-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
-[![Build](https://img.shields.io/badge/build-38-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
+[![Version](https://img.shields.io/badge/version-v1.11.17-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-39-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#直接下载)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)
@@ -50,7 +50,7 @@
     <tr>
       <th align="left">系统平台</th>
       <th align="left">系统要求</th>
-      <th align="left">直接下载（当前最新 v1.11.16）</th>
+      <th align="left">直接下载（当前最新 v1.11.17）</th>
     </tr>
   </thead>
   <tbody>
@@ -58,16 +58,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -82,13 +82,20 @@
 ## 最新更新
 
 <!-- AUTO:WHATS_NEW:START -->
-### v1.11.16（当前版本 · Build 38）
+### v1.11.17（当前版本 · Build 39）
 
-- **修复 macOS 信息侧栏（图片信息 / 识别全文）悬停异常居中与点击回弹位移**：修复自动隐藏模式下顶/底栏收起导致 `floatingControls` 外层 `ZStack` 宽度坍缩并被默认 `.center` 对齐拉至窗口正中的布局缺陷；固定侧栏顶部停靠间距并补齐右侧悬停判定，使触碰、点击或顶栏淡入淡出时信息面板均稳定锚定于窗口右侧不跳动，并新增 `ViewerInteractionTest` 自动化回归验证。
-- **双端排查与版本同步**：核查 Windows 端 `InfoPanel` 显式几何锚定布局确认无同类位移缺陷，并同步发布 Windows `v1.11.16` 保持双端版本号与热更新元数据一致。
+- **双端更新包持久化缓存与旧包自动清理**：下载后的安装包持久化保存在应用缓存目录（Windows `%LOCALAPPDATA%\WhiteSee\UpdateCache`、macOS `~/Library/Caches/local.baicai.yinglan/Updates`）并写入版本/大小/`SHA-256` 校验元数据；若因系统设置、授权取消或其它原因中断安装，下次打开仍为同一版本时直接复用本地缓存安装，无需重复下载；检测到更高版本或升级完成后自动清除旧版残留包与临时分片。
+- **双端 GitHub 下载速度优化（零信任校验）**：自动解析 GitHub Releases API 官方资产 `size` 与 `sha256` 摘要，并发竞速优选最快通道（`GitHub 直连` 与 `hk.gh-proxy.org` / `gh-proxy.org` / `ghproxy.net`）并启用 4 线程 HTTP Range 分片并发下载（macOS 同步移除原逐字节读取循环），校验不通过自动剔除并回退 GitHub 直连，实时展示当前通道与下载速率。
+- **修复 macOS 更新卡死与误弹访达问题**：分离提权脚本标准输入/输出流并加入 `nohup` 脱离保护，消除 `osascript` 等待 `oldPID` 退出导致的 24 秒死锁；授权后优先原子替换并移交当前用户所有权（后续升级免密直替），异常时显式调用系统 `Installer.app` 兜底且保留缓存包。
+- **双端更新完成主动弹出新版本窗口**：安装完成重启时传入更新标记（辅以待展示版本持久化标志），新版启动后主动激活到前台并弹出「WhiteSee 已更新至 vX.Y.Z」及本次更新内容。
 
 <details>
 <summary>展开查看近 4 个版本更新记录（完整日志见 CHANGELOG.md）</summary>
+
+#### v1.11.16
+
+- **修复 macOS 信息侧栏（图片信息 / 识别全文）悬停异常居中与点击回弹位移**：修复自动隐藏模式下顶/底栏收起导致 `floatingControls` 外层 `ZStack` 宽度坍缩并被默认 `.center` 对齐拉至窗口正中的布局缺陷；固定侧栏顶部停靠间距并补齐右侧悬停判定，使触碰、点击或顶栏淡入淡出时信息面板均稳定锚定于窗口右侧不跳动，并新增 `ViewerInteractionTest` 自动化回归验证。
+- **双端排查与版本同步**：核查 Windows 端 `InfoPanel` 显式几何锚定布局确认无同类位移缺陷，并同步发布 Windows `v1.11.16` 保持双端版本号与热更新元数据一致。
 
 #### v1.11.15
 
@@ -104,13 +111,6 @@
 - **重构 Windows 视频播放渲染管线（修复卡顿与未响应）**：画布改为直接绘制 `QImage` 免除每帧 `QPixmap` 上传拷贝；改用单槽最新帧合并定时呈现、打开视频改为异步首帧解码并跳过相邻视频后台预加载；播放期间跳过主线程毛玻璃重算、限定 `QLabel` 固定最小宽度防止频繁触发布局、胶片条改为仅解关键帧并延后 `280ms` 启动，彻底解决高清/4K 视频播放卡顿及未响应。
 - **优化 Windows 偏好设置界面细节**：增强深色模式下 `QComboBox` 下拉框文字与指示箭头对比度，并为选中复选框补充醒目的白色内框标识。
 - **修复 macOS 云端构建报错**：清理 [MediaPlayer.swift](macos/Sources/MediaPlayer.swift) 异步兼容加载闭包内的重复 `let self` 解包，恢复 macOS Universal 构建。
-
-#### v1.11.12
-
-- **双端高清视频进度条预览**：将视频胶片轨道扩展至 16 格，提高条带与实时预览帧采样分辨率（Windows 启用 PyAV `BICUBIC` 缩放，macOS 启用 `.interpolation(.high)`），放大悬停缩略图浮窗尺寸并增加分格描边。
-- **双端多格式视频全兼容**：扩展支持 21 种主流视频格式（`MP4`、`MOV`、`M4V`、`MKV`、`WebM`、`AVI`、`WMV`、`FLV`、`F4V`、`TS`、`MTS`、`M2TS`、`MPG`、`MPEG`、`3GP`、`3G2`、`OGV`、`VOB`、`ASF`、`RM`、`RMVB`）；Windows 内置 PyAV 自动快速重封装 / 转码兜底，macOS 内置 `VideoCompatibilityBridge`（FFmpeg/FFprobe 首帧、元数据与兼容转码缓存）。
-- **双端视频音量调节**：在视频播放控制栏静音按钮旁新增可视化音量滑块，并持久化音量大小与静音状态。
-- **macOS 界面细节精修**：去除标题栏副标题与欢迎页默认 Slogan，重构信息面板（`InspectorView`）悬浮停靠坐标与宽高上限（位于顶栏之下、底栏与视频控制条之上，248–296pt 自适应宽度、112pt 紧凑预览图与双列排版），避免遮挡控制条或溢出窗口。
 
 → [查看完整更新日志 CHANGELOG.md](CHANGELOG.md) · [前往全部 Releases](https://github.com/Baicaioo1/WhiteSee/releases)
 </details>
@@ -290,8 +290,8 @@ python scripts/sync_readme.py --check
 
 <!-- AUTO:RELEASE_CMD:START -->
 ```sh
-git tag v1.11.16
-git push origin v1.11.16
+git tag v1.11.17
+git push origin v1.11.17
 ```
 <!-- AUTO:RELEASE_CMD:END -->
 
