@@ -11,8 +11,8 @@
 **简体中文（当前）** | [English](docs/README.en.md)
 
 <!-- AUTO:BADGES:START -->
-[![Version](https://img.shields.io/badge/version-v1.11.15-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
-[![Build](https://img.shields.io/badge/build-37-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
+[![Version](https://img.shields.io/badge/version-v1.11.16-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-38-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#直接下载)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)
@@ -50,7 +50,7 @@
     <tr>
       <th align="left">系统平台</th>
       <th align="left">系统要求</th>
-      <th align="left">直接下载（当前最新 v1.11.15）</th>
+      <th align="left">直接下载（当前最新 v1.11.16）</th>
     </tr>
   </thead>
   <tbody>
@@ -58,16 +58,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.15/WhiteSee-1.11.15-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -82,13 +82,18 @@
 ## 最新更新
 
 <!-- AUTO:WHATS_NEW:START -->
-### v1.11.15（当前版本 · Build 37）
+### v1.11.16（当前版本 · Build 38）
 
-- **重构 Windows 视频播放为 QVideoWidget + D3D11 QRhi 零拷贝硬件渲染管线**：彻底消除先前因软件画布 `QVideoSink` 导致的每帧 GPU→CPU 纹理回读（`NoHandle` 33MB/帧）与 `frame.toImage()` CPU 色彩转换开销，实测 4K 59.94fps H.264 视频激活 `RhiTextureHandle` 零拷贝直出并实现满帧流畅播放；旋转/翻转/缩放/裁剪时无缝回退至画布路径，截帧/复制/直方图按需读取当前帧。
-- **升级顶层悬浮提示与视频控制栏动态避让布局**：将 `ToastHUD` 与 `VideoPreviewPopup` 升级为免激活透明置顶浮窗确保清晰显示在原生视频层之上；控制栏显示时动态调整视频区域与边栏非重叠避让，自动隐藏后恢复全画布沉浸播放，并透传鼠标移动、双击全屏、右键菜单及滚轮切换事件。
+- **修复 macOS 信息侧栏（图片信息 / 识别全文）悬停异常居中与点击回弹位移**：修复自动隐藏模式下顶/底栏收起导致 `floatingControls` 外层 `ZStack` 宽度坍缩并被默认 `.center` 对齐拉至窗口正中的布局缺陷；固定侧栏顶部停靠间距并补齐右侧悬停判定，使触碰、点击或顶栏淡入淡出时信息面板均稳定锚定于窗口右侧不跳动，并新增 `ViewerInteractionTest` 自动化回归验证。
+- **双端排查与版本同步**：核查 Windows 端 `InfoPanel` 显式几何锚定布局确认无同类位移缺陷，并同步发布 Windows `v1.11.16` 保持双端版本号与热更新元数据一致。
 
 <details>
 <summary>展开查看近 4 个版本更新记录（完整日志见 CHANGELOG.md）</summary>
+
+#### v1.11.15
+
+- **重构 Windows 视频播放为 QVideoWidget + D3D11 QRhi 零拷贝硬件渲染管线**：彻底消除先前因软件画布 `QVideoSink` 导致的每帧 GPU→CPU 纹理回读（`NoHandle` 33MB/帧）与 `frame.toImage()` CPU 色彩转换开销，实测 4K 59.94fps H.264 视频激活 `RhiTextureHandle` 零拷贝直出并实现满帧流畅播放；旋转/翻转/缩放/裁剪时无缝回退至画布路径，截帧/复制/直方图按需读取当前帧。
+- **升级顶层悬浮提示与视频控制栏动态避让布局**：将 `ToastHUD` 与 `VideoPreviewPopup` 升级为免激活透明置顶浮窗确保清晰显示在原生视频层之上；控制栏显示时动态调整视频区域与边栏非重叠避让，自动隐藏后恢复全画布沉浸播放，并透传鼠标移动、双击全屏、右键菜单及滚轮切换事件。
 
 #### v1.11.14
 
@@ -106,11 +111,6 @@
 - **双端多格式视频全兼容**：扩展支持 21 种主流视频格式（`MP4`、`MOV`、`M4V`、`MKV`、`WebM`、`AVI`、`WMV`、`FLV`、`F4V`、`TS`、`MTS`、`M2TS`、`MPG`、`MPEG`、`3GP`、`3G2`、`OGV`、`VOB`、`ASF`、`RM`、`RMVB`）；Windows 内置 PyAV 自动快速重封装 / 转码兜底，macOS 内置 `VideoCompatibilityBridge`（FFmpeg/FFprobe 首帧、元数据与兼容转码缓存）。
 - **双端视频音量调节**：在视频播放控制栏静音按钮旁新增可视化音量滑块，并持久化音量大小与静音状态。
 - **macOS 界面细节精修**：去除标题栏副标题与欢迎页默认 Slogan，重构信息面板（`InspectorView`）悬浮停靠坐标与宽高上限（位于顶栏之下、底栏与视频控制条之上，248–296pt 自适应宽度、112pt 紧凑预览图与双列排版），避免遮挡控制条或溢出窗口。
-
-#### v1.11.11
-
-- 修复 Windows 11 首页与无边框透明窗体右上角系统原生最小化/最大化/关闭重影与自绘图标重叠的问题（在应用 DWM 亚克力透明前清除 `WS_SYSMENU` 原生标题栏按钮残影并保留原生圆角与窗口管理）。
-- 同步修复 macOS 端同类交互与索引问题：打开图片/文件夹、点选底部缩略图及关闭弹窗后自动恢复画布焦点，支持立即使用 `←` / `→` 方向键切图；持久化底部缩略图栏开关状态并避免无图时按钮误亮；欢迎页突出唯一主按钮「打开图片」；打开大文件夹优先定位首图并在后台递归索引全部子文件夹，同时修复递归模式下的文件夹权限弹窗传递。
 
 → [查看完整更新日志 CHANGELOG.md](CHANGELOG.md) · [前往全部 Releases](https://github.com/Baicaioo1/WhiteSee/releases)
 </details>
@@ -290,8 +290,8 @@ python scripts/sync_readme.py --check
 
 <!-- AUTO:RELEASE_CMD:START -->
 ```sh
-git tag v1.11.15
-git push origin v1.11.15
+git tag v1.11.16
+git push origin v1.11.16
 ```
 <!-- AUTO:RELEASE_CMD:END -->
 

@@ -21,9 +21,9 @@ API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 CURRENT_RELEASE_NOTES = (
-    "• 重构 Windows 高清/4K 60fps 视频播放管线，切换至原生 QVideoWidget 硬件渲染路径（D3D11VA + QRhi 零拷贝）。\n"
-    "• 消除视频播放每帧 GPU->CPU 纹理回读与 33MB ARGB32 软件拷贝开销，4K 59.94fps H.264 稳定满帧呈现，大幅降低 GPU/CPU 占用。\n"
-    "• 浮动提示与进度条缩略图浮窗升级为顶层透传渲染，播放控制栏与边栏采用零重叠动态避让布局，支持暂停/旋转/缩放/截取当前帧。"
+    "• 修复 macOS 信息侧栏（图片信息 / 识别全文）悬停居中与点击回弹右侧的布局位移缺陷。\n"
+    "• 核查 Windows 端 InfoPanel 显式锚定布局确认无同类位移问题，并新增自动化回归测试。\n"
+    "• 同步发布双端 v1.11.16，保持版本号与热更新通道一致。"
 )
 
 

@@ -165,6 +165,35 @@ enum ViewerInteractionTest {
             try SelfTest.check(hit === canvas || hit?.isDescendant(of: canvas) == true, "Image gestures reach the canvas through the floating layout")
         }
         try checkCanvasHit()
+        // Regression: floating inspector must stay anchored to the right edge even when top/bottom bars are hidden
+        // AppKit host.hitTest uses bottom-left coords (y=520 is ~220pt below top of 740pt window).
+        model.inspector = .info
+        try await Task.sleep(for: .milliseconds(160))
+        host.layoutSubtreeIfNeeded()
+        let centerHitWithInspector = host.hitTest(CGPoint(x: 520, y: 520))
+        let rightHitWithInspector = host.hitTest(CGPoint(x: 900, y: 520))
+        try SelfTest.check(centerHitWithInspector === canvas || centerHitWithInspector?.isDescendant(of: canvas) == true,
+                           "Floating inspector stays out of window center when bars auto-hide")
+        try SelfTest.check(rightHitWithInspector != nil && rightHitWithInspector !== canvas && rightHitWithInspector?.isDescendant(of: canvas) != true,
+                           "Floating inspector stays anchored at the trailing edge when bars auto-hide")
+        tracking.onMove?(CGPoint(x: 460, y: 12), tracking.bounds.size)
+        try await Task.sleep(for: .milliseconds(160))
+        host.layoutSubtreeIfNeeded()
+        let rightHitTopShown = host.hitTest(CGPoint(x: 900, y: 520))
+        try SelfTest.check(rightHitTopShown != nil && rightHitTopShown !== canvas && rightHitTopShown?.isDescendant(of: canvas) != true,
+                           "Floating inspector stays at the trailing edge when top bar reveals")
+        tracking.onMove?(CGPoint(x: 900, y: 220), tracking.bounds.size)
+        try await Task.sleep(for: .milliseconds(420))
+        host.layoutSubtreeIfNeeded()
+        let centerHitAfterHover = host.hitTest(CGPoint(x: 520, y: 520))
+        let rightHitAfterHover = host.hitTest(CGPoint(x: 900, y: 520))
+        try SelfTest.check(centerHitAfterHover === canvas || centerHitAfterHover?.isDescendant(of: canvas) == true,
+                           "Hovering the floating inspector never shifts it to window center")
+        try SelfTest.check(rightHitAfterHover != nil && rightHitAfterHover !== canvas && rightHitAfterHover?.isDescendant(of: canvas) != true,
+                           "Hovering the floating inspector keeps it pinned to the right edge")
+        model.inspector = nil
+        try await Task.sleep(for: .milliseconds(120))
+        host.layoutSubtreeIfNeeded()
         tracking.onMove?(CGPoint(x: 510, y: 739), tracking.bounds.size)
         try await Task.sleep(for: .milliseconds(420))
         try checkCanvasHit()

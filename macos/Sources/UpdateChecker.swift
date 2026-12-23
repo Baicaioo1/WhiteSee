@@ -6,9 +6,9 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let currentReleaseNotes = """
-    • Windows 视频播放全面升级为原生 QVideoWidget + D3D11 QRhi 零拷贝硬件管线，彻底解决 4K 59.94fps H.264 掉帧并大幅降低 CPU/GPU 占用。
-    • 优化 Windows 播放控制栏动态避让布局与悬浮缩略图/提示浮窗渲染，并完整保留截图、复制、旋转/缩放回落及 21 种格式兼容。
-    • 同步发布 macOS Universal 双架构版本（保持 16 格高清预览、音量持久化与信息栏精准停靠）。
+    • 修复 macOS 信息侧栏（图片信息 / 识别全文）在自动隐藏模式下触碰居中、点击弹回右侧的异常位移问题；固定侧栏顶部停靠间距并优化右侧悬停判定，确保顶/底栏淡入淡出时面板始终稳定停靠右侧。
+    • 新增 ViewerInteractionTest 悬浮侧栏锚定回归测试，避免后续布局改动再次回归。
+    • 同步核查 Windows 端 InfoPanel 显式锚定无同类问题，并同步发布双端 v1.11.16。
     """
 
     struct ReleaseInfo: Equatable {
@@ -38,7 +38,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.15"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.16"
     }
 
     func presentWindow() {
