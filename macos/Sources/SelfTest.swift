@@ -234,6 +234,32 @@ enum SelfTest {
                     return ImageEngine.isVideo(u) && ImageEngine.isSupported(u) && !VideoMetadataInfo.containerLabel(for: u).isEmpty
                 }, "All major video containers are recognized on macOS")
 
+                // 7. Update cache reuse, SHA-256 rejection & obsolete package cleanup
+                let cacheTestDir = directory.appendingPathComponent("update-cache-test", isDirectory: true)
+                try FileManager.default.createDirectory(at: cacheTestDir, withIntermediateDirectories: true)
+                let pkgName = "WhiteSee-9.9.1-macOS-Universal.pkg"
+                let fakePkg = cacheTestDir.appendingPathComponent(pkgName)
+                let fakeBytes = Data([0x78, 0x61, 0x72, 0x21]) + Data(repeating: 0x42, count: 128)
+                try fakeBytes.write(to: fakePkg)
+                let fakeSHA = try UpdateChecker.sha256Hex(of: fakePkg)
+                let meta = UpdateChecker.CacheMeta(version: "9.9.1", assetName: pkgName, size: Int64(fakeBytes.count), sha256: fakeSHA)
+                try JSONEncoder().encode(meta).write(to: cacheTestDir.appendingPathComponent(UpdateChecker.cacheMetaName))
+                try check(UpdateChecker.findCachedPackage(version: "9.9.1", assetName: pkgName, expectedSize: Int64(fakeBytes.count), expectedSHA256: fakeSHA, in: cacheTestDir) != nil,
+                          "Update cache reuses verified package matching version/size/SHA-256")
+                try check(UpdateChecker.findCachedPackage(version: "9.9.1", assetName: pkgName, expectedSize: Int64(fakeBytes.count), expectedSHA256: String(repeating: "0", count: 64), in: cacheTestDir) == nil,
+                          "Update cache rejects mismatched SHA-256")
+                UpdateChecker.cleanupObsoleteCache(keepVersion: "9.9.2", in: cacheTestDir)
+                try check(!FileManager.default.fileExists(atPath: fakePkg.path) && !FileManager.default.fileExists(atPath: cacheTestDir.appendingPathComponent(UpdateChecker.cacheMetaName).path),
+                          "Update cache removes older version when a newer version is targeted")
+                let oldPkgName = "WhiteSee-1.0.0-macOS-Universal.pkg"
+                let oldPkg = cacheTestDir.appendingPathComponent(oldPkgName)
+                try fakeBytes.write(to: oldPkg)
+                let oldMeta = UpdateChecker.CacheMeta(version: "1.0.0", assetName: oldPkgName, size: Int64(fakeBytes.count), sha256: fakeSHA)
+                try JSONEncoder().encode(oldMeta).write(to: cacheTestDir.appendingPathComponent(UpdateChecker.cacheMetaName))
+                UpdateChecker.cleanupObsoleteCache(currentVersion: "1.11.17", in: cacheTestDir)
+                try check(!FileManager.default.fileExists(atPath: oldPkg.path),
+                          "Update cache cleans up spent packages <= currentVersion")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

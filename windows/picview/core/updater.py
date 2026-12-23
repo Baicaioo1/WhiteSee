@@ -1,14 +1,20 @@
-"""GitHub Releases update checker, downloader with progress, and safe in-place relauncher."""
+"""GitHub Releases update checker, cached & accelerated downloader, and safe in-place relauncher."""
 
 from __future__ import annotations
 
+import concurrent.futures
+import hashlib
 import html
 import json
 import os
+import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -19,11 +25,20 @@ from typing import Callable
 GITHUB_REPO = "Baicaioo1/WhiteSee"
 API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+CACHE_META_NAME = "cache_meta.json"
+PENDING_UPDATED_NAME = "pending_updated.json"
+MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("加速节点 HK", "https://hk.gh-proxy.org/"),
+    ("加速节点 1", "https://gh-proxy.org/"),
+    ("加速节点 2", "https://ghproxy.net/"),
+)
 
 CURRENT_RELEASE_NOTES = (
-    "• 修复 macOS 信息侧栏（图片信息 / 识别全文）悬停居中与点击回弹右侧的布局位移缺陷。\n"
-    "• 核查 Windows 端 InfoPanel 显式锚定布局确认无同类位移问题，并新增自动化回归测试。\n"
-    "• 同步发布双端 v1.11.16，保持版本号与热更新通道一致。"
+    "• 双端支持更新包持久化缓存：下载完成后若因系统设置、权限取消或其它原因中断，下次打开仍为同一版本时直接复用本地缓存安装，无需重新下载。\n"
+    "• 自动清理旧版本更新包：检测到更高版本或升级完成后自动清除旧版残留安装包与临时分片。\n"
+    "• GitHub 下载速度优化：读取官方 SHA-256 校验摘要，自动竞速优选最快节点并启用 4 线程 Range 分片并发下载（校验失败自动回退 GitHub 直连），实时显示节点与下载速率。\n"
+    "• 修复 macOS 更新卡在「请求系统授权」死锁及异常回退误弹访达的问题：分离提权脚本输出流，授权后优先原子替换新版并显式调用安装器兜底。\n"
+    "• 双端更新完成后自动拉起前台并弹出新版本与更新内容窗口。"
 )
 
 
@@ -36,12 +51,23 @@ class UpdateInfo:
     setup_url: str
     portable_url: str
     is_newer: bool = True
+    setup_size: int = 0
+    setup_sha256: str = ""
+    portable_size: int = 0
+    portable_sha256: str = ""
 
 
 def parse_version(tag: str) -> tuple[int, ...]:
     """Parse 'v1.11.0' or '1.11.0' into a comparable tuple of ints."""
     nums = [int(x) for x in re.findall(r"\d+", tag or "")]
     return tuple(nums) if nums else (0,)
+
+
+def _parse_sha256_digest(raw: object) -> str:
+    s = str(raw or "").strip().lower()
+    if s.startswith("sha256:"):
+        s = s[7:].strip()
+    return s if re.fullmatch(r"[0-9a-f]{64}", s) else ""
 
 
 def _format_changelog_lines(text: str) -> str:
@@ -91,7 +117,6 @@ def extract_clean_release_notes(raw_body: str, tag: str = "") -> str:
         with_breaks = re.sub(r"(?i)<br\s*/?>|</li>|</p>|</h[1-6]>", "\n", no_table)
         with_bullets = re.sub(r"(?i)<li[^>]*>", "• ", with_breaks)
         plain = html.unescape(re.sub(r"<[^>]+>", "", with_bullets))
-        # Prefer content following changelog heading if full release body was passed
         sec = re.search(r"(?:本次更新内容[^\n]*\n)([\s\S]+)", plain)
         candidate = sec.group(1) if sec else plain
         cleaned = _format_changelog_lines(candidate)
@@ -139,8 +164,8 @@ def _check_via_web_redirect(current_version: str, timeout: float) -> UpdateInfo 
     )
 
 
-def fetch_latest_release(current_version: str, timeout: float = 10.0) -> UpdateInfo | None:
-    """Fetch latest GitHub Release info (even when remote <= current_version)."""
+def fetch_latest_release(current_version: str, timeout: float = 8.0) -> UpdateInfo | None:
+    """Fetch latest GitHub Release info (including asset size and SHA-256 digest when available)."""
     info: UpdateInfo | None = None
     try:
         req = urllib.request.Request(
@@ -156,14 +181,24 @@ def fetch_latest_release(current_version: str, timeout: float = 10.0) -> UpdateI
         if tag:
             ver = tag.lstrip("vV")
             setup_url, portable_url = _fallback_asset_urls(tag)
+            setup_size = 0
+            setup_sha256 = ""
+            portable_size = 0
+            portable_sha256 = ""
             for asset in payload.get("assets") or []:
                 name = str(asset.get("name") or "")
                 dl = str(asset.get("browser_download_url") or "")
+                size = int(asset.get("size") or 0)
+                sha = _parse_sha256_digest(asset.get("digest"))
                 low = name.lower()
                 if low.endswith(".exe") and "setup" in low:
-                    setup_url = dl
+                    setup_url = dl or setup_url
+                    setup_size = size
+                    setup_sha256 = sha
                 elif low.endswith(".zip") and "portable" in low:
-                    portable_url = dl
+                    portable_url = dl or portable_url
+                    portable_size = size
+                    portable_sha256 = sha
             raw_body = str(payload.get("body") or "")
             info = UpdateInfo(
                 version=ver,
@@ -173,6 +208,10 @@ def fetch_latest_release(current_version: str, timeout: float = 10.0) -> UpdateI
                 setup_url=setup_url,
                 portable_url=portable_url,
                 is_newer=parse_version(ver) > parse_version(current_version),
+                setup_size=setup_size,
+                setup_sha256=setup_sha256,
+                portable_size=portable_size,
+                portable_sha256=portable_sha256,
             )
     except Exception:
         info = _check_via_web_redirect(current_version, timeout)
@@ -180,7 +219,7 @@ def fetch_latest_release(current_version: str, timeout: float = 10.0) -> UpdateI
     return info
 
 
-def check_for_updates(current_version: str, timeout: float = 10.0) -> UpdateInfo | None:
+def check_for_updates(current_version: str, timeout: float = 8.0) -> UpdateInfo | None:
     """Query latest GitHub Release and return UpdateInfo only if remote version > current_version."""
     info = fetch_latest_release(current_version, timeout=timeout)
     if info is not None and info.is_newer:
@@ -196,11 +235,416 @@ def is_installed_setup() -> bool:
     return (app_dir / "unins000.exe").exists() or (app_dir / "unins001.exe").exists()
 
 
+def preferred_download_asset(info: UpdateInfo) -> tuple[str, bool, int, str]:
+    """Return (download_url, is_setup_installer, expected_size, expected_sha256)."""
+    if getattr(sys, "frozen", False) and not is_installed_setup():
+        return info.portable_url, False, info.portable_size, info.portable_sha256
+    return info.setup_url, True, info.setup_size, info.setup_sha256
+
+
 def preferred_download_url(info: UpdateInfo) -> tuple[str, bool]:
     """Return (download_url, is_setup_installer)."""
-    if getattr(sys, "frozen", False) and not is_installed_setup():
-        return info.portable_url, False
-    return info.setup_url, True
+    url, is_setup, _size, _sha = preferred_download_asset(info)
+    return url, is_setup
+
+
+def get_update_temp_dir() -> Path:
+    """Return a clean ephemeral staging folder for installer helper scripts and extraction."""
+    d = Path(tempfile.gettempdir()) / "WhiteSeeUpdate"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_update_cache_dir(cache_dir: Path | None = None) -> Path:
+    """Return persistent update package cache directory surviving interrupted installs and reboots."""
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir
+    base_raw = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    d = (Path(base_raw) / "WhiteSee" / "UpdateCache") if base_raw else (Path(tempfile.gettempdir()) / "WhiteSeeUpdateCache")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def compute_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(262144)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_package_header(path: Path, is_setup: bool) -> bool:
+    try:
+        if is_setup:
+            with open(path, "rb") as fp:
+                return fp.read(2) == b"MZ"
+        with zipfile.ZipFile(path, "r") as zf:
+            return any(Path(name).name.lower() == "whitesee.exe" for name in zf.namelist())
+    except Exception:
+        return False
+
+
+def _read_cache_meta(cache_dir: Path) -> dict | None:
+    meta_path = cache_dir / CACHE_META_NAME
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _write_cache_meta(cache_dir: Path, version: str, asset_name: str, size: int, sha256: str) -> None:
+    meta_path = cache_dir / CACHE_META_NAME
+    tmp = cache_dir / (CACHE_META_NAME + ".tmp")
+    payload = {
+        "version": version,
+        "asset_name": asset_name,
+        "size": int(size),
+        "sha256": sha256.lower(),
+    }
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, meta_path)
+
+
+def find_cached_package(
+    version: str,
+    asset_name: str,
+    is_setup: bool,
+    expected_size: int = 0,
+    expected_sha256: str = "",
+    cache_dir: Path | None = None,
+) -> Path | None:
+    """Return verified cached installer path if version/size/SHA-256/header all match."""
+    cdir = get_update_cache_dir(cache_dir)
+    meta = _read_cache_meta(cdir)
+    if not meta:
+        return None
+    if str(meta.get("version") or "") != version or str(meta.get("asset_name") or "") != asset_name:
+        return None
+    dest = cdir / asset_name
+    if not dest.is_file():
+        return None
+    try:
+        actual_size = dest.stat().st_size
+    except OSError:
+        return None
+    meta_size = int(meta.get("size") or 0)
+    if actual_size <= 0 or actual_size != meta_size:
+        return None
+    if expected_size > 0 and actual_size != expected_size:
+        return None
+    meta_sha = _parse_sha256_digest(meta.get("sha256"))
+    exp_sha = _parse_sha256_digest(expected_sha256)
+    if not meta_sha or (exp_sha and meta_sha != exp_sha):
+        return None
+    try:
+        actual_sha = compute_file_sha256(dest)
+    except OSError:
+        return None
+    if actual_sha != meta_sha or (exp_sha and actual_sha != exp_sha):
+        return None
+    if not _verify_package_header(dest, is_setup):
+        return None
+    return dest
+
+
+def cleanup_obsolete_cache(
+    keep_version: str | None = None,
+    current_version: str | None = None,
+    cache_dir: Path | None = None,
+) -> int:
+    """Remove obsolete cached installers, leftover .part files, and stale metadata."""
+    cdir = get_update_cache_dir(cache_dir)
+    meta = _read_cache_meta(cdir)
+    meta_ver = str(meta.get("version") or "") if meta else ""
+    meta_asset = str(meta.get("asset_name") or "") if meta else ""
+
+    keep_names: set[str] = set()
+    if keep_version:
+        keep_names.add(PENDING_UPDATED_NAME)
+        if meta_ver == keep_version and meta_asset:
+            keep_names.update({meta_asset, meta_asset + ".part", CACHE_META_NAME})
+        ver_prefix = f"WhiteSee-{keep_version}-"
+    elif current_version:
+        if meta_ver and parse_version(meta_ver) > parse_version(current_version) and meta_asset:
+            keep_names.update({meta_asset, meta_asset + ".part", CACHE_META_NAME})
+        ver_prefix = ""
+    else:
+        return 0
+
+    removed = 0
+    for entry in list(cdir.iterdir()):
+        name = entry.name
+        if name in keep_names:
+            continue
+        if keep_version and not meta and name.startswith(ver_prefix) and name.endswith(".part"):
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _valid_probe_bytes(data: bytes, is_setup: bool) -> bool:
+    if not data:
+        return False
+    head = data.lstrip()[:16].lower()
+    if head.startswith((b"<!doctype", b"<html")):
+        return False
+    return data.startswith(b"MZ") if is_setup else data.startswith(b"PK")
+
+
+def _parse_content_range_total(header_val: str) -> int:
+    if "/" not in (header_val or ""):
+        return 0
+    total_str = header_val.rsplit("/", 1)[-1].strip()
+    return int(total_str) if total_str.isdigit() else 0
+
+
+def _build_routes(url: str, expected_sha256: str) -> list[tuple[str, str]]:
+    """Build candidate download routes; public mirrors are enabled ONLY with authoritative SHA-256."""
+    routes: list[tuple[str, str]] = [("GitHub 直连", url)]
+    if _parse_sha256_digest(expected_sha256):
+        routes.extend((label, f"{prefix}{url}") for label, prefix in MIRROR_PREFIXES)
+    return routes
+
+
+def _probe_route(label: str, route_url: str, is_setup: bool, expected_size: int, timeout: float) -> tuple[str, str, int, bool]:
+    req = urllib.request.Request(
+        route_url,
+        headers={"User-Agent": "WhiteSee-Updater", "Range": "bytes=0-65535"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        if status not in (200, 206):
+            raise ValueError(f"HTTP {status}")
+        data = resp.read(65536)
+        if not _valid_probe_bytes(data, is_setup):
+            raise ValueError("invalid payload header")
+        accepts_range = status == 206 or "bytes" in (resp.headers.get("Accept-Ranges") or "").lower()
+        total = _parse_content_range_total(resp.headers.get("Content-Range") or "")
+        if total <= 0 and status == 200:
+            total = int(resp.headers.get("Content-Length") or 0)
+        if expected_size > 0 and total > 0 and total != expected_size:
+            raise ValueError("size mismatch")
+        return label, resp.geturl(), total, accepts_range
+
+
+def _probe_fastest_routes(
+    routes: list[tuple[str, str]],
+    is_setup: bool,
+    expected_size: int,
+    probe_timeout: float = 5.0,
+) -> list[tuple[str, str, int, bool]]:
+    """Race candidate routes concurrently without blocking on slow/hanging losers."""
+    if len(routes) <= 1:
+        label, u = routes[0]
+        return [(label, u, expected_size, True)]
+
+    winner: tuple[str, str, int, bool] | None = None
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=len(routes))
+    fut_map = {
+        ex.submit(_probe_route, label, u, is_setup, expected_size, probe_timeout): (label, u)
+        for label, u in routes
+    }
+    try:
+        for fut in concurrent.futures.as_completed(list(fut_map.keys()), timeout=probe_timeout + 1.0):
+            try:
+                res = fut.result()
+                winner = res
+                break
+            except Exception:
+                continue
+    except concurrent.futures.TimeoutError:
+        pass
+    finally:
+        # Critical: never block waiting for hanging mirrors to time out.
+        ex.shutdown(wait=False, cancel_futures=True)
+
+    ordered: list[tuple[str, str, int, bool]] = []
+    seen_labels: set[str] = set()
+    if winner is not None:
+        ordered.append(winner)
+        seen_labels.add(winner[0])
+    # Always append remaining routes as fallbacks, guaranteeing GitHub Direct is included.
+    for label, u in routes:
+        if label not in seen_labels:
+            ordered.append((label, u, expected_size, True))
+    return ordered
+
+
+def _download_parallel_ranges(
+    url: str,
+    tmp_path: Path,
+    total: int,
+    route_label: str,
+    progress_emit: Callable[[int, int, float, str], None],
+    cancel_check: Callable[[], bool] | None,
+    timeout: float,
+    workers: int = 4,
+    chunk_size: int = 2 * 1024 * 1024,
+) -> None:
+    q: queue.Queue[tuple[int, int]] = queue.Queue()
+    for start in range(0, total, chunk_size):
+        q.put((start, min(total - 1, start + chunk_size - 1)))
+
+    with open(tmp_path, "wb") as fp:
+        fp.truncate(total)
+
+    file_lock = threading.Lock()
+    prog_lock = threading.Lock()
+    stop_event = threading.Event()
+    errors: list[Exception] = []
+    state = {"done": 0, "last_emit": 0.0}
+    t0 = time.monotonic()
+
+    def _emit(force: bool = False) -> None:
+        now = time.monotonic()
+        with prog_lock:
+            done_now = state["done"]
+            if not force and (now - state["last_emit"]) < 0.12:
+                return
+            state["last_emit"] = now
+        speed = done_now / max(0.05, now - t0)
+        progress_emit(done_now, total, speed, route_label)
+
+    def _worker() -> None:
+        while not stop_event.is_set():
+            if cancel_check and cancel_check():
+                stop_event.set()
+                errors.append(RuntimeError("已取消下载"))
+                return
+            try:
+                start, end = q.get_nowait()
+            except queue.Empty:
+                return
+            expected_len = end - start + 1
+            last_err: Exception | None = None
+            for attempt in range(3):
+                if stop_event.is_set() or (cancel_check and cancel_check()):
+                    stop_event.set()
+                    return
+                written_here = 0
+                try:
+                    req = urllib.request.Request(
+                        url,
+                        headers={"User-Agent": "WhiteSee-Updater", "Range": f"bytes={start}-{end}"},
+                    )
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        if getattr(resp, "status", 0) != 206:
+                            raise ValueError(f"分片请求返回异常状态 HTTP {getattr(resp, 'status', 0)}")
+                        pos = start
+                        while True:
+                            if stop_event.is_set() or (cancel_check and cancel_check()):
+                                stop_event.set()
+                                errors.append(RuntimeError("已取消下载"))
+                                return
+                            block = resp.read(262144)
+                            if not block:
+                                break
+                            if written_here + len(block) > expected_len:
+                                raise ValueError("分片字节数超出预期")
+                            with file_lock:
+                                with open(tmp_path, "r+b") as wf:
+                                    wf.seek(pos)
+                                    wf.write(block)
+                            pos += len(block)
+                            written_here += len(block)
+                            with prog_lock:
+                                state["done"] += len(block)
+                            _emit(False)
+                    if written_here != expected_len:
+                        raise ValueError(f"分片不完整 ({written_here}/{expected_len})")
+                    last_err = None
+                    break
+                except Exception as exc:
+                    if written_here:
+                        with prog_lock:
+                            state["done"] = max(0, state["done"] - written_here)
+                    last_err = exc
+                    if attempt < 2:
+                        time.sleep(0.35 * (attempt + 1))
+            if last_err is not None:
+                stop_event.set()
+                errors.append(last_err)
+                return
+
+    threads = [threading.Thread(target=_worker, daemon=True) for _ in range(min(workers, max(1, (total + chunk_size - 1) // chunk_size)))]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    if cancel_check and cancel_check():
+        raise RuntimeError("已取消下载")
+    if errors:
+        raise errors[0]
+    _emit(True)
+
+
+def _download_single_stream(
+    url: str,
+    tmp_path: Path,
+    expected_size: int,
+    route_label: str,
+    progress_emit: Callable[[int, int, float, str], None],
+    cancel_check: Callable[[], bool] | None,
+    timeout: float,
+) -> None:
+    existing = tmp_path.stat().st_size if tmp_path.exists() else 0
+    if expected_size > 0 and existing >= expected_size:
+        existing = 0
+    headers = {"User-Agent": "WhiteSee-Updater"}
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+    req = urllib.request.Request(url, headers=headers)
+    t0 = time.monotonic()
+    last_emit = 0.0
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        resuming = existing > 0 and status == 206
+        if not resuming:
+            existing = 0
+        total = expected_size
+        if status == 206:
+            cr_total = _parse_content_range_total(resp.headers.get("Content-Range") or "")
+            if cr_total > 0:
+                total = cr_total
+        elif status == 200:
+            cl = int(resp.headers.get("Content-Length") or 0)
+            if cl > 0:
+                total = cl
+        mode = "ab" if resuming else "wb"
+        done = existing
+        session_bytes = 0
+        with open(tmp_path, mode) as fp:
+            while True:
+                if cancel_check and cancel_check():
+                    raise RuntimeError("已取消下载")
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                fp.write(chunk)
+                done += len(chunk)
+                session_bytes += len(chunk)
+                now = time.monotonic()
+                if (now - last_emit) >= 0.12:
+                    last_emit = now
+                    speed = session_bytes / max(0.05, now - t0)
+                    progress_emit(done, total, speed, route_label)
+        speed = session_bytes / max(0.05, time.monotonic() - t0)
+        progress_emit(done, total, speed, route_label)
 
 
 def download_file(
@@ -209,33 +653,152 @@ def download_file(
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     timeout: float = 30.0,
+    *,
+    expected_size: int = 0,
+    expected_sha256: str = "",
+    is_setup: bool = True,
+    speed_cb: Callable[[int, int, float, str], None] | None = None,
+    status_cb: Callable[[str], None] | None = None,
+    route_candidates: list[tuple[str, str]] | None = None,
 ) -> Path:
-    """Stream download `url` to `dest` with optional byte progress & cancellation."""
+    """Download `url` to `dest` using route racing + 4-way parallel Range chunks with strict SHA-256 verification."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "WhiteSee-Updater"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as fp:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        while True:
+    exp_sha = _parse_sha256_digest(expected_sha256)
+
+    def _emit(done: int, total: int, speed: float, route_label: str) -> None:
+        if speed_cb:
+            speed_cb(done, total, speed, route_label)
+        elif progress_cb:
+            progress_cb(done, total)
+
+    routes = route_candidates if route_candidates is not None else _build_routes(url, exp_sha)
+    if len(routes) > 1 and status_cb:
+        status_cb("正在优选最快的 GitHub 下载通道…")
+    ordered_routes = _probe_fastest_routes(routes, is_setup=is_setup, expected_size=expected_size)
+
+    last_err: Exception | None = None
+    for idx, (route_label, route_url, probed_total, accepts_range) in enumerate(ordered_routes):
+        if cancel_check and cancel_check():
+            raise RuntimeError("已取消下载")
+        total = expected_size if expected_size > 0 else probed_total
+        if status_cb:
+            status_cb(f"正在通过「{route_label}」高速下载…")
+        try:
+            use_parallel = accepts_range and total >= 1_048_576
+            if use_parallel:
+                try:
+                    _download_parallel_ranges(
+                        route_url,
+                        tmp_path,
+                        total,
+                        route_label,
+                        _emit,
+                        cancel_check,
+                        timeout=timeout,
+                    )
+                except Exception as par_exc:
+                    if cancel_check and cancel_check():
+                        raise
+                    tmp_path.unlink(missing_ok=True)
+                    _download_single_stream(
+                        route_url,
+                        tmp_path,
+                        total,
+                        route_label,
+                        _emit,
+                        cancel_check,
+                        timeout=timeout,
+                    )
+                    if status_cb and par_exc:
+                        status_cb(f"已切换单连接通过「{route_label}」完成校验…")
+            else:
+                _download_single_stream(
+                    route_url,
+                    tmp_path,
+                    total,
+                    route_label,
+                    _emit,
+                    cancel_check,
+                    timeout=timeout,
+                )
+
+            actual_size = tmp_path.stat().st_size
+            if expected_size > 0 and actual_size != expected_size:
+                raise ValueError(f"文件大小不匹配 ({actual_size}/{expected_size})")
+            if not _verify_package_header(tmp_path, is_setup):
+                raise ValueError("安装包文件头校验失败")
+            if exp_sha:
+                actual_sha = compute_file_sha256(tmp_path)
+                if actual_sha != exp_sha:
+                    raise ValueError("SHA-256 完整性校验失败")
+
+            os.replace(tmp_path, dest)
+            return dest
+        except Exception as exc:
+            last_err = exc
             if cancel_check and cancel_check():
-                raise RuntimeError("已取消下载")
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            fp.write(chunk)
-            done += len(chunk)
-            if progress_cb:
-                progress_cb(done, total)
-    os.replace(tmp_path, dest)
-    return dest
+                raise
+            # Discard corrupt/incompatible partial file before switching to another route.
+            tmp_path.unlink(missing_ok=True)
+            if idx + 1 < len(ordered_routes) and status_cb:
+                status_cb(f"「{route_label}」不可用或校验失败，正在自动切换备用通道…")
+
+    raise RuntimeError(f"所有下载通道均失败：{last_err}")
 
 
-def get_update_temp_dir() -> Path:
-    """Return a clean temporary staging folder inside system %TEMP%."""
-    d = Path(tempfile.gettempdir()) / "WhiteSeeUpdate"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+def obtain_update_package(
+    info: UpdateInfo,
+    progress_cb: Callable[[int, int, float, str], None] | None = None,
+    status_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    cache_dir: Path | None = None,
+    route_candidates: list[tuple[str, str]] | None = None,
+    timeout: float = 30.0,
+) -> tuple[Path, bool, bool]:
+    """Clean old versions, reuse verified cached package when matching, or download fast & cache.
+
+    Returns: (package_path, is_setup, from_cache).
+    """
+    url, is_setup, expected_size, expected_sha256 = preferred_download_asset(info)
+    asset_name = url.rsplit("/", 1)[-1]
+    cdir = get_update_cache_dir(cache_dir)
+
+    cleanup_obsolete_cache(keep_version=info.version, cache_dir=cdir)
+
+    cached = find_cached_package(
+        info.version,
+        asset_name,
+        is_setup,
+        expected_size=expected_size,
+        expected_sha256=expected_sha256,
+        cache_dir=cdir,
+    )
+    if cached is not None:
+        sz = cached.stat().st_size
+        if status_cb:
+            status_cb("已命中本地缓存安装包，无需重新下载")
+        if progress_cb:
+            progress_cb(sz, sz, 0.0, "本地缓存")
+        return cached, is_setup, True
+
+    dest = cdir / asset_name
+    out = download_file(
+        url,
+        dest,
+        cancel_check=cancel_check,
+        timeout=timeout,
+        expected_size=expected_size,
+        expected_sha256=expected_sha256,
+        is_setup=is_setup,
+        speed_cb=progress_cb,
+        status_cb=status_cb,
+        route_candidates=route_candidates,
+    )
+    final_size = out.stat().st_size
+    final_sha = _parse_sha256_digest(expected_sha256) or compute_file_sha256(out)
+    _write_cache_meta(cdir, info.version, asset_name, final_size, final_sha)
+    return out, is_setup, False
 
 
 def _ps_single_quote(value: str) -> str:
@@ -244,8 +807,6 @@ def _ps_single_quote(value: str) -> str:
 
 def prepare_portable_extract(zip_path: Path) -> Path:
     """Extract portable zip archive into staging dir and return root directory containing WhiteSee.exe."""
-    import shutil
-
     stage = get_update_temp_dir() / "extracted"
     if stage.exists():
         shutil.rmtree(stage, ignore_errors=True)
@@ -287,27 +848,68 @@ def _spawn_detached_ps1(ps1_path: Path) -> None:
     )
 
 
+def mark_pending_update_version(version: str, cache_dir: Path | None = None) -> None:
+    """Persist target version flag so the relaunched upgraded app always shows the new version popup."""
+    ver = str(version or "").strip().lstrip("vV")
+    if not ver:
+        return
+    cdir = get_update_cache_dir(cache_dir)
+    flag_path = cdir / PENDING_UPDATED_NAME
+    tmp = cdir / (PENDING_UPDATED_NAME + ".tmp")
+    tmp.write_text(json.dumps({"version": ver}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, flag_path)
+
+
+def consume_pending_update_version(current_version: str, cache_dir: Path | None = None) -> bool:
+    """Consume pending update flag; return True once when running the newly upgraded version."""
+    cdir = get_update_cache_dir(cache_dir)
+    flag_path = cdir / PENDING_UPDATED_NAME
+    if not flag_path.is_file():
+        return False
+    try:
+        data = json.loads(flag_path.read_text(encoding="utf-8"))
+        pending_ver = str(data.get("version") or "").strip().lstrip("vV")
+    except Exception:
+        pending_ver = ""
+    try:
+        flag_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if not pending_ver:
+        return False
+    return parse_version(current_version) >= parse_version(pending_ver)
+
+
 def launch_update_install(
     downloaded_path: Path,
     is_setup: bool,
     prepared_dir: Path | None = None,
+    target_version: str = "",
 ) -> tuple[bool, str]:
-    """Apply downloaded update cleanly in background (Setup silent install OR Portable robocopy swap + relaunch)."""
+    """Apply downloaded update cleanly; preserve cached installer if install is interrupted or cancelled."""
     if sys.platform != "win32":
         return False, "仅支持 Windows 自动安装"
 
+    if target_version:
+        try:
+            mark_pending_update_version(target_version, cache_dir=downloaded_path.parent)
+        except Exception:
+            pass
+
     stage_base = get_update_temp_dir()
+    cache_meta = downloaded_path.parent / CACHE_META_NAME
     pid = os.getpid()
 
     if is_setup:
         if not getattr(sys, "frozen", False):
             flags = 0x00000008 | 0x00000200
             subprocess.Popen([str(downloaded_path)], creationflags=flags, close_fds=True)
-            return False, "开发模式已为您启动安装向导"
+            return False, "开发模式已为您启动安装向导（安装包已缓存在本地）"
 
         exe_path = Path(sys.executable).resolve()
         ps1_path = stage_base / "apply_setup_update.ps1"
         setup_q = _ps_single_quote(str(downloaded_path))
+        meta_q = _ps_single_quote(str(cache_meta))
         exe_q = _ps_single_quote(str(exe_path))
         stage_q = _ps_single_quote(str(stage_base))
         ps_script = (
@@ -321,7 +923,9 @@ def launch_update_install(
             "    $code = -1\r\n"
             "}\r\n"
             "if ($code -eq 0) {\r\n"
-            f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} }}\r\n"
+            f"    Remove-Item -Path {setup_q} -Force -ErrorAction SilentlyContinue\r\n"
+            f"    Remove-Item -Path {meta_q} -Force -ErrorAction SilentlyContinue\r\n"
+            f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} -ArgumentList '--just-updated' }}\r\n"
             f"    Remove-Item -Path {stage_q} -Recurse -Force -ErrorAction SilentlyContinue\r\n"
             "} else {\r\n"
             f"    Start-Process -FilePath {setup_q}\r\n"
@@ -343,6 +947,8 @@ def launch_update_install(
     src_q = _ps_single_quote(str(src_root))
     dst_q = _ps_single_quote(str(app_dir))
     exe_q = _ps_single_quote(str(exe_path))
+    zip_q = _ps_single_quote(str(downloaded_path))
+    meta_q = _ps_single_quote(str(cache_meta))
     stage_q = _ps_single_quote(str(stage_base))
     ps_script = (
         f"Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue\r\n"
@@ -350,10 +956,12 @@ def launch_update_install(
         f"& robocopy {src_q} {dst_q} /E /R:6 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n"
         "$rc = $LASTEXITCODE\r\n"
         "if ($rc -lt 8) {\r\n"
-        f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} }}\r\n"
+        f"    Remove-Item -Path {zip_q} -Force -ErrorAction SilentlyContinue\r\n"
+        f"    Remove-Item -Path {meta_q} -Force -ErrorAction SilentlyContinue\r\n"
+        f"    if (Test-Path {exe_q}) {{ Start-Process -FilePath {exe_q} -ArgumentList '--just-updated' }}\r\n"
         f"    Remove-Item -Path {stage_q} -Recurse -Force -ErrorAction SilentlyContinue\r\n"
         "} else {\r\n"
-        f"    Start-Process explorer.exe -ArgumentList ('/select,' + {_ps_single_quote(str(downloaded_path))})\r\n"
+        f"    Start-Process explorer.exe -ArgumentList ('/select,' + {zip_q})\r\n"
         "}\r\n"
     )
     ps1_path.write_text(ps_script, encoding="utf-8-sig")

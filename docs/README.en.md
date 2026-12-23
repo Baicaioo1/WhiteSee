@@ -10,8 +10,8 @@
 
 [简体中文](../README.md) | **English (Current)**
 
-[![Version](https://img.shields.io/badge/version-v1.11.16-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
-[![Build](https://img.shields.io/badge/build-38-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
+[![Version](https://img.shields.io/badge/version-v1.11.17-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-39-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#download)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#supported-formats)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-zero-copy-benchmark)
@@ -49,7 +49,7 @@
     <tr>
       <th align="left">Platform</th>
       <th align="left">Requirements</th>
-      <th align="left">Direct Download (latest v1.11.16)</th>
+      <th align="left">Direct Download (latest v1.11.17)</th>
     </tr>
   </thead>
   <tbody>
@@ -57,16 +57,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.16/WhiteSee-1.11.16-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.17/WhiteSee-1.11.17-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -81,13 +81,18 @@
 
 ## What's New
 
-### v1.11.16 (Current · Build 38)
+### v1.11.17 (Current · Build 39)
 
-- **Fixed macOS Floating Inspector Centering & Click-Snap Bug**: Fixed a SwiftUI layout collapse in `floatingControls` where auto-hiding the top/bottom bars shrank the `ZStack` to inspector width (~290pt) and centered it via `.frame`'s default alignment. Locked the `VStack` to full width, anchored the frame to `.topTrailing`, pinned `topInset` beneath the top-bar slot, refined right-edge hover priority in `BarReveal.track`, and added regression tests in `ViewerInteractionTest`.
-- **Windows Audit & Dual-Platform Version Sync**: Verified Windows `InfoPanel` uses explicit right-edge geometry anchoring with no equivalent bug, and synced both platforms to `v1.11.16`.
+- **Persistent Update Cache & Automatic Cleanup**: Verified update packages are cached persistently across interrupted installs (reused with zero re-download for the same version), and obsolete installers are purged automatically when a newer version is found or after upgrading.
+- **Faster GitHub Downloads with SHA-256 Zero-Trust Verification**: Parses official GitHub API asset `size` and `sha256` digests, races direct GitHub against public acceleration mirrors, and downloads via 4-way parallel HTTP Range chunks with automatic failover back to direct GitHub.
+- **Fixed macOS Admin-Install Deadlock & Finder Fallback**: Detached `osascript` helper stdio with `nohup`, prefers elevated atomic app swap (transferring ownership to the current user for future passwordless updates), and explicitly invokes `Installer.app` on fallback.
+- **Post-Update Version Popup on Both Platforms**: Relaunched upgraded apps bring themselves to the foreground and display the new version and release notes.
 
 <details>
 <summary>View previous 5 releases (full history in CHANGELOG.md)</summary>
+
+#### v1.11.16
+- Fixed macOS floating inspector centering/click-snap bug on auto-hide and synced both platforms to `v1.11.16`.
 
 #### v1.11.15
 - Upgraded Windows video playback to `QVideoWidget` + D3D11 `QRhi` zero-copy hardware presentation (full-rate 4K 59.94fps H.264 with canvas fallback on transform/capture) and dynamic non-overlapping control bars with topmost translucent `ToastHUD` / `VideoPreviewPopup`.
@@ -266,7 +271,7 @@ python -m venv .venv
 ```sh
 python scripts/sync_readme.py
 python scripts/sync_readme.py --check
-git tag v1.11.16 && git push origin v1.11.16
+git tag v1.11.17 && git push origin v1.11.17
 ```
 
 </details>
