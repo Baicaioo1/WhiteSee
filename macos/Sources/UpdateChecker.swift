@@ -60,9 +60,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 双端缩略图栏快速点击不再自动位移错选：直接点击缩略图时保持滚动条原地不动（方向键等外部切图仍自动居中跟随），并禁用 Windows 列表自动滚动与按压拖动偏移。
-    • 双端缩略图悬停/选中边框重构为纯线条 + 柔和外发光：Windows 移除导致四角图案遮挡的 QSS 边框，改用自绘圆角代理并将边框绘制在缩略图顶层；macOS 同步补充连续圆角纯线条与柔和外发光悬停动画。
-    • 提升 Windows 图片信息等浮层毛玻璃模糊背景分辨率：由原先 ~9% 二次缩小改为最高 768px 真实高斯模糊（PIL GaussianBlur），消除色块感。
+    • 彻底解决 macOS 设置页面阻断更新重启的问题：将「设置」从窗口模态 Sheet 重构为原生独立非模态 NSWindow，不再附着主窗口或拦截退出；同步实现 applicationShouldTerminate 返回 .terminateNow，并在重启前统一关闭设置窗口与其它非更新窗口。
+    • 新增 SelfTest 回归校验：验证设置窗口独立非模态属性（sheetParent == nil）、更新清理与系统退出回调均正常关闭设置窗口并允许立即重启。
+    • 延续双端缩略图快点零位移、纯线条柔和外发光边框及 Windows 768px 高分辨率高斯模糊背景优化。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -128,7 +128,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.20"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.21"
     }
 
     func presentWindow() {
@@ -850,6 +850,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     @MainActor static func dismissBlockingModalsForTermination() {
+        AppCoordinator.shared.closeSettingsWindow()
         for vc in AppCoordinator.shared.viewers {
             vc.model.showSettings = false
             vc.model.showExport = false
@@ -876,9 +877,15 @@ final class UpdateChecker: ObservableObject {
     private func terminateForUpdate() {
         UserDefaults.standard.synchronize()
         Self.dismissBlockingModalsForTermination()
+        AppCoordinator.shared.closeSettingsWindow()
+        let keepWinNumber = updateWindow?.windowNumber
         // Wait briefly for attached SwiftUI sheets to tear down so AppKit won't cancel NSApp.terminate.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             Self.dismissBlockingModalsForTermination()
+            AppCoordinator.shared.closeSettingsWindow()
+            for win in NSApp.windows where win.windowNumber != keepWinNumber {
+                win.orderOut(nil)
+            }
             NSApp.terminate(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 exit(0)

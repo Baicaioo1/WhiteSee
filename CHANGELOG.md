@@ -1,5 +1,13 @@
 # WhiteSee 更新日志
 
+## v1.11.21
+- **彻底解决 macOS 设置页面阻断更新重启的问题**：
+  - 将 macOS「设置」从窗口模态 SwiftUI `.sheet(isPresented: $model.showSettings)` 重构为原生独立非模态 `NSWindow`（由 `AppCoordinator.showSettings(for:)` 与 `closeSettingsWindow()` 统一管理并实时同步深浅主题），彻底消除退出时主窗口被附加 sheet 拦截及关闭动画超时的问题。
+  - 在 `AppCoordinator` 实现 `applicationShouldTerminate(_:)`（关闭设置窗口、隐藏引导窗、清理残留模态并返回 `.terminateNow`），同步强化 `UpdateChecker.terminateForUpdate()` 在重启前关闭设置窗口并隐藏其它非更新窗口。
+  - 调整 `ViewerModel.focusCanvas()`，主窗口聚焦时即便独立设置窗口同时打开也能正常使用方向键切图；清理 `SettingsView` 遗留版本回退值。
+  - 在 `SelfTest` 新增回归测试验证设置窗口为非模态独立窗口（`sheetParent == nil`）、更新清理与 `applicationShouldTerminate` 均正常关闭设置窗口。
+- **双端版本同步**：同步 Windows 端至 `v1.11.21` 保持双端版本号与热更新元数据一致。
+
 ## v1.11.20
 - **修复双端缩略图栏快速点击时自动位移错选**：
   - **Windows**：为 `FilmstripBar` 禁用 `autoScroll` 并启用像素级滚动；新增 `row_clicked` 接管鼠标左键按压与双击事件并锁定水平滚动条位置，直接点击缩略图时保持视图原地不动（不再因 `PositionAtCenter` 导致下一击误点其它图片）；键盘方向键等外部切图仍自动居中跟随。

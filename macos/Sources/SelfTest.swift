@@ -310,6 +310,21 @@ enum SelfTest {
                     "Direct update script escalates exit signals and logs output"
                 )
 
+                defer { AppCoordinator.shared.closeSettingsWindow() }
+                AppCoordinator.shared.showSettings(for: folderModel, activate: false)
+                guard let sw = AppCoordinator.shared.settingsWindow else {
+                    throw ViewerError.message("Settings window was not created")
+                }
+                try check(sw.isVisible && sw.sheetParent == nil && folderModel.showSettings,
+                          "Settings opens as an independent non-modal window (never a blocking sheet)")
+                UpdateChecker.dismissBlockingModalsForTermination()
+                try check(!sw.isVisible && !folderModel.showSettings,
+                          "Update termination dismissal closes the Settings window cleanly")
+                AppCoordinator.shared.showSettings(for: folderModel, activate: false)
+                let termReply = AppCoordinator.shared.applicationShouldTerminate(NSApp)
+                try check(termReply == .terminateNow && !sw.isVisible,
+                          "applicationShouldTerminate closes Settings and allows immediate restart")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)
