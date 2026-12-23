@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from .overlays import IconButton
-from .theme import get_icon, paint_frosted_panel
+from .theme import SmoothButton, get_icon, paint_frosted_panel
 
 
 def _fmt_ms(ms: int) -> str:
@@ -542,9 +542,20 @@ class VideoControlBar(QWidget):
         lay.setContentsMargins(11, 5, 11, 5)
         lay.setSpacing(4)
 
-        self.btn_live = QPushButton("LIVE")
-        self.btn_live.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_live.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_live = SmoothButton(
+            "LIVE",
+            radius=7.0,
+            bg=QColor(245, 158, 11, 38),
+            hover_bg=QColor(245, 158, 11, 70),
+            pressed_bg=QColor(245, 158, 11, 100),
+            border=QColor(245, 158, 11, 135),
+            text_color=QColor("#FCD34D"),
+            hover_text_color=QColor("#FEF3C7"),
+            font_size=11,
+            font_weight=QFont.Weight.Bold,
+            pad_x=9,
+            pad_y=3,
+        )
         self.btn_live.setToolTip("播放 / 切换实况动态画面 (Space)")
         self.btn_live.setFixedHeight(26)
         self.btn_live.clicked.connect(self.live_toggled.emit)
@@ -593,22 +604,23 @@ class VideoControlBar(QWidget):
         self.volume_slider.volume_changed.connect(self.volume_changed.emit)
         lay.addWidget(self.volume_slider)
 
-        self.btn_capture = QPushButton(" 截帧")
+        self.btn_capture = SmoothButton(
+            "截帧",
+            radius=8.0,
+            bg=QColor(10, 132, 255, 210),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=11,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=10,
+            pad_y=3,
+            icon_gap=5,
+        )
         self._refresh_capture_btn()
-        self.btn_capture.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_capture.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_capture.setToolTip("截取当前画面帧（左键直接保存 PNG，右键选复制/贴图）")
         self.btn_capture.setFixedHeight(28)
-        self.btn_capture.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(10, 132, 255, 200);
-                border: none; border-radius: 8px;
-                padding: 0 10px; color: #FFF; font-size: 11px; font-weight: 600;
-            }
-            QPushButton:hover { background: #1E90FF; }
-            """
-        )
         self.btn_capture.clicked.connect(lambda: self.capture_frame_requested.emit("save"))
         self.btn_capture.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_capture.customContextMenuRequested.connect(self._show_capture_menu)
@@ -688,25 +700,23 @@ class VideoControlBar(QWidget):
 
     @staticmethod
     def _step_btn(label: str, tip: str, cb) -> QPushButton:
-        b = QPushButton(label)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b = SmoothButton(
+            label,
+            radius=7.0,
+            bg=QColor(255, 255, 255, 16),
+            hover_bg=QColor(255, 255, 255, 36),
+            pressed_bg=QColor(255, 255, 255, 50),
+            border=QColor(255, 255, 255, 26),
+            hover_border=QColor(255, 255, 255, 44),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=11,
+            font_weight=QFont.Weight.Medium,
+            pad_x=7,
+            pad_y=3,
+        )
         b.setToolTip(tip)
         b.setFixedHeight(26)
-        b.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(255, 255, 255, 16);
-                border: 1px solid rgba(255, 255, 255, 24);
-                border-radius: 7px;
-                padding: 0 7px;
-                color: #E2E8F0;
-                font-size: 11px;
-                font-weight: 500;
-            }
-            QPushButton:hover { background: rgba(255, 255, 255, 34); color: #FFF; }
-            """
-        )
         b.clicked.connect(cb)
         return b
 
@@ -751,12 +761,22 @@ class VideoControlBar(QWidget):
     def set_live_state(self, is_live: bool, active: bool) -> None:
         self.btn_live.setVisible(is_live)
         if active:
-            self.btn_live.setStyleSheet(
-                "QPushButton { background: #F59E0B; border: none; border-radius: 7px; padding: 0 9px; color: #111; font-size: 11px; font-weight: 700; }"
+            self.btn_live.set_palette(
+                bg=QColor("#F59E0B"),
+                hover_bg=QColor("#FBBF24"),
+                pressed_bg=QColor("#D97706"),
+                border=None,
+                text_color=QColor("#111111"),
+                hover_text_color=QColor("#111111"),
             )
         else:
-            self.btn_live.setStyleSheet(
-                "QPushButton { background: rgba(245, 158, 11, 36); border: 1px solid rgba(245, 158, 11, 130); border-radius: 7px; padding: 0 9px; color: #FCD34D; font-size: 11px; font-weight: 700; }"
+            self.btn_live.set_palette(
+                bg=QColor(245, 158, 11, 38),
+                hover_bg=QColor(245, 158, 11, 70),
+                pressed_bg=QColor(245, 158, 11, 100),
+                border=QColor(245, 158, 11, 135),
+                text_color=QColor("#FCD34D"),
+                hover_text_color=QColor("#FEF3C7"),
             )
 
     def set_playing(self, playing: bool) -> None:

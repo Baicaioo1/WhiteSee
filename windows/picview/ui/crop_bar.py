@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIntValidator, QPainter
+from PySide6.QtGui import QColor, QFont, QIntValidator, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.crop_engine import CROP_ASPECT_PRESETS
-from .theme import get_icon, paint_frosted_panel
+from .theme import SmoothButton, get_icon, paint_frosted_panel
 
 
 class CropControlBar(QWidget):
@@ -93,16 +93,18 @@ class CropControlBar(QWidget):
         btn_cancel.clicked.connect(self.cancel_clicked.emit)
         r1.addWidget(btn_cancel)
 
-        btn_apply = QPushButton(" 应用裁剪 (Enter)")
-        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_apply.setStyleSheet(
-            """
-            QPushButton {
-                background: #0A84FF; color: #FFFFFF; border: none; border-radius: 8px;
-                padding: 5px 14px; font-size: 12px; font-weight: 600;
-            }
-            QPushButton:hover { background: #1E90FF; }
-            """
+        btn_apply = SmoothButton(
+            "应用裁剪 (Enter)",
+            radius=8.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=14,
+            pad_y=5,
         )
         btn_apply.clicked.connect(self.apply_clicked.emit)
         r1.addWidget(btn_apply)
@@ -120,16 +122,20 @@ class CropControlBar(QWidget):
         self.cmb_aspect.currentIndexChanged.connect(self._on_aspect_changed)
         r2.addWidget(self.cmb_aspect)
 
-        self.btn_swap = QPushButton()
+        self.btn_swap = SmoothButton(
+            "",
+            radius=7.0,
+            bg=QColor(255, 255, 255, 16),
+            hover_bg=QColor(255, 255, 255, 30),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            pad_x=0,
+            pad_y=0,
+        )
         self.btn_swap.setIcon(get_icon("swap", "#E2E8F0", 15))
         self.btn_swap.setIconSize(QSize(15, 15))
         self.btn_swap.setFixedSize(28, 28)
         self.btn_swap.setToolTip("切换横竖比例")
-        self.btn_swap.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_swap.setStyleSheet(
-            "QPushButton { background: rgba(255,255,255,16); border: 1px solid rgba(255,255,255,22); border-radius: 7px; }"
-            "QPushButton:hover { background: rgba(255,255,255,28); }"
-        )
         self.btn_swap.clicked.connect(self.swap_orientation_clicked.emit)
         r2.addWidget(self.btn_swap)
 
@@ -176,20 +182,24 @@ class CropControlBar(QWidget):
 
         r2.addStretch(1)
 
-        btn_trim = QPushButton(" 去透明边")
+        btn_trim = SmoothButton(
+            "去透明边",
+            radius=7.0,
+            bg=QColor(10, 132, 255, 28),
+            hover_bg=QColor(10, 132, 255, 65),
+            pressed_bg=QColor(10, 132, 255, 92),
+            border=QColor(10, 132, 255, 76),
+            hover_border=QColor(10, 132, 255, 118),
+            text_color=QColor("#BFDBFE"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Medium,
+            pad_x=10,
+            pad_y=4,
+            icon_gap=5,
+        )
         btn_trim.setIcon(get_icon("trim", "#93C5FD", 15))
         btn_trim.setToolTip("去除外围完全透明空白，保留极淡半透明阴影")
-        btn_trim.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_trim.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(10, 132, 255, 28); color: #BFDBFE;
-                border: 1px solid rgba(10, 132, 255, 72); border-radius: 7px;
-                padding: 4px 10px; font-size: 12px; font-weight: 500;
-            }
-            QPushButton:hover { background: rgba(10, 132, 255, 65); color: #FFFFFF; }
-            """
-        )
         btn_trim.clicked.connect(self._on_trim)
         r2.addWidget(btn_trim)
 
@@ -221,19 +231,20 @@ class CropControlBar(QWidget):
 
     @staticmethod
     def _sec_btn(txt: str) -> QPushButton:
-        b = QPushButton(txt)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
-        b.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(255, 255, 255, 15); color: #E2E8F0;
-                border: 1px solid rgba(255, 255, 255, 22); border-radius: 7px;
-                padding: 4px 10px; font-size: 12px;
-            }
-            QPushButton:hover { background: rgba(255, 255, 255, 28); }
-            """
+        return SmoothButton(
+            txt,
+            radius=7.0,
+            bg=QColor(255, 255, 255, 16),
+            hover_bg=QColor(255, 255, 255, 30),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=10,
+            pad_y=4,
         )
-        return b
 
     def update_crop_readout(self, w: int, h: int) -> None:
         self.lbl_pixels.setText(f"{w} × {h} px")

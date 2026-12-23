@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPainter
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -35,7 +35,7 @@ from ..core.updater import (
     prepare_portable_extract,
 )
 from ..core.win_integration import apply_windows_dwm_style
-from .theme import get_app_icon
+from .theme import SmoothButton, get_app_icon
 
 LATEST_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
@@ -221,31 +221,41 @@ class UpdateDialog(QDialog):
         # Footer action buttons
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        self.btn_ignore = QPushButton("忽略此版本")
-        self.btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ignore.setStyleSheet(self._sec_qss())
-        self.btn_ignore.clicked.connect(self._on_ignore)
+        def _sec_btn(label: str, cb) -> SmoothButton:
+            b = SmoothButton(
+                label,
+                radius=8.0,
+                bg=QColor(255, 255, 255, 15),
+                hover_bg=QColor(255, 255, 255, 28),
+                pressed_bg=QColor(255, 255, 255, 40),
+                border=QColor(255, 255, 255, 24),
+                text_color=QColor("#E2E8F0"),
+                hover_text_color=QColor("#FFFFFF"),
+                font_size=12,
+                font_weight=QFont.Weight.Normal,
+                pad_x=11,
+                pad_y=6,
+            )
+            b.clicked.connect(cb)
+            return b
 
-        self.btn_recheck = QPushButton("重新检查")
-        self.btn_recheck.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_recheck.setStyleSheet(self._sec_qss())
-        self.btn_recheck.clicked.connect(self._start_check)
+        self.btn_ignore = _sec_btn("忽略此版本", self._on_ignore)
+        self.btn_recheck = _sec_btn("重新检查", self._start_check)
+        self.btn_web = _sec_btn("打开发布页", self._open_release_page)
+        self.btn_close = _sec_btn("关闭", self._on_cancel)
 
-        self.btn_web = QPushButton("打开发布页")
-        self.btn_web.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_web.setStyleSheet(self._sec_qss())
-        self.btn_web.clicked.connect(self._open_release_page)
-
-        self.btn_close = QPushButton("关闭")
-        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_close.setStyleSheet(self._sec_qss())
-        self.btn_close.clicked.connect(self._on_cancel)
-
-        self.btn_update = QPushButton("立即更新并重启")
-        self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_update.setStyleSheet(
-            "QPushButton { background: #0A84FF; border: none; border-radius: 8px; padding: 7px 14px; color: #FFF; font-size: 12px; font-weight: 600; }"
-            "QPushButton:hover { background: #1E90FF; }"
+        self.btn_update = SmoothButton(
+            "立即更新并重启",
+            radius=8.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=14,
+            pad_y=6,
         )
         self.btn_update.clicked.connect(self._start_download)
 

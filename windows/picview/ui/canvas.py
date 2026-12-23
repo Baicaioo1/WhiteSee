@@ -31,7 +31,8 @@ from ..core.crop_engine import (
     trim_transparent_bounds,
 )
 from ..core.ocr_engine import OcrLineBox
-from .theme import get_app_icon, get_icon, paint_frosted_panel
+from PySide6.QtGui import QColor, QFont
+from .theme import SmoothButton, get_app_icon, get_icon, paint_frosted_panel
 
 
 class _GlassWelcomeCard(QWidget):
@@ -95,27 +96,23 @@ class EmptyWelcomeWidget(QWidget):
         open_row.setContentsMargins(0, 12, 0, 2)
         open_row.addStretch(1)
 
-        btn_open = QPushButton(" 打开图片")
+        btn_open = SmoothButton(
+            "打开图片",
+            radius=10.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=14,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=24,
+            pad_y=10,
+            icon_gap=7,
+        )
         btn_open.setIcon(get_icon("image", "#FFFFFF", 17))
         btn_open.setIconSize(QSize(17, 17))
-        btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_open.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_open.setMinimumWidth(216)
-        btn_open.setStyleSheet(
-            """
-            QPushButton {
-                background: #0A84FF;
-                color: #FFFFFF;
-                border: none;
-                border-radius: 10px;
-                padding: 10px 26px;
-                font-size: 14px;
-                font-weight: 600;
-            }
-            QPushButton:hover { background: #1E90FF; }
-            QPushButton:pressed { background: #0070E0; }
-            """
-        )
         btn_open.clicked.connect(self.open_file_clicked.emit)
         open_row.addWidget(btn_open)
         open_row.addStretch(1)
@@ -126,46 +123,44 @@ class EmptyWelcomeWidget(QWidget):
         sub_row.setContentsMargins(0, 6, 0, 4)
         sub_row.addStretch(1)
 
-        btn_folder = QPushButton(" 打开文件夹")
+        btn_folder = SmoothButton(
+            "打开文件夹",
+            radius=8.0,
+            bg=QColor(255, 255, 255, 16),
+            hover_bg=QColor(255, 255, 255, 28),
+            pressed_bg=QColor(255, 255, 255, 40),
+            border=QColor(255, 255, 255, 24),
+            hover_border=QColor(255, 255, 255, 42),
+            text_color=QColor(226, 232, 240, 225),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Medium,
+            pad_x=13,
+            pad_y=6,
+            icon_gap=6,
+        )
         btn_folder.setIcon(get_icon("folder", "#CBD5E1", 14))
         btn_folder.setIconSize(QSize(14, 14))
-        btn_folder.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_folder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn_folder.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(255, 255, 255, 14);
-                color: rgba(226, 232, 240, 215);
-                border: 1px solid rgba(255, 255, 255, 22);
-                border-radius: 8px;
-                padding: 6px 13px;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            QPushButton:hover { background: rgba(255, 255, 255, 26); color: #FFFFFF; }
-            """
-        )
         btn_folder.clicked.connect(self.open_folder_clicked.emit)
 
-        btn_assoc = QPushButton(" 关联图片格式 / 设为系统默认")
+        btn_assoc = SmoothButton(
+            "关联图片格式 / 设为系统默认",
+            radius=8.0,
+            bg=QColor(10, 132, 255, 20),
+            hover_bg=QColor(10, 132, 255, 52),
+            pressed_bg=QColor(10, 132, 255, 76),
+            border=QColor(10, 132, 255, 62),
+            hover_border=QColor(10, 132, 255, 108),
+            text_color=QColor("#BFDBFE"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Medium,
+            pad_x=13,
+            pad_y=6,
+            icon_gap=6,
+        )
         btn_assoc.setIcon(get_icon("window_mode", "#93C5FD", 14))
         btn_assoc.setIconSize(QSize(14, 14))
-        btn_assoc.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_assoc.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn_assoc.setStyleSheet(
-            """
-            QPushButton {
-                background: rgba(10, 132, 255, 18);
-                color: #BFDBFE;
-                border: 1px solid rgba(10, 132, 255, 56);
-                border-radius: 8px;
-                padding: 6px 13px;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            QPushButton:hover { background: rgba(10, 132, 255, 48); color: #FFFFFF; }
-            """
-        )
         btn_assoc.clicked.connect(self.associate_clicked.emit)
 
         sub_row.addWidget(btn_folder)

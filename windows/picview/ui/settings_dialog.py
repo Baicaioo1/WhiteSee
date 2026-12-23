@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -43,7 +43,7 @@ from ..core.win_integration import (
     register_file_associations,
     unregister_context_menu_and_openwith,
 )
-from .theme import get_app_icon, get_icon
+from .theme import SmoothButton, get_app_icon, get_icon
 
 
 def _ensure_settings_qss_glyphs() -> tuple[str, str]:
@@ -67,14 +67,29 @@ def _ensure_settings_qss_glyphs() -> tuple[str, str]:
     return chk_path.as_posix(), arr_path.as_posix()
 
 
-class _SidebarCategoryButton(QPushButton):
-    """Mac-style responsive sidebar category button that never grays out on focus change."""
+class _SidebarCategoryButton(SmoothButton):
+    """Mac-style responsive anti-aliased sidebar category button that never grays out on focus change."""
 
     def __init__(self, title: str, icon_name: str, parent: QWidget | None = None) -> None:
-        super().__init__(title, parent)
+        super().__init__(
+            title,
+            parent,
+            radius=8.0,
+            bg=QColor(0, 0, 0, 0),
+            hover_bg=QColor(255, 255, 255, 16),
+            pressed_bg=QColor(255, 255, 255, 26),
+            border=None,
+            text_color=QColor("#CBD5E1"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=13,
+            font_weight=QFont.Weight.Normal,
+            pad_x=11,
+            pad_y=6,
+            align_left=True,
+            icon_gap=8,
+        )
         self._icon_name = icon_name
         self._selected = False
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(34)
         self.setIconSize(QSize(15, 15))
         self.set_selected(False)
@@ -83,38 +98,26 @@ class _SidebarCategoryButton(QPushButton):
         self._selected = bool(selected)
         self.setIcon(get_icon(self._icon_name, "#60A5FA" if selected else "#94A3B8", 15))
         if selected:
-            self.setStyleSheet(
-                """
-                QPushButton {
-                    background: rgba(10, 132, 255, 58);
-                    border: 1px solid rgba(10, 132, 255, 92);
-                    border-radius: 8px;
-                    padding: 0 11px;
-                    color: #F8FAFC;
-                    font-size: 13px;
-                    font-weight: 600;
-                    text-align: left;
-                }
-                """
+            self.set_palette(
+                bg=QColor(10, 132, 255, 58),
+                hover_bg=QColor(10, 132, 255, 72),
+                pressed_bg=QColor(10, 132, 255, 86),
+                border=QColor(10, 132, 255, 96),
+                hover_border=QColor(10, 132, 255, 118),
+                text_color=QColor("#F8FAFC"),
+                hover_text_color=QColor("#FFFFFF"),
+                font_weight=QFont.Weight.DemiBold,
             )
         else:
-            self.setStyleSheet(
-                """
-                QPushButton {
-                    background: transparent;
-                    border: 1px solid transparent;
-                    border-radius: 8px;
-                    padding: 0 11px;
-                    color: #CBD5E1;
-                    font-size: 13px;
-                    font-weight: 400;
-                    text-align: left;
-                }
-                QPushButton:hover {
-                    background: rgba(255, 255, 255, 16);
-                    color: #FFFFFF;
-                }
-                """
+            self.set_palette(
+                bg=QColor(0, 0, 0, 0),
+                hover_bg=QColor(255, 255, 255, 16),
+                pressed_bg=QColor(255, 255, 255, 26),
+                border=None,
+                hover_border=None,
+                text_color=QColor("#CBD5E1"),
+                hover_text_color=QColor("#FFFFFF"),
+                font_weight=QFont.Weight.Normal,
             )
 
 
@@ -313,21 +316,34 @@ class SettingsDialog(QDialog):
         f_lay.setContentsMargins(22, 12, 22, 14)
         f_lay.addStretch(1)
 
-        btn_cancel = QPushButton("取消")
-        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_cancel.setStyleSheet(self._sec_btn_qss(padding="7px 18px", font_size=13))
+        btn_cancel = SmoothButton(
+            "取消",
+            radius=8.0,
+            bg=QColor(255, 255, 255, 15),
+            hover_bg=QColor(255, 255, 255, 28),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=13,
+            font_weight=QFont.Weight.Normal,
+            pad_x=18,
+            pad_y=7,
+        )
         btn_cancel.clicked.connect(self.reject)
 
-        btn_save = QPushButton("保存并应用")
-        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_save.setStyleSheet(
-            """
-            QPushButton {
-                background: #0A84FF; border: none; border-radius: 8px;
-                padding: 7px 20px; font-size: 13px; font-weight: 600; color: #FFFFFF;
-            }
-            QPushButton:hover { background: #1E90FF; }
-            """
+        btn_save = SmoothButton(
+            "保存并应用",
+            radius=8.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=13,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=20,
+            pad_y=7,
         )
         btn_save.clicked.connect(self._save)
 
@@ -476,9 +492,15 @@ class SettingsDialog(QDialog):
         ):
             self.cmb_bg.addItem(lbl, val)
         self.cmb_bg.setCurrentIndex({"dark": 0, "light": 1, "custom": 2}.get(self._cfg.canvas_bg_mode, 0))
-        self.btn_bg_color = QPushButton("选色…")
-        self.btn_bg_color.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_bg_color.setFixedWidth(68)
+        self.btn_bg_color = SmoothButton(
+            "选色…",
+            radius=7.0,
+            font_size=12,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=8,
+            pad_y=4,
+        )
+        self.btn_bg_color.setFixedSize(68, max(30, self.cmb_bg.sizeHint().height()))
         self._refresh_bg_swatch()
         self.btn_bg_color.clicked.connect(self._pick_custom_bg_color)
         bg_lay.addWidget(self.cmb_bg)
@@ -632,9 +654,20 @@ class SettingsDialog(QDialog):
         recent_row.addWidget(self.chk_recent)
         recent_row.addStretch(1)
 
-        self.btn_clear_recent = QPushButton("清空记录")
-        self.btn_clear_recent.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clear_recent.setStyleSheet(self._sec_btn_qss(padding="4px 10px", danger=True))
+        self.btn_clear_recent = SmoothButton(
+            "清空记录",
+            radius=7.0,
+            bg=QColor(239, 68, 68, 28),
+            hover_bg=QColor(239, 68, 68, 56),
+            pressed_bg=QColor(220, 38, 38, 86),
+            border=QColor(239, 68, 68, 72),
+            text_color=QColor("#FCA5A5"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=10,
+            pad_y=4,
+        )
         self.btn_clear_recent.clicked.connect(self._clear_recent_now)
         recent_row.addWidget(self.btn_clear_recent)
         cf_lay.addLayout(recent_row)
@@ -728,27 +761,51 @@ class SettingsDialog(QDialog):
 
         reg_row = QHBoxLayout()
         reg_row.setSpacing(8)
-        self.btn_assoc_mgr = QPushButton("选择格式并设为系统默认…")
-        self.btn_assoc_mgr.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_assoc_mgr.setStyleSheet(
-            """
-            QPushButton {
-                background: #0A84FF; color: #FFF; border: none; border-radius: 8px;
-                padding: 7px 14px; font-size: 12px; font-weight: 600;
-            }
-            QPushButton:hover { background: #1E90FF; }
-            """
+        self.btn_assoc_mgr = SmoothButton(
+            "选择格式并设为系统默认…",
+            radius=8.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=14,
+            pad_y=7,
         )
         self.btn_assoc_mgr.clicked.connect(self._open_assoc_dialog)
 
-        self.btn_reg = QPushButton("一键加入打开方式")
-        self.btn_reg.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reg.setStyleSheet(self._sec_btn_qss(padding="7px 12px"))
+        self.btn_reg = SmoothButton(
+            "一键加入打开方式",
+            radius=8.0,
+            bg=QColor(255, 255, 255, 15),
+            hover_bg=QColor(255, 255, 255, 28),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=12,
+            pad_y=7,
+        )
         self.btn_reg.clicked.connect(self._do_register)
 
-        self.btn_unreg = QPushButton("取消关联")
-        self.btn_unreg.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_unreg.setStyleSheet(self._sec_btn_qss(padding="7px 11px", danger=True))
+        self.btn_unreg = SmoothButton(
+            "取消关联",
+            radius=8.0,
+            bg=QColor(239, 68, 68, 28),
+            hover_bg=QColor(239, 68, 68, 56),
+            pressed_bg=QColor(220, 38, 38, 86),
+            border=QColor(239, 68, 68, 72),
+            text_color=QColor("#FCA5A5"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=11,
+            pad_y=7,
+        )
         self.btn_unreg.clicked.connect(self._do_unregister)
 
         reg_row.addWidget(self.btn_assoc_mgr)
@@ -789,23 +846,51 @@ class SettingsDialog(QDialog):
 
         upd_btn_row = QHBoxLayout()
         upd_btn_row.setSpacing(8)
-        self.btn_check_update = QPushButton("检查更新…")
-        self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_check_update.setStyleSheet(
-            "QPushButton { background: #0A84FF; color: #FFF; border: none; border-radius: 7px; "
-            "padding: 6px 12px; font-size: 12px; font-weight: 600; } "
-            "QPushButton:hover { background: #1E90FF; }"
+        self.btn_check_update = SmoothButton(
+            "检查更新…",
+            radius=7.0,
+            bg=QColor("#0A84FF"),
+            hover_bg=QColor("#1E90FF"),
+            pressed_bg=QColor("#0070E0"),
+            text_color=QColor("#FFFFFF"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.DemiBold,
+            pad_x=12,
+            pad_y=6,
         )
         self.btn_check_update.clicked.connect(self._check_update_now)
 
-        self.btn_whats_new = QPushButton("弹出更新内容窗口")
-        self.btn_whats_new.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_whats_new.setStyleSheet(self._sec_btn_qss(padding="6px 10px"))
+        self.btn_whats_new = SmoothButton(
+            "弹出更新内容窗口",
+            radius=7.0,
+            bg=QColor(255, 255, 255, 15),
+            hover_bg=QColor(255, 255, 255, 28),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=10,
+            pad_y=6,
+        )
         self.btn_whats_new.clicked.connect(self._show_whats_new)
 
-        self.btn_reset_ignored = QPushButton("恢复已忽略版本")
-        self.btn_reset_ignored.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reset_ignored.setStyleSheet(self._sec_btn_qss(padding="6px 10px"))
+        self.btn_reset_ignored = SmoothButton(
+            "恢复已忽略版本",
+            radius=7.0,
+            bg=QColor(255, 255, 255, 15),
+            hover_bg=QColor(255, 255, 255, 28),
+            pressed_bg=QColor(255, 255, 255, 42),
+            border=QColor(255, 255, 255, 24),
+            text_color=QColor("#E2E8F0"),
+            hover_text_color=QColor("#FFFFFF"),
+            font_size=12,
+            font_weight=QFont.Weight.Normal,
+            pad_x=10,
+            pad_y=6,
+        )
         self.btn_reset_ignored.clicked.connect(self._reset_ignored_version)
 
         upd_btn_row.addWidget(self.btn_check_update)
@@ -918,10 +1003,17 @@ class SettingsDialog(QDialog):
         if not col.isValid():
             col = QColor("#202124")
         lum = 0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()
-        fg = "#111216" if lum > 150 else "#F8FAFC"
-        self.btn_bg_color.setStyleSheet(
-            f"QPushButton {{ background: {col.name()}; color: {fg}; border: 1px solid rgba(255,255,255,48); "
-            f"border-radius: 7px; padding: 4px 8px; font-size: 12px; font-weight: 600; }}"
+        fg = QColor("#111216" if lum > 150 else "#F8FAFC")
+        hov = col.lighter(112) if lum < 210 else col.darker(108)
+        prs = col.darker(112)
+        self.btn_bg_color.set_palette(
+            bg=col,
+            hover_bg=hov,
+            pressed_bg=prs,
+            border=QColor(255, 255, 255, 48),
+            hover_border=QColor(255, 255, 255, 92),
+            text_color=fg,
+            hover_text_color=fg,
         )
 
     def _pick_custom_bg_color(self) -> None:

@@ -1,5 +1,10 @@
 # WhiteSee 更新日志
 
+## v1.11.18
+- **彻底消除双端按钮与毛玻璃圆角边缘毛刺**：
+  - **Windows**：修复 `paint_frosted_panel` 中 `setClipPath` 引起的 1-bit 圆角边缘锯齿，改用 `QBrush + QTransform` 在 `fillPath` 内实现子像素抗锯齿模糊采样，并将圆角/圆形路径内缩 `1.0px` 防止高分屏裁切抗锯齿光晕；修复 `VectorSvgIconEngine` 按屏幕 DPR 缓存位图导致内图标锯齿与模糊的问题，改为直绘矢量 SVG 路径并补齐 `EdgeNavButton` 抗锯齿；新增原生矢量自绘 `SmoothButton` 并重构 `IconButton`（含设置页 `选色…` 按钮对齐），彻底告别 QSS `border-radius` 锯齿（覆盖顶栏、底栏工具条、左右切图钮、欢迎页、视频控制栏、裁剪栏、设置页与更新弹窗）。
+  - **macOS**：移除托管 `NSVisualEffectView` 上的 SwiftUI `.clipShape(...)` 锯齿裁切，改为原生 `PassThroughVisualEffectView.maskImage` 高分抗锯齿遮罩与 `.continuous` 连续圆角曲线；消除 `EdgeNavArrowButton` 双层重叠描边，并将 `ToolButton`、缩略图选中边框（改为 `.strokeBorder`）、视频控制栏、设置侧栏与悬停提示统一升级为 `0.75pt` 连续圆角精细描边。
+
 ## v1.11.17
 - **双端更新包持久化缓存与旧包自动清理**：下载后的安装包持久化保存在应用缓存目录（Windows `%LOCALAPPDATA%\WhiteSee\UpdateCache`、macOS `~/Library/Caches/local.baicai.yinglan/Updates`）并写入版本/大小/`SHA-256` 校验元数据；若因系统设置、授权取消或其它原因中断安装，下次打开仍为同一版本时直接复用本地缓存安装，无需重复下载；检测到更高版本或升级完成后自动清除旧版残留包与临时分片。
 - **双端 GitHub 下载速度优化（零信任校验）**：自动解析 GitHub Releases API 官方资产 `size` 与 `sha256` 摘要，并发竞速优选最快通道（`GitHub 直连` 与 `hk.gh-proxy.org` / `gh-proxy.org` / `ghproxy.net`）并启用 4 线程 HTTP Range 分片并发下载（macOS 同步移除原逐字节读取循环），校验不通过自动剔除并回退 GitHub 直连，实时展示当前通道与下载速率。
