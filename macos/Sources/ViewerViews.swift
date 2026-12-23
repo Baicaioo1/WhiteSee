@@ -340,7 +340,7 @@ struct ViewerRoot: View {
             let compact = geometry.size.width < 760
             let spaceForGallery = geometry.size.height > bottomHeight + settings[.top] + 48
             let glassBehindWindow = model.barsPinned && model.zoom == nil
-            let topInset = showTop ? (settings[.top] + 10) : 12
+            let topInset = settings[.top] + 10
             let galleryBarHeight = (hasGallery && spaceForGallery) ? (settings[.thumbnails] + 1) : 0
             let bottomBarHeight = showBottom ? (settings[.bottom] + galleryBarHeight + 10) : 12
             let videoBarReserve: CGFloat = hasVideoBar ? (showBottom ? 96 : 116) : 0
@@ -408,8 +408,9 @@ struct ViewerRoot: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topTrailing)
             .clipped()
             .animation(barAnimation, value: showTop)
             .animation(barAnimation, value: showBottom)

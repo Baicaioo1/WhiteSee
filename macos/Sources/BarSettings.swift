@@ -97,7 +97,7 @@ final class BarReveal: ObservableObject {
         guard resizing == nil else { return }
         guard let point else { scheduleHide(); return }
         let y = point.y, toBottom = size.height - y, toRight = size.width - point.x
-        if inspector && visible == .right && toRight <= 304 { show(.right) }
+        if inspector && toRight <= 306 && (visible == .right || (visible != .top && y > top)) { show(.right) }
         else if y <= 60 || (visible == .top && y <= top + 18) { show(.top) }
         else if toBottom <= bottomTrigger || (visible == .bottom && toBottom <= bottom + 18) { show(.bottom) }
         else if inspector && toRight <= 36 { show(.right) }
