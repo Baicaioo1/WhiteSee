@@ -60,9 +60,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 修复 macOS 点击更新后卡在「授权已通过，正在自动替换并重启 WhiteSee…」的问题：退出前自动关闭设置等附加 Sheet 与模态窗口避免被 AppKit 静默拦截，并加入 SIGTERM/SIGKILL 退出兜底。
-    • 优化 macOS 提权替换后的重启方式，按当前登录用户身份降权拉起（sudo -H -u）并补齐安装包回退路径所有权移交与 /tmp/whitesee-update-*.log 诊断日志。
-    • 加固 Windows 端从嵌套设置弹窗发起更新时的自动退出流程，确保所有顶层窗口正确关闭后立即重启替换。
+    • 双端缩略图栏快速点击不再自动位移错选：直接点击缩略图时保持滚动条原地不动（方向键等外部切图仍自动居中跟随），并禁用 Windows 列表自动滚动与按压拖动偏移。
+    • 双端缩略图悬停/选中边框重构为纯线条 + 柔和外发光：Windows 移除导致四角图案遮挡的 QSS 边框，改用自绘圆角代理并将边框绘制在缩略图顶层；macOS 同步补充连续圆角纯线条与柔和外发光悬停动画。
+    • 提升 Windows 图片信息等浮层毛玻璃模糊背景分辨率：由原先 ~9% 二次缩小改为最高 768px 真实高斯模糊（PIL GaussianBlur），消除色块感。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -128,7 +128,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.19"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.20"
     }
 
     func presentWindow() {

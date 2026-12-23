@@ -385,25 +385,43 @@ def paint_frosted_panel(
         path.addRect(QRectF(0.0, 0.0, w, h))
 
     win = widget.window() if hasattr(widget, "window") else None
+    if (win is None or not hasattr(win, "get_blurred_backdrop")) and hasattr(widget, "parentWidget"):
+        pw = widget.parentWidget()
+        if pw is not None:
+            win = pw.window()
     if win is not None and hasattr(win, "get_blurred_backdrop"):
         backdrop = win.get_blurred_backdrop()
-        canvas = getattr(win, "canvas", None)
         if (
             backdrop is not None
             and not backdrop.isNull()
-            and canvas is not None
-            and canvas.width() > 0
-            and canvas.height() > 0
+            and win.width() > 0
+            and win.height() > 0
         ):
-            tl = canvas.mapFrom(widget, QPoint(0, 0))
-            sx = backdrop.width() / float(canvas.width())
-            sy = backdrop.height() / float(canvas.height())
-            src = QRectF(tl.x() * sx, tl.y() * sy, w * sx, h * sy)
+            # Walk relative positions up to `win` instead of canvas.mapFrom, which returned (-win.x, -win.y) on Windows.
+            if hasattr(widget, "window") and widget.window() is win:
+                tx = 0
+                ty = 0
+                cur = widget
+                while cur is not None and cur is not win:
+                    tx += cur.x()
+                    ty += cur.y()
+                    cur = cur.parentWidget()
+                tl = QPoint(tx, ty)
+            else:
+                tl = win.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
+            bw = float(backdrop.width())
+            bh = float(backdrop.height())
+            sx = bw / float(max(1, win.width()))
+            sy = bh / float(max(1, win.height()))
+            src_w = min(bw, max(1.0, w * sx))
+            src_h = min(bh, max(1.0, h * sy))
+            src_x = max(0.0, min(bw - src_w, tl.x() * sx))
+            src_y = max(0.0, min(bh - src_h, tl.y() * sy))
             # Use transformed QBrush inside fillPath for smooth subpixel AA (avoids 1-bit setClipPath jaggies).
             brush = QBrush(backdrop)
             tr = QTransform()
-            tr.scale(w / max(1e-6, src.width()), h / max(1e-6, src.height()))
-            tr.translate(-src.x(), -src.y())
+            tr.scale(w / max(1e-6, src_w), h / max(1e-6, src_h))
+            tr.translate(-src_x, -src_y)
             brush.setTransform(tr)
             painter.fillPath(path, brush)
 

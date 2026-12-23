@@ -1,5 +1,14 @@
 # WhiteSee 更新日志
 
+## v1.11.20
+- **修复双端缩略图栏快速点击时自动位移错选**：
+  - **Windows**：为 `FilmstripBar` 禁用 `autoScroll` 并启用像素级滚动；新增 `row_clicked` 接管鼠标左键按压与双击事件并锁定水平滚动条位置，直接点击缩略图时保持视图原地不动（不再因 `PositionAtCenter` 导致下一击误点其它图片）；键盘方向键等外部切图仍自动居中跟随。
+  - **macOS**：`ViewerRoot` 记录 `lastThumbnailClickIndex`，直接点击缩略图时跳过 `proxy.scrollTo(..., anchor: .center)` 自动居中位移；方向键等外部切换保留平滑居中动画。
+- **双端缩略图悬停/选中边框重构为纯线条 + 柔和外发光**：
+  - **Windows**：移除导致图标遮挡直边只露四角图案的 QSS `QListWidget::item` 边框样式，新增 `_FilmstripItemDelegate` 在缩略图内采用子像素抗锯齿 `QBrush` 圆角填充，并将纯线条圆角边框及多层柔和外发光（悬停白光、选中蓝光、选中悬停青光）绘制在缩略图顶层。
+  - **macOS**：`ThumbnailCell` 同步升级为 `style: .continuous` 连续圆角纯线条边框与柔和外发光 `.shadow(...)`，并加入 `0.12s` 悬停/选中过渡动画。
+- **大幅提升 Windows 图片信息等浮层毛玻璃模糊背景分辨率并修复采样错位**：`get_blurred_backdrop()` 由原先二次缩小至 `~9%`（`118×74` 色块级模糊）升级为整窗最高 `768px` 分辨率真实 `PIL.ImageFilter.GaussianBlur` 高斯模糊（环境铺满 + 画布 1:1 叠合，按画布版本缓存）；同时修复 `paint_frosted_panel()` 中 `canvas.mapFrom` 返回负窗口坐标导致信息栏背景平铺错位的问题，并为长文件路径补充零宽换行断点避免硬裁切。
+
 ## v1.11.19
 - **修复 macOS 自动更新卡在「授权已通过，正在自动替换并重启 WhiteSee…」**：
   - 根因：从「设置」弹窗（SwiftUI `.sheet`）内发起更新时，附着在主窗口上的未关闭 sheet 会使 AppKit 静默拦截 `NSApp.terminate(nil)` 导致旧进程不退出；同时原后台脚本缺少退出信号升级与用户降权重启。

@@ -10,7 +10,7 @@
 
 [简体中文](../README.md) | **English (Current)**
 
-[![Version](https://img.shields.io/badge/version-v1.11.19-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.11.20-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
 [![Build](https://img.shields.io/badge/build-40-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#download)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#supported-formats)
@@ -49,7 +49,7 @@
     <tr>
       <th align="left">Platform</th>
       <th align="left">Requirements</th>
-      <th align="left">Direct Download (latest v1.11.19)</th>
+      <th align="left">Direct Download (latest v1.11.20)</th>
     </tr>
   </thead>
   <tbody>
@@ -57,16 +57,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.19/WhiteSee-1.11.19-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.19/WhiteSee-1.11.19-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.19/WhiteSee-1.11.19-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.19/WhiteSee-1.11.19-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -81,12 +81,15 @@
 
 ## What's New
 
-### v1.11.19 (Current · Build 41)
+### v1.11.20 (Current · Build 42)
 
-- **Fixed macOS Update Hang After Auth**: Dismisses attached SwiftUI sheets (such as Settings) and active modal sessions before calling `NSApp.terminate(nil)` (with `exit(0)` failsafe), adds `SIGTERM` → `SIGKILL` escalation in swap scripts, relaunches as the logged-in user via `launchctl asuser` + `sudo -H -u`, fixes ownership on `installer` fallback, and logs to `/tmp/whitesee-update-*.log`. Hardened Windows `UpdateDialog` quit path for nested modal dialogs.
+- **Stable Rapid Thumbnail Clicking, Glowing Pure-Line Borders & High-Res Frosted Backdrop**: Disabled auto-center scroll on direct thumbnail clicks on both Windows (`_FilmstripList` locks horizontal scroll offset, `autoScroll=False`) and macOS (`lastThumbnailClickIndex` guard); replaced Windows QSS corner-artifact thumbnail borders with `_FilmstripItemDelegate` pure continuous rounded-rect lines + soft outer glow (synced on macOS `ThumbnailCell` with `.shadow`); upgraded Windows `get_blurred_backdrop()` from ~9% downscale to up to `768px` true Gaussian blur (`PIL.ImageFilter.GaussianBlur`).
 
 <details>
 <summary>View previous 5 releases (full history in CHANGELOG.md)</summary>
+
+#### v1.11.19
+- Fixed macOS update hang after authorization by dismissing attached SwiftUI sheets before `NSApp.terminate(nil)` with `SIGTERM`/`SIGKILL` escalation, `sudo -H -u` relaunch, and diagnostic logs; hardened Windows nested-dialog quit path.
 
 #### v1.11.18
 - Eliminated jagged button and frosted-glass edges on both platforms (`SmoothButton`/`IconButton`, direct vector SVG rendering, native macOS `maskImage`, `.continuous` corners).
@@ -274,7 +277,7 @@ python -m venv .venv
 ```sh
 python scripts/sync_readme.py
 python scripts/sync_readme.py --check
-git tag v1.11.19 && git push origin v1.11.19
+git tag v1.11.20 && git push origin v1.11.20
 ```
 
 </details>

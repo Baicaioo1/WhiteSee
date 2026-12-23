@@ -86,6 +86,7 @@ struct ViewerRoot: View {
     @State private var edgeNavSide: SideNavEdge?
     @State private var hoverLeftNav = false
     @State private var hoverRightNav = false
+    @State private var lastThumbnailClickIndex: Int?
     @StateObject private var reveal = BarReveal()
     private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
     private var docked: Bool { !floating && !model.immersive }
@@ -518,14 +519,24 @@ struct ViewerRoot: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 9) {
                     ForEach(Array(model.items.enumerated()), id: \.element) { offset, url in
-                        ThumbnailCell(url: url, selected: offset == model.index, height: settings[.thumbnails] - 47) { model.select(offset) }
+                        ThumbnailCell(url: url, selected: offset == model.index, height: settings[.thumbnails] - 47) {
+                            lastThumbnailClickIndex = offset
+                            model.select(offset)
+                        }
                             .contextMenu { ThumbnailContextMenu(model: model, url: url) }
                             .id(url)
                     }
                 }.padding(.horizontal, 16).padding(.vertical, 10)
             }.frame(height: settings[.thumbnails]).scrollIndicators(.hidden)
                 .onAppear { if let url = model.requestedURL { proxy.scrollTo(url, anchor: .center) } }
-                .onChange(of: model.index) { _, _ in if let url = model.requestedURL { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) } } }
+                .onChange(of: model.index) { _, newIndex in
+                    if lastThumbnailClickIndex == newIndex {
+                        lastThumbnailClickIndex = nil
+                        return
+                    }
+                    lastThumbnailClickIndex = nil
+                    if let url = model.requestedURL { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) } }
+                }
                 .onChange(of: model.items) { _, _ in if let url = model.requestedURL { proxy.scrollTo(url, anchor: .center) } }
         }
     }
@@ -633,11 +644,12 @@ struct ThumbnailCell: View {
     private var isPDF: Bool { ImageEngine.documentExtensions.contains(url.pathExtension.lowercased()) }
     let action: () -> Void
     @State private var image: NSImage?
+    @State private var hovering = false
     var body: some View {
         Button(action: action) {
             VStack(spacing: 5) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.045))
+                    RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.045))
                     if let image { Image(nsImage: image).resizable().scaledToFit().padding(3) }
                     else { Image(systemName: isVideo ? "film" : "photo").foregroundStyle(.tertiary) }
                 }
@@ -660,10 +672,31 @@ struct ThumbnailCell: View {
                             .padding(4)
                     }
                 }
-                .frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? accent : .clear, lineWidth: 2))
+                .frame(width: width, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            selected
+                                ? (hovering ? Color(red: 0.22, green: 0.74, blue: 0.97) : accent)
+                                : (hovering ? Color.white.opacity(0.88) : Color.white.opacity(0.10)),
+                            lineWidth: selected ? 1.75 : (hovering ? 1.5 : 0.75)
+                        )
+                        .shadow(
+                            color: selected
+                                ? accent.opacity(hovering ? 0.68 : 0.50)
+                                : (hovering ? Color.white.opacity(0.45) : .clear),
+                            radius: selected ? (hovering ? 6.5 : 5.0) : (hovering ? 5.0 : 0.0),
+                            x: 0,
+                            y: 0
+                        )
+                }
                 Text(url.lastPathComponent).font(.system(size: 9)).foregroundStyle(selected ? .primary : .secondary).lineLimit(1).truncationMode(.middle).frame(width: width)
             }
         }.buttonStyle(.plain).help(url.lastPathComponent).accessibilityLabel(url.lastPathComponent)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.12), value: selected)
             .task(id: url) { let result = await Task.detached(priority: .utility) { ImageEngine.thumbnail(url) }.value; if !Task.isCancelled { image = result } }
     }
 }
