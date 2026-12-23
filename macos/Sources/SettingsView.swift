@@ -62,7 +62,7 @@ struct SettingsView: View {
         _category = State(initialValue: category)
     }
 
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.5" }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.21" }
     private var isLight: Bool { settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light) }
 
     var body: some View {
@@ -104,6 +104,7 @@ struct SettingsView: View {
                     Button("完成") {
                         associations.cancelApplying()
                         model.showSettings = false
+                        AppCoordinator.shared.closeSettingsWindow()
                     }.keyboardShortcut(.defaultAction)
                 }.padding(24)
                 Divider()
@@ -119,6 +120,7 @@ struct SettingsView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 790, height: 650)
+        .onChange(of: settings.theme) { _, _ in AppCoordinator.shared.syncSettingsWindowAppearance() }
         .onDisappear { associations.cancelApplying() }
         .background(
             isLight
@@ -178,6 +180,7 @@ struct SettingsView: View {
         case .access:
             FolderAccessSettings(replayOnboarding: {
                 model.showSettings = false
+                AppCoordinator.shared.closeSettingsWindow()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { AppCoordinator.shared.showFileAccessGuide() }
             })
         case .updates: updates

@@ -11,8 +11,8 @@
 **简体中文（当前）** | [English](docs/README.en.md)
 
 <!-- AUTO:BADGES:START -->
-[![Version](https://img.shields.io/badge/version-v1.11.20-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
-[![Build](https://img.shields.io/badge/build-42-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
+[![Version](https://img.shields.io/badge/version-v1.11.21-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-43-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#直接下载)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)
@@ -50,7 +50,7 @@
     <tr>
       <th align="left">系统平台</th>
       <th align="left">系统要求</th>
-      <th align="left">直接下载（当前最新 v1.11.20）</th>
+      <th align="left">直接下载（当前最新 v1.11.21）</th>
     </tr>
   </thead>
   <tbody>
@@ -58,16 +58,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.21/WhiteSee-1.11.21-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.21/WhiteSee-1.11.21-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4=" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.20/WhiteSee-1.11.20-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.21/WhiteSee-1.11.21-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.21/WhiteSee-1.11.21-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -82,7 +82,19 @@
 ## 最新更新
 
 <!-- AUTO:WHATS_NEW:START -->
-### v1.11.20（当前版本 · Build 42）
+### v1.11.21（当前版本 · Build 43）
+
+- **彻底解决 macOS 设置页面阻断更新重启的问题**：
+  - 将 macOS「设置」从窗口模态 SwiftUI `.sheet(isPresented: $model.showSettings)` 重构为原生独立非模态 `NSWindow`（由 `AppCoordinator.showSettings(for:)` 与 `closeSettingsWindow()` 统一管理并实时同步深浅主题），彻底消除退出时主窗口被附加 sheet 拦截及关闭动画超时的问题。
+  - 在 `AppCoordinator` 实现 `applicationShouldTerminate(_:)`（关闭设置窗口、隐藏引导窗、清理残留模态并返回 `.terminateNow`），同步强化 `UpdateChecker.terminateForUpdate()` 在重启前关闭设置窗口并隐藏其它非更新窗口。
+  - 调整 `ViewerModel.focusCanvas()`，主窗口聚焦时即便独立设置窗口同时打开也能正常使用方向键切图；清理 `SettingsView` 遗留版本回退值。
+  - 在 `SelfTest` 新增回归测试验证设置窗口为非模态独立窗口（`sheetParent == nil`）、更新清理与 `applicationShouldTerminate` 均正常关闭设置窗口。
+- **双端版本同步**：同步 Windows 端至 `v1.11.21` 保持双端版本号与热更新元数据一致。
+
+<details>
+<summary>展开查看近 4 个版本更新记录（完整日志见 CHANGELOG.md）</summary>
+
+#### v1.11.20
 
 - **修复双端缩略图栏快速点击时自动位移错选**：
   - **Windows**：为 `FilmstripBar` 禁用 `autoScroll` 并启用像素级滚动；新增 `row_clicked` 接管鼠标左键按压与双击事件并锁定水平滚动条位置，直接点击缩略图时保持视图原地不动（不再因 `PositionAtCenter` 导致下一击误点其它图片）；键盘方向键等外部切图仍自动居中跟随。
@@ -91,9 +103,6 @@
   - **Windows**：移除导致图标遮挡直边只露四角图案的 QSS `QListWidget::item` 边框样式，新增 `_FilmstripItemDelegate` 在缩略图内采用子像素抗锯齿 `QBrush` 圆角填充，并将纯线条圆角边框及多层柔和外发光（悬停白光、选中蓝光、选中悬停青光）绘制在缩略图顶层。
   - **macOS**：`ThumbnailCell` 同步升级为 `style: .continuous` 连续圆角纯线条边框与柔和外发光 `.shadow(...)`，并加入 `0.12s` 悬停/选中过渡动画。
 - **大幅提升 Windows 图片信息等浮层毛玻璃模糊背景分辨率并修复采样错位**：`get_blurred_backdrop()` 由原先二次缩小至 `~9%`（`118×74` 色块级模糊）升级为整窗最高 `768px` 分辨率真实 `PIL.ImageFilter.GaussianBlur` 高斯模糊（环境铺满 + 画布 1:1 叠合，按画布版本缓存）；同时修复 `paint_frosted_panel()` 中 `canvas.mapFrom` 返回负窗口坐标导致信息栏背景平铺错位的问题，并为长文件路径补充零宽换行断点避免硬裁切。
-
-<details>
-<summary>展开查看近 4 个版本更新记录（完整日志见 CHANGELOG.md）</summary>
 
 #### v1.11.19
 
@@ -116,11 +125,6 @@
 - **双端 GitHub 下载速度优化（零信任校验）**：自动解析 GitHub Releases API 官方资产 `size` 与 `sha256` 摘要，并发竞速优选最快通道（`GitHub 直连` 与 `hk.gh-proxy.org` / `gh-proxy.org` / `ghproxy.net`）并启用 4 线程 HTTP Range 分片并发下载（macOS 同步移除原逐字节读取循环），校验不通过自动剔除并回退 GitHub 直连，实时展示当前通道与下载速率。
 - **修复 macOS 更新卡死与误弹访达问题**：分离提权脚本标准输入/输出流并加入 `nohup` 脱离保护，消除 `osascript` 等待 `oldPID` 退出导致的 24 秒死锁；授权后优先原子替换并移交当前用户所有权（后续升级免密直替），异常时显式调用系统 `Installer.app` 兜底且保留缓存包。
 - **双端更新完成主动弹出新版本窗口**：安装完成重启时传入更新标记（辅以待展示版本持久化标志），新版启动后主动激活到前台并弹出「WhiteSee 已更新至 vX.Y.Z」及本次更新内容。
-
-#### v1.11.16
-
-- **修复 macOS 信息侧栏（图片信息 / 识别全文）悬停异常居中与点击回弹位移**：修复自动隐藏模式下顶/底栏收起导致 `floatingControls` 外层 `ZStack` 宽度坍缩并被默认 `.center` 对齐拉至窗口正中的布局缺陷；固定侧栏顶部停靠间距并补齐右侧悬停判定，使触碰、点击或顶栏淡入淡出时信息面板均稳定锚定于窗口右侧不跳动，并新增 `ViewerInteractionTest` 自动化回归验证。
-- **双端排查与版本同步**：核查 Windows 端 `InfoPanel` 显式几何锚定布局确认无同类位移缺陷，并同步发布 Windows `v1.11.16` 保持双端版本号与热更新元数据一致。
 
 → [查看完整更新日志 CHANGELOG.md](CHANGELOG.md) · [前往全部 Releases](https://github.com/Baicaioo1/WhiteSee/releases)
 </details>
@@ -300,8 +304,8 @@ python scripts/sync_readme.py --check
 
 <!-- AUTO:RELEASE_CMD:START -->
 ```sh
-git tag v1.11.20
-git push origin v1.11.20
+git tag v1.11.21
+git push origin v1.11.21
 ```
 <!-- AUTO:RELEASE_CMD:END -->
 

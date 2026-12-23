@@ -270,13 +270,15 @@ struct ViewerRoot: View {
             if floating && !shown { reveal.scheduleHide() }
             if !shown { model.focusCanvas() }
         }
-        .onChange(of: model.showSettings) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showSettings) { _, shown in
+            if shown { AppCoordinator.shared.showSettings(for: model) }
+            else { AppCoordinator.shared.closeSettingsWindow(); model.focusCanvas() }
+        }
         .onChange(of: model.showExport) { _, shown in if !shown { model.focusCanvas() } }
         .onChange(of: model.showBatch) { _, shown in if !shown { model.focusCanvas() } }
         .onChange(of: model.showHelp) { _, shown in if !shown { model.focusCanvas() } }
         .tint(accent)
         .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
-        .sheet(isPresented: $model.showSettings) { SettingsView(model: model) }
         .sheet(isPresented: $model.showExport) { ExportView(model: model, batch: false) }
         .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
         .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
@@ -373,7 +375,7 @@ struct ViewerRoot: View {
                                     HStack {
                                         Spacer()
                                         ToolButton(symbol: "folder", help: "打开图片") { model.openPanel() }
-                                        ToolButton(symbol: "gearshape", help: "设置") { model.showSettings = true }
+                                        ToolButton(symbol: "gearshape", help: "设置") { AppCoordinator.shared.showSettings(for: model) }
                                     }.padding(.trailing, 10).frame(height: settings[.top])
                                 } else { header }
                             }.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
@@ -487,7 +489,7 @@ struct ViewerRoot: View {
             }.disabled(!model.hasImage)
             ToolButton(symbol: "trash", help: "移到废纸篓 · ⌘⌫") { model.trash() }
                 .disabled(model.currentURL.map { !model.canManageFile($0) } ?? true)
-            ToolButton(symbol: "gearshape", help: "设置与快捷键 · ⌘,") { model.showSettings = true }
+            ToolButton(symbol: "gearshape", help: "设置与快捷键 · ⌘,") { AppCoordinator.shared.showSettings(for: model) }
         }.padding(.leading, 82).padding(.trailing, 15).frame(height: settings[.top])
     }
 

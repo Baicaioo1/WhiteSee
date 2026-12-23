@@ -352,7 +352,7 @@ final class ViewerModel: ObservableObject {
 
     func focusCanvas() {
         guard let window, let canvas,
-              !showSettings, !showExport, !showBatch, !showHelp,
+              (!showSettings || window.isKeyWindow), !showExport, !showBatch, !showHelp,
               accessRequest == nil,
               !(window.firstResponder is NSTextView) else { return }
         if window.firstResponder === canvas.textOverlay && !selectedTextIDs.isEmpty { return }

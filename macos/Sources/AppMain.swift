@@ -37,6 +37,8 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     var viewers: [ViewerController] = []
     var pins: [NSWindow] = []
     private var onboardingWindow: NSWindow?
+    private(set) var settingsWindow: NSWindow?
+    private weak var settingsModel: ViewerModel?
     private var pendingOpenURLs: [URL] = []
     private var initialOnboarding = false
     var current: ViewerModel? { viewers.first { $0.window === NSApp.keyWindow }?.model ?? viewers.first { $0.window === NSApp.mainWindow }?.model ?? viewers.last?.model }
@@ -111,6 +113,12 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if !flag { newViewer() }; return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        closeSettingsWindow()
+        onboardingWindow?.orderOut(nil)
+        UpdateChecker.dismissBlockingModalsForTermination()
+        return .terminateNow
+    }
 
     @discardableResult func newViewer(urls: [URL] = [], image: CGImage? = nil, title: String = "图片", purpose: ViewerWindowPurpose = .standard, source: ViewerModel? = nil) -> ViewerModel {
         let anchorFrame = (viewers.first { $0.window === NSApp.keyWindow } ?? viewers.last)?.window.frame
@@ -161,7 +169,76 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             let pending = pendingOpenURLs; pendingOpenURLs = []
             if !pending.isEmpty { application(NSApp, open: pending) }
             else if openSelection, let selected = FolderAccessStore.shared.lastSelectedFolder { current?.open([selected]) }
+        } else if window === settingsWindow {
+            settingsModel?.showSettings = false
+            for vc in viewers { vc.model.showSettings = false }
+            current?.focusCanvas()
         } else { pins.removeAll { $0 === window } }
+    }
+
+    func syncSettingsWindowAppearance() {
+        guard let settingsWindow else { return }
+        switch ViewerSettings.shared.theme {
+        case "light": settingsWindow.appearance = NSAppearance(named: .aqua)
+        case "dark": settingsWindow.appearance = NSAppearance(named: .darkAqua)
+        default: settingsWindow.appearance = nil
+        }
+    }
+
+    func showSettings(for model: ViewerModel? = nil, category: SettingsCategory = .appearance, activate: Bool = true) {
+        let target: ViewerModel
+        if let model { target = model }
+        else if let current { target = current }
+        else { target = newViewer() }
+
+        if let existing = settingsWindow, settingsModel === target {
+            syncSettingsWindowAppearance()
+            target.showSettings = true
+            if activate {
+                existing.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            } else {
+                existing.orderBack(nil)
+            }
+            return
+        }
+
+        if let old = settingsWindow {
+            old.delegate = nil
+            old.close()
+            settingsWindow = nil
+            settingsModel = nil
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 790, height: 650),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "设置 · WhiteSee"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: SettingsView(model: target, settings: .shared, category: category))
+        window.center()
+        settingsWindow = window
+        settingsModel = target
+        syncSettingsWindowAppearance()
+        target.showSettings = true
+        if activate {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            window.orderBack(nil)
+        }
+    }
+
+    func closeSettingsWindow() {
+        if let w = settingsWindow, w.isVisible {
+            w.close()
+        }
+        settingsModel?.showSettings = false
+        for vc in viewers { vc.model.showSettings = false }
     }
     func showFileAccessGuide(automaticallyAskForFolder: Bool = false) {
         if let onboardingWindow { onboardingWindow.makeKeyAndOrderFront(nil); return }
@@ -252,7 +329,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
     @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "WhiteSee", .credits: NSAttributedString(string: "本地看图 · 实况视频 · 格式转换 · 桌面贴图 · 文字识别\nMac 内部测试通用版。")]) }
     @objc func checkForUpdates() { Task { await UpdateChecker.shared.checkForUpdates(manual: true) } }
-    @objc func settings() { if current == nil { newViewer() }; current?.showSettings = true }
+    @objc func settings() { showSettings(for: current) }
     @objc func newWindow() { newViewer() }
     @objc func openFile() { if current == nil { newViewer() }; current?.openPanel() }
     @objc func openFolder() { if current == nil { newViewer() }; current?.openPanel(folderOnly: true) }
