@@ -1,4 +1,4 @@
-# WhiteSee for Windows (v1.11.19)
+# WhiteSee for Windows (v1.11.20)
 
 一款专为 Windows 打造的极简现代看图软件，采用与 **macOS WhiteSee** 统一的蓝山卡片极简图标与暗黑毛玻璃交互美学。
 

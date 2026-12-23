@@ -350,7 +350,13 @@ class InfoPanel(QWidget):
             lk = QLabel(label)
             lk.setStyleSheet("font-size: 11px; color: rgba(203, 213, 225, 155); border: none; background: transparent;")
             lk.setFixedWidth(64)
-            lv = QLabel(value)
+            disp = (
+                value.replace("\\", "\\\u200b").replace("/", "/\u200b")
+                if (label == "位置" or (len(value) > 28 and ("\\" in value or "/" in value)))
+                else value
+            )
+            lv = QLabel(disp)
+            lv.setToolTip(value)
             lv.setWordWrap(True)
             lv.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

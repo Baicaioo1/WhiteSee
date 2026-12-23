@@ -250,10 +250,10 @@ class PicViewMainWindow(QWidget):
         self._open_router = router
 
     def get_blurred_backdrop(self) -> QPixmap | None:
-        """Compute cached downscaled canvas backdrop so floating bars render macOS-style within-window blur."""
+        """Compute cached high-res Gaussian-blurred full-window backdrop aligned to displayed media."""
         if not self._cfg.enable_frosted_glass or not self.canvas.has_image() or self._is_gallery_visible():
             return None
-        cur_sz = self.canvas.size()
+        win_sz = self.size()
         has_pix = not self.canvas._transformed_pixmap.isNull()
         poster_img = (
             self._current_loaded.qimage
@@ -262,41 +262,81 @@ class PicViewMainWindow(QWidget):
         )
         vimg = self.canvas._video_qimage if not self.canvas._video_qimage.isNull() else poster_img
         has_vimg = self.canvas._is_video_mode and not vimg.isNull()
-        if cur_sz.width() < 24 or cur_sz.height() < 24 or (not has_pix and not has_vimg):
+        if win_sz.width() < 24 or win_sz.height() < 24 or (not has_pix and not has_vimg):
             return None
         cur_rev = self.canvas._visual_rev
-        if self._backdrop_pm is not None and self._backdrop_size == cur_sz:
+        if self._backdrop_pm is not None and self._backdrop_size == win_sz:
             if self.canvas._is_video_mode or self._backdrop_rev == cur_rev:
                 return self._backdrop_pm
         now = time.monotonic()
 
-        cw = float(cur_sz.width())
-        ch = float(cur_sz.height())
-        w1 = max(24, int(round(cw * 0.22)))
-        h1 = max(24, int(round(ch * 0.22)))
-        img1 = QImage(w1, h1, QImage.Format.Format_RGB32)
+        ww = float(win_sz.width())
+        wh = float(win_sz.height())
+        # Render backdrop at up to 768px with real Gaussian blur so large panels stay silky-smooth, not blocky.
+        scale = min(0.75, 768.0 / max(ww, wh))
+        w1 = max(64, int(round(ww * scale)))
+        h1 = max(64, int(round(wh * scale)))
+        img1 = QImage(w1, h1, QImage.Format.Format_RGBA8888)
         bg = self.canvas.get_canvas_background_color()
         img1.fill(QColor(bg.red(), bg.green(), bg.blue(), 255))
 
+        src_sz = self.canvas._transformed_pixmap.size() if has_pix else vimg.size()
+        p = QPainter(img1)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # 1) Ambient aspect-fill cover so docked InfoPanel/Filmstrip inherit matching right/bottom hues.
+        if src_sz.width() > 0 and src_sz.height() > 0:
+            cov = max(float(w1) / src_sz.width(), float(h1) / src_sz.height())
+            cw_cov = src_sz.width() * cov
+            ch_cov = src_sz.height() * cov
+            cov_rect = QRectF((w1 - cw_cov) * 0.5, (h1 - ch_cov) * 0.5, cw_cov, ch_cov)
+            p.setOpacity(0.62)
+            if has_pix:
+                p.drawPixmap(cov_rect, self.canvas._transformed_pixmap, QRectF(self.canvas._transformed_pixmap.rect()))
+            else:
+                p.drawImage(cov_rect, vimg)
+        # 2) Exact 1:1 displayed photo placement translated into window coords for floating overlays.
         target = self.canvas._image_rect()
         if not target.isEmpty():
-            sx = w1 / cw
-            sy = h1 / ch
-            dst = QRectF(target.left() * sx, target.top() * sy, target.width() * sx, target.height() * sy)
-            p = QPainter(img1)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            sx = w1 / ww
+            sy = h1 / wh
+            dst = QRectF(
+                (self.canvas.x() + target.left()) * sx,
+                (self.canvas.y() + target.top()) * sy,
+                target.width() * sx,
+                target.height() * sy,
+            )
+            p.setOpacity(1.0)
             if has_pix:
                 p.drawPixmap(dst, self.canvas._transformed_pixmap, QRectF(self.canvas._transformed_pixmap.rect()))
             else:
                 p.drawImage(dst, vimg)
-            p.end()
+        p.end()
 
-        w2 = max(12, int(round(w1 * 0.42)))
-        h2 = max(12, int(round(h1 * 0.42)))
-        img2 = img1.scaled(w2, h2, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self._backdrop_pm = QPixmap.fromImage(img2)
+        try:
+            from PIL import Image, ImageFilter
+
+            radius = max(14.0, round(min(w1, h1) * 0.042, 1))
+            pil = Image.frombuffer(
+                "RGBA",
+                (w1, h1),
+                bytes(img1.constBits()),
+                "raw",
+                "RGBA",
+                img1.bytesPerLine(),
+                1,
+            )
+            blurred = pil.filter(ImageFilter.GaussianBlur(radius=radius))
+            raw = blurred.tobytes("raw", "RGBA")
+            out_img = QImage(raw, w1, h1, w1 * 4, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            w2 = max(32, int(round(w1 * 0.35)))
+            h2 = max(32, int(round(h1 * 0.35)))
+            out_img = img1.scaled(
+                w2, h2, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        self._backdrop_pm = QPixmap.fromImage(out_img)
         self._backdrop_rev = cur_rev
-        self._backdrop_size = QSize(cur_sz)
+        self._backdrop_size = QSize(win_sz)
         self._backdrop_last_ms = now
         return self._backdrop_pm
 
@@ -1256,7 +1296,7 @@ class PicViewMainWindow(QWidget):
         self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _on_filmstrip_selected(self, index: int) -> None:
-        self.goto_index(index)
+        self.goto_index(index, from_filmstrip=True)
         self._focus_canvas()
 
     def open_file_dialog(self) -> None:
@@ -1609,7 +1649,7 @@ class PicViewMainWindow(QWidget):
     # ------------------------------------------------------------------
     # Navigation & Async Image Loading
     # ------------------------------------------------------------------
-    def goto_index(self, index: int) -> None:
+    def goto_index(self, index: int, from_filmstrip: bool = False) -> None:
         if not self._image_list:
             return
         if self.canvas.is_cropping() or self._is_crop_visible():
@@ -1630,7 +1670,7 @@ class PicViewMainWindow(QWidget):
         self._current_path = path
         self._pending_path = path
         if self._filmstrip is not None:
-            self._filmstrip.set_current_index(index)
+            self._filmstrip.set_current_index(index, scroll=not from_filmstrip)
         if self._ocr_panel is not None:
             self._ocr_panel.hide()
         self.canvas.clear_ocr_boxes()
