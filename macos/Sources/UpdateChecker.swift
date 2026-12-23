@@ -60,8 +60,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 全面消除双端按钮与毛玻璃圆角边缘毛刺：macOS 端改用原生 NSVisualEffectView.maskImage 抗锯齿圆角遮罩与 continuous 连续曲率，消除左右切图按钮双层重叠描边与缩略图外溢边框；Windows 端将高频按钮与圆角毛玻璃升级为原生 QPainter 子像素抗锯齿绘制，并将 SVG 图标改为直绘消除阶梯锯齿。
-    • 延续双端更新包缓存复用、旧包自动清理、GitHub 竞速分片下载、macOS 提权免死锁自动替换及重启后弹出新版本窗口。
+    • 修复 macOS 点击更新后卡在「授权已通过，正在自动替换并重启 WhiteSee…」的问题：退出前自动关闭设置等附加 Sheet 与模态窗口避免被 AppKit 静默拦截，并加入 SIGTERM/SIGKILL 退出兜底。
+    • 优化 macOS 提权替换后的重启方式，按当前登录用户身份降权拉起（sudo -H -u）并补齐安装包回退路径所有权移交与 /tmp/whitesee-update-*.log 诊断日志。
+    • 加固 Windows 端从嵌套设置弹窗发起更新时的自动退出流程，确保所有顶层窗口正确关闭后立即重启替换。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -127,7 +128,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.18"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.19"
     }
 
     func presentWindow() {
@@ -320,8 +321,7 @@ final class UpdateChecker: ObservableObject {
                             cacheDir: cacheDir
                         )
                     }.value
-                    try? await Task.sleep(for: .milliseconds(160))
-                    NSApp.terminate(nil)
+                    terminateForUpdate()
 
                 case .adminPackage:
                     state = .installing("请在系统弹窗中输入管理员密码以自动替换并重启…")
@@ -340,8 +340,7 @@ final class UpdateChecker: ObservableObject {
                     }.value
                     if ok {
                         state = .installing("授权已通过，正在自动替换并重启 WhiteSee…")
-                        try? await Task.sleep(for: .milliseconds(180))
-                        NSApp.terminate(nil)
+                        terminateForUpdate()
                     } else {
                         state = .readyToInstall(
                             pkgDest,
@@ -850,18 +849,55 @@ final class UpdateChecker: ObservableObject {
         return appURL
     }
 
-    private nonisolated static func launchDirectSwap(
+    @MainActor static func dismissBlockingModalsForTermination() {
+        for vc in AppCoordinator.shared.viewers {
+            vc.model.showSettings = false
+            vc.model.showExport = false
+            vc.model.showBatch = false
+            vc.model.showHelp = false
+            vc.model.error = nil
+            vc.model.cancelTrashConfirmation()
+        }
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        for win in NSApp.windows {
+            for sheet in win.sheets {
+                win.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+            if let attached = win.attachedSheet {
+                win.endSheet(attached, returnCode: .cancel)
+                attached.orderOut(nil)
+            }
+        }
+    }
+
+    private func terminateForUpdate() {
+        UserDefaults.standard.synchronize()
+        Self.dismissBlockingModalsForTermination()
+        // Wait briefly for attached SwiftUI sheets to tear down so AppKit won't cancel NSApp.terminate.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            Self.dismissBlockingModalsForTermination()
+            NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                exit(0)
+            }
+        }
+    }
+
+    internal nonisolated static func buildDirectSwapScript(
         oldPID: Int32,
         newApp: URL,
         targetApp: URL,
+        backupApp: URL,
         stageDir: URL,
         cacheDir: URL
-    ) throws {
-        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
-        let scriptURL = stageDir.appendingPathComponent("apply_update.sh")
-        let script = """
+    ) -> String {
+        """
         #!/bin/sh
-        exec </dev/null >/dev/null 2>&1
+        LOG='/tmp/whitesee-update-user.log'
+        exec </dev/null >"$LOG" 2>&1
         PID=\(oldPID)
         NEW_APP=\(shellQuote(newApp.path))
         TARGET=\(shellQuote(targetApp.path))
@@ -872,10 +908,22 @@ final class UpdateChecker: ObservableObject {
         i=0
         while kill -0 "$PID" 2>/dev/null; do
           i=$((i + 1))
-          [ "$i" -ge 150 ] && break
+          [ "$i" -ge 20 ] && break
           sleep 0.2
         done
-        sleep 0.2
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -TERM "$PID" 2>/dev/null || true
+          j=0
+          while kill -0 "$PID" 2>/dev/null; do
+            j=$((j + 1))
+            [ "$j" -ge 15 ] && break
+            sleep 0.2
+          done
+        fi
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -KILL "$PID" 2>/dev/null || true
+          sleep 0.3
+        fi
         rm -rf "$BACKUP" 2>/dev/null || true
         if [ -d "$TARGET" ]; then
           mv "$TARGET" "$BACKUP" || exit 1
@@ -891,6 +939,113 @@ final class UpdateChecker: ObservableObject {
           exit 1
         fi
         """
+    }
+
+    internal nonisolated static func buildAdminInstallScript(
+        oldPID: Int32,
+        userID: uid_t,
+        newApp: URL,
+        targetApp: URL,
+        backupApp: URL,
+        pkgURL: URL,
+        stageDir: URL,
+        cacheDir: URL
+    ) -> String {
+        """
+        #!/bin/sh
+        LOG='/tmp/whitesee-update-admin.log'
+        exec </dev/null >"$LOG" 2>&1
+        PID=\(oldPID)
+        USER_ID=\(userID)
+        USER_NAME=$(/usr/bin/id -un "$USER_ID" 2>/dev/null || /usr/bin/stat -f %Su /dev/console)
+        NEW_APP=\(shellQuote(newApp.path))
+        TARGET=\(shellQuote(targetApp.path))
+        BACKUP=\(shellQuote(backupApp.path))
+        PKG=\(shellQuote(pkgURL.path))
+        STAGE=\(shellQuote(stageDir.path))
+        CACHE_DIR=\(shellQuote(cacheDir.path))
+        LSREG='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+
+        relaunch_as_user() {
+          if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+            /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "$USER_NAME" "$@" && return 0
+          fi
+          /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "#$USER_ID" "$@" && return 0
+          /bin/launchctl asuser "$USER_ID" "$@"
+        }
+
+        i=0
+        while kill -0 "$PID" 2>/dev/null; do
+          i=$((i + 1))
+          [ "$i" -ge 20 ] && break
+          sleep 0.2
+        done
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -TERM "$PID" 2>/dev/null || true
+          j=0
+          while kill -0 "$PID" 2>/dev/null; do
+            j=$((j + 1))
+            [ "$j" -ge 15 ] && break
+            sleep 0.2
+          done
+        fi
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -KILL "$PID" 2>/dev/null || true
+          sleep 0.3
+        fi
+
+        # Prefer direct elevated atomic swap (and hand ownership to user so future updates need no password).
+        rm -rf "$BACKUP" 2>/dev/null || true
+        if [ -d "$NEW_APP" ] && [ -d "$TARGET" ]; then
+          if mv "$TARGET" "$BACKUP"; then
+            if mv "$NEW_APP" "$TARGET"; then
+              /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
+              /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+              [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
+              rm -rf "$BACKUP" "$CACHE_DIR" "$STAGE" 2>/dev/null || true
+              relaunch_as_user /usr/bin/open -n "$TARGET" --args --whitesee-updated
+              exit 0
+            else
+              mv "$BACKUP" "$TARGET" 2>/dev/null || true
+            fi
+          fi
+        fi
+
+        # Fallback: install package via system installer CLI.
+        if /usr/sbin/installer -pkg "$PKG" -target /; then
+          /usr/sbin/chown -R "$USER_ID:staff" /Applications/WhiteSee.app 2>/dev/null || true
+          /usr/bin/xattr -dr com.apple.quarantine /Applications/WhiteSee.app 2>/dev/null || true
+          [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f /Applications/WhiteSee.app >/dev/null 2>&1 || true
+          rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
+          relaunch_as_user /usr/bin/open -n /Applications/WhiteSee.app --args --whitesee-updated
+          exit 0
+        fi
+
+        # Last resort: keep cached pkg intact and explicitly open Installer.app (never Finder).
+        rm -rf "$STAGE" 2>/dev/null || true
+        if ! relaunch_as_user /usr/bin/open -b com.apple.installer "$PKG" 2>/dev/null; then
+          relaunch_as_user /usr/bin/open "$PKG"
+        fi
+        """
+    }
+
+    private nonisolated static func launchDirectSwap(
+        oldPID: Int32,
+        newApp: URL,
+        targetApp: URL,
+        stageDir: URL,
+        cacheDir: URL
+    ) throws {
+        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
+        let scriptURL = stageDir.appendingPathComponent("apply_update.sh")
+        let script = buildDirectSwapScript(
+            oldPID: oldPID,
+            newApp: newApp,
+            targetApp: targetApp,
+            backupApp: backupApp,
+            stageDir: stageDir,
+            cacheDir: cacheDir
+        )
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -912,58 +1067,16 @@ final class UpdateChecker: ObservableObject {
     ) -> Bool {
         let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
         let scriptURL = stageDir.appendingPathComponent("apply_admin_update.sh")
-        let script = """
-        #!/bin/sh
-        exec </dev/null >/dev/null 2>&1
-        PID=\(oldPID)
-        USER_ID=\(userID)
-        NEW_APP=\(shellQuote(newApp.path))
-        TARGET=\(shellQuote(targetApp.path))
-        BACKUP=\(shellQuote(backupApp.path))
-        PKG=\(shellQuote(pkgURL.path))
-        STAGE=\(shellQuote(stageDir.path))
-        CACHE_DIR=\(shellQuote(cacheDir.path))
-        LSREG='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
-        i=0
-        while kill -0 "$PID" 2>/dev/null; do
-          i=$((i + 1))
-          [ "$i" -ge 150 ] && break
-          sleep 0.2
-        done
-        sleep 0.25
-
-        # Prefer direct elevated atomic swap (and hand ownership to user so future updates need no password).
-        rm -rf "$BACKUP" 2>/dev/null || true
-        if [ -d "$NEW_APP" ] && [ -d "$TARGET" ]; then
-          if mv "$TARGET" "$BACKUP"; then
-            if mv "$NEW_APP" "$TARGET"; then
-              /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
-              /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-              [ -x "$LSREG" ] && /bin/launchctl asuser "$USER_ID" "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
-              rm -rf "$BACKUP" "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-              /bin/launchctl asuser "$USER_ID" /usr/bin/open -n "$TARGET" --args --whitesee-updated
-              exit 0
-            else
-              mv "$BACKUP" "$TARGET" 2>/dev/null || true
-            fi
-          fi
-        fi
-
-        # Fallback: install package via system installer CLI.
-        if /usr/sbin/installer -pkg "$PKG" -target /; then
-          /usr/bin/xattr -dr com.apple.quarantine /Applications/WhiteSee.app 2>/dev/null || true
-          [ -x "$LSREG" ] && /bin/launchctl asuser "$USER_ID" "$LSREG" -f /Applications/WhiteSee.app >/dev/null 2>&1 || true
-          rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-          /bin/launchctl asuser "$USER_ID" /usr/bin/open -n /Applications/WhiteSee.app --args --whitesee-updated
-          exit 0
-        fi
-
-        # Last resort: keep cached pkg intact and explicitly open Installer.app (never Finder).
-        rm -rf "$STAGE" 2>/dev/null || true
-        if ! /bin/launchctl asuser "$USER_ID" /usr/bin/open -b com.apple.installer "$PKG" 2>/dev/null; then
-          /bin/launchctl asuser "$USER_ID" /usr/bin/open "$PKG"
-        fi
-        """
+        let script = buildAdminInstallScript(
+            oldPID: oldPID,
+            userID: userID,
+            newApp: newApp,
+            targetApp: targetApp,
+            backupApp: backupApp,
+            pkgURL: pkgURL,
+            stageDir: stageDir,
+            cacheDir: cacheDir
+        )
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         } catch {

@@ -494,7 +494,14 @@ class UpdateDialog(QDialog):
             prefix = "已复用本地缓存，" if from_cache else ""
             self.lbl_status.setText(prefix + msg)
             if should_quit:
-                QApplication.quit()
+                app = QApplication.instance()
+                if app is not None:
+                    for w in list(app.topLevelWidgets()):
+                        if w is not self and w.isVisible():
+                            w.close()
+                self.accept()
+                if app is not None:
+                    app.quit()
             else:
                 self.accept()
         except Exception as exc:

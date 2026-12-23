@@ -1,5 +1,13 @@
 # WhiteSee 更新日志
 
+## v1.11.19
+- **修复 macOS 自动更新卡在「授权已通过，正在自动替换并重启 WhiteSee…」**：
+  - 根因：从「设置」弹窗（SwiftUI `.sheet`）内发起更新时，附着在主窗口上的未关闭 sheet 会使 AppKit 静默拦截 `NSApp.terminate(nil)` 导致旧进程不退出；同时原后台脚本缺少退出信号升级与用户降权重启。
+  - 退出前自动关闭设置/导出/批量/帮助/回收站确认等附加 sheet 与模态会话，并加入 `0.12s` 卸载等待与 `0.35s` `exit(0)` 兜底；后台替换脚本新增 `SIGTERM` → `SIGKILL` 退出升级。
+  - 提权替换脚本改为按当前登录用户降权拉起（`/bin/launchctl asuser` + `/usr/bin/sudo -H -u`），补齐 `installer` 回退路径的所有权移交，并写入独立诊断日志 `/tmp/whitesee-update-admin.log` 与 `/tmp/whitesee-update-user.log`。
+  - 新增 `SelfTest` 回归测试覆盖附加 sheet 清理及双脚本关键指令校验。
+- **加固 Windows 嵌套弹窗更新退出流程**：从设置弹窗内触发 `UpdateDialog` 完成下载并准备重启时，自动关闭全部可见顶层窗口并调用 `self.accept()` 再执行 `app.quit()`，防止嵌套模态事件循环阻断退出。
+
 ## v1.11.18
 - **彻底消除双端按钮与毛玻璃圆角边缘毛刺**：
   - **Windows**：修复 `paint_frosted_panel` 中 `setClipPath` 引起的 1-bit 圆角边缘锯齿，改用 `QBrush + QTransform` 在 `fillPath` 内实现子像素抗锯齿模糊采样，并将圆角/圆形路径内缩 `1.0px` 防止高分屏裁切抗锯齿光晕；修复 `VectorSvgIconEngine` 按屏幕 DPR 缓存位图导致内图标锯齿与模糊的问题，改为直绘矢量 SVG 路径并补齐 `EdgeNavButton` 抗锯齿；新增原生矢量自绘 `SmoothButton` 并重构 `IconButton`（含设置页 `选色…` 按钮对齐），彻底告别 QSS `border-radius` 锯齿（覆盖顶栏、底栏工具条、左右切图钮、欢迎页、视频控制栏、裁剪栏、设置页与更新弹窗）。

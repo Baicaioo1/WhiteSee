@@ -34,9 +34,9 @@ MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 CURRENT_RELEASE_NOTES = (
-    "• 全面消除双端按钮与毛玻璃圆角边缘毛刺：Windows 端将圆角/圆形按钮升级为原生 QPainter 子像素抗锯齿自绘（SmoothButton / IconButton，含设置页选色按钮高度对齐）、改用抗锯齿画刷填充毛玻璃背景，并将矢量 SVG 图标改为直绘消除不同 DPI 下内图标阶梯锯齿与模糊；macOS 端改用原生 NSVisualEffectView.maskImage 与 continuous 连续圆角曲线。\n"
-    "• 优化 macOS 左右悬浮切图按钮消除双层重叠描边，并将缩略图选中边框与提示浮窗统一升级为 0.75pt 连续圆角精细描边。\n"
-    "• 延续双端更新缓存复用、旧包自动清理、GitHub 竞速分片下载及升级后自动弹出新版本提示。"
+    "• 修复 macOS 更新卡在「授权已通过，正在自动替换并重启 WhiteSee…」：退出前自动关闭设置等附加 Sheet 与模态会话并加入 SIGTERM/SIGKILL 退出兜底。\n"
+    "• 优化 macOS 提权替换后的重启方式，改用 sudo -H -u 按当前登录用户降权拉起，补齐安装器回退路径所有权移交及 /tmp/whitesee-update-*.log 诊断日志。\n"
+    "• 加固 Windows 从嵌套设置弹窗发起更新时的自动退出流程，确保顶层窗口关闭后立即重启替换。"
 )
 
 
