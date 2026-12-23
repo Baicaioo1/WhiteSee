@@ -292,7 +292,9 @@ enum SelfTest {
                         && adminScript.contains("/usr/bin/sudo -H -u")
                         && adminScript.contains("/bin/launchctl asuser")
                         && adminScript.contains("chown -R")
-                        && adminScript.contains("/tmp/whitesee-update-admin.log"),
+                        && adminScript.contains("last-update-admin.log")
+                        && !adminScript.contains("/tmp/whitesee-update-admin.log")
+                        && !adminScript.contains("open -n"),
                     "Admin update script escalates exit signals, drops privileges on relaunch, fixes ownership, and logs output"
                 )
                 let userScript = UpdateChecker.buildDirectSwapScript(
@@ -306,7 +308,9 @@ enum SelfTest {
                 try check(
                     userScript.contains("kill -TERM")
                         && userScript.contains("kill -KILL")
-                        && userScript.contains("/tmp/whitesee-update-user.log"),
+                        && userScript.contains("last-update-user.log")
+                        && !userScript.contains("/tmp/whitesee-update-user.log")
+                        && !userScript.contains("open -n"),
                     "Direct update script escalates exit signals and logs output"
                 )
 

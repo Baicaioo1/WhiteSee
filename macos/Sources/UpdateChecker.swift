@@ -903,7 +903,10 @@ final class UpdateChecker: ObservableObject {
     ) -> String {
         """
         #!/bin/sh
-        LOG='/tmp/whitesee-update-user.log'
+        LOG_DIR="$(dirname "$CACHE_DIR")"
+        mkdir -p "$LOG_DIR" 2>/dev/null || true
+        LOG="$LOG_DIR/last-update-user.log"
+        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
         exec </dev/null >"$LOG" 2>&1
         PID=\(oldPID)
         NEW_APP=\(shellQuote(newApp.path))
@@ -940,7 +943,7 @@ final class UpdateChecker: ObservableObject {
           /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
           [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
           rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-          /usr/bin/open -n "$TARGET" --args --whitesee-updated
+          /usr/bin/open "$TARGET" --args --whitesee-updated
         else
           [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"
           exit 1
@@ -960,7 +963,10 @@ final class UpdateChecker: ObservableObject {
     ) -> String {
         """
         #!/bin/sh
-        LOG='/tmp/whitesee-update-admin.log'
+        LOG_DIR="$(dirname "$CACHE_DIR")"
+        mkdir -p "$LOG_DIR" 2>/dev/null || true
+        LOG="$LOG_DIR/last-update-admin.log"
+        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
         exec </dev/null >"$LOG" 2>&1
         PID=\(oldPID)
         USER_ID=\(userID)
@@ -1007,10 +1013,11 @@ final class UpdateChecker: ObservableObject {
           if mv "$TARGET" "$BACKUP"; then
             if mv "$NEW_APP" "$TARGET"; then
               /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
+              /usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true
               /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
               [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
               rm -rf "$BACKUP" "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-              relaunch_as_user /usr/bin/open -n "$TARGET" --args --whitesee-updated
+              relaunch_as_user /usr/bin/open "$TARGET" --args --whitesee-updated
               exit 0
             else
               mv "$BACKUP" "$TARGET" 2>/dev/null || true
@@ -1021,10 +1028,11 @@ final class UpdateChecker: ObservableObject {
         # Fallback: install package via system installer CLI.
         if /usr/sbin/installer -pkg "$PKG" -target /; then
           /usr/sbin/chown -R "$USER_ID:staff" /Applications/WhiteSee.app 2>/dev/null || true
+          /usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true
           /usr/bin/xattr -dr com.apple.quarantine /Applications/WhiteSee.app 2>/dev/null || true
           [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f /Applications/WhiteSee.app >/dev/null 2>&1 || true
           rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-          relaunch_as_user /usr/bin/open -n /Applications/WhiteSee.app --args --whitesee-updated
+          relaunch_as_user /usr/bin/open /Applications/WhiteSee.app --args --whitesee-updated
           exit 0
         fi
 
