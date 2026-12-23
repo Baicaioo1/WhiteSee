@@ -7,8 +7,23 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QByteArray, QLineF, QPoint, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QIconEngine,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QPushButton
 
 # Crisp 24x24 pixel-grid-aligned Lucide / SF-Symbols-inspired vector paths
 _ICON_PATHS: dict[str, str] = {
@@ -78,7 +93,6 @@ class VectorSvgIconEngine(QIconEngine):
         super().__init__()
         self._svg_bytes = svg_bytes
         self._renderer = QSvgRenderer(QByteArray(svg_bytes))
-        self._pm_cache: dict[tuple[int, int, int], QPixmap] = {}
 
     def clone(self) -> QIconEngine:
         eng = VectorSvgIconEngine(self._svg_bytes)
@@ -88,16 +102,14 @@ class VectorSvgIconEngine(QIconEngine):
     def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
         if rect.isEmpty():
             return
-        dev = painter.device()
-        dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None else 1.0
-        key = (rect.width(), rect.height(), int(round(dpr * 100)))
-        pm = self._pm_cache.get(key)
-        if pm is None or pm.isNull():
-            pm = self.scaledPixmap(rect.size(), mode, state, dpr)
-            if len(self._pm_cache) >= 8:
-                self._pm_cache.clear()
-            self._pm_cache[key] = pm
-        painter.drawPixmap(rect, pm)
+        # Render vector paths directly onto the target painter to avoid DPR-mismatch bitmap blur/jaggies.
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if mode == QIcon.Mode.Disabled:
+            painter.setOpacity(painter.opacity() * 0.45)
+        self._renderer.render(painter, QRectF(rect))
+        painter.restore()
 
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
         return self.scaledPixmap(size, mode, state, 1.0)
@@ -352,7 +364,7 @@ def paint_frosted_panel(
     """Paint crisp anti-aliased obsidian frosted glass sampling the window's blurred canvas backdrop."""
     w = float(widget.width())
     h = float(widget.height())
-    if w <= 1.0 or h <= 1.0:
+    if w <= 2.0 or h <= 2.0:
         return
 
     painter.save()
@@ -361,12 +373,14 @@ def paint_frosted_panel(
 
     path = QPainterPath()
     if circle:
-        side = max(1.0, min(w, h) - 1.0)
+        side = max(2.0, min(w, h) - 2.0)
         sq = QRectF((w - side) * 0.5, (h - side) * 0.5, side, side)
         path.addEllipse(sq)
     elif radius > 0.0 and edge_mode == "all":
-        rect_f = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
-        path.addRoundedRect(rect_f, float(radius), float(radius))
+        # Inset 1px so subpixel AA coverage halo is never hard-clipped by the widget boundary.
+        rect_f = QRectF(1.0, 1.0, max(1.0, w - 2.0), max(1.0, h - 2.0))
+        r = min(float(radius), rect_f.width() * 0.5, rect_f.height() * 0.5)
+        path.addRoundedRect(rect_f, r, r)
     else:
         path.addRect(QRectF(0.0, 0.0, w, h))
 
@@ -385,10 +399,13 @@ def paint_frosted_panel(
             sx = backdrop.width() / float(canvas.width())
             sy = backdrop.height() / float(canvas.height())
             src = QRectF(tl.x() * sx, tl.y() * sy, w * sx, h * sy)
-            painter.save()
-            painter.setClipPath(path)
-            painter.drawPixmap(QRectF(0.0, 0.0, w, h), backdrop, src)
-            painter.restore()
+            # Use transformed QBrush inside fillPath for smooth subpixel AA (avoids 1-bit setClipPath jaggies).
+            brush = QBrush(backdrop)
+            tr = QTransform()
+            tr.scale(w / max(1e-6, src.width()), h / max(1e-6, src.height()))
+            tr.translate(-src.x(), -src.y())
+            brush.setTransform(tr)
+            painter.fillPath(path, brush)
 
     fill_col = tint if tint is not None else QColor(12, 13, 17, 168)
     painter.fillPath(path, fill_col)
@@ -400,7 +417,13 @@ def paint_frosted_panel(
         painter.fillPath(path, sheen)
 
     if border_alpha > 0:
-        pen = QPen(QColor(255, 255, 255, border_alpha), 1.0)
+        pen = QPen(
+            QColor(255, 255, 255, border_alpha),
+            1.0,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if edge_mode == "bottom":
@@ -413,6 +436,189 @@ def paint_frosted_panel(
             painter.drawPath(path)
 
     painter.restore()
+
+
+class SmoothButton(QPushButton):
+    """Vector anti-aliased rounded button avoiding Qt QSS border-radius jaggies on HiDPI displays."""
+
+    def __init__(
+        self,
+        text: str = "",
+        parent=None,
+        *,
+        radius: float = 8.0,
+        bg: QColor | None = None,
+        hover_bg: QColor | None = None,
+        pressed_bg: QColor | None = None,
+        border: QColor | None = None,
+        hover_border: QColor | None = None,
+        text_color: QColor | None = None,
+        hover_text_color: QColor | None = None,
+        disabled_text_color: QColor | None = None,
+        font_size: int = 12,
+        font_weight: int | QFont.Weight = QFont.Weight.Medium,
+        pad_x: int = 12,
+        pad_y: int = 5,
+        align_left: bool = False,
+        icon_gap: int = 6,
+    ) -> None:
+        super().__init__(text, parent)
+        self._radius = float(radius)
+        self._bg = bg if bg is not None else QColor(255, 255, 255, 16)
+        self._hover_bg = hover_bg if hover_bg is not None else QColor(255, 255, 255, 30)
+        self._pressed_bg = pressed_bg if pressed_bg is not None else QColor(255, 255, 255, 42)
+        self._border = border
+        self._hover_border = hover_border if hover_border is not None else border
+        self._text_color = text_color if text_color is not None else QColor("#E2E8F0")
+        self._hover_text_color = hover_text_color if hover_text_color is not None else QColor("#FFFFFF")
+        self._disabled_text_color = disabled_text_color if disabled_text_color is not None else QColor("#64748B")
+        self._pad_x = int(pad_x)
+        self._pad_y = int(pad_y)
+        self._align_left = bool(align_left)
+        self._icon_gap = int(icon_gap)
+        self._hovered = False
+        self._pressed = False
+
+        f = self.font()
+        f.setPixelSize(int(font_size))
+        f.setWeight(QFont.Weight(font_weight) if not isinstance(font_weight, QFont.Weight) else font_weight)
+        self.setFont(f)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
+
+    def set_palette(
+        self,
+        *,
+        bg: QColor | None = None,
+        hover_bg: QColor | None = None,
+        pressed_bg: QColor | None = None,
+        border: QColor | None = None,
+        hover_border: QColor | None = None,
+        text_color: QColor | None = None,
+        hover_text_color: QColor | None = None,
+        font_weight: int | QFont.Weight | None = None,
+    ) -> None:
+        if bg is not None:
+            self._bg = bg
+        if hover_bg is not None:
+            self._hover_bg = hover_bg
+        if pressed_bg is not None:
+            self._pressed_bg = pressed_bg
+        self._border = border
+        self._hover_border = hover_border if hover_border is not None else border
+        if text_color is not None:
+            self._text_color = text_color
+        if hover_text_color is not None:
+            self._hover_text_color = hover_text_color
+        if font_weight is not None:
+            f = self.font()
+            f.setWeight(QFont.Weight(font_weight) if not isinstance(font_weight, QFont.Weight) else font_weight)
+            self.setFont(f)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def sizeHint(self) -> QSize:
+        label = self.text().strip() if not self.icon().isNull() else self.text()
+        fm = QFontMetrics(self.font())
+        tw = fm.horizontalAdvance(label) if label else 0
+        th = fm.height() if label else 0
+        iw = self.iconSize().width() if not self.icon().isNull() else 0
+        ih = self.iconSize().height() if not self.icon().isNull() else 0
+        gap = self._icon_gap if (iw > 0 and tw > 0) else 0
+        w = iw + gap + tw + self._pad_x * 2 + 2
+        h = max(ih, th) + self._pad_y * 2 + 2
+        return QSize(max(24, w), max(24, h))
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 2.0 or h <= 2.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect_f = QRectF(1.0, 1.0, max(1.0, w - 2.0), max(1.0, h - 2.0))
+        r = min(self._radius, rect_f.width() * 0.5, rect_f.height() * 0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect_f, r, r)
+
+        enabled = self.isEnabled()
+        if not enabled:
+            fill_col = QColor(self._bg.red(), self._bg.green(), self._bg.blue(), max(0, self._bg.alpha() // 2))
+            border_col = QColor(self._border.red(), self._border.green(), self._border.blue(), max(0, self._border.alpha() // 2)) if self._border else None
+            txt_col = self._disabled_text_color
+        elif self._pressed:
+            fill_col = self._pressed_bg
+            border_col = self._hover_border
+            txt_col = self._hover_text_color
+        elif self._hovered:
+            fill_col = self._hover_bg
+            border_col = self._hover_border
+            txt_col = self._hover_text_color
+        else:
+            fill_col = self._bg
+            border_col = self._border
+            txt_col = self._text_color
+
+        if fill_col.alpha() > 0:
+            p.fillPath(path, fill_col)
+        if border_col is not None and border_col.alpha() > 0:
+            pen = QPen(border_col, 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+
+        has_icon = not self.icon().isNull()
+        label = self.text().strip() if has_icon else self.text()
+        iw = self.iconSize().width() if has_icon else 0
+        ih = self.iconSize().height() if has_icon else 0
+        p.setFont(self.font())
+        fm = QFontMetrics(self.font())
+        tw = fm.horizontalAdvance(label) if label else 0
+        gap = self._icon_gap if (has_icon and label) else 0
+        total_w = iw + gap + tw
+
+        if self._align_left:
+            x = float(self._pad_x) + 1.0
+        else:
+            x = (w - total_w) * 0.5
+        if has_icon:
+            iy = int(round((h - ih) * 0.5))
+            ix = int(round(x))
+            mode = QIcon.Mode.Normal if enabled else QIcon.Mode.Disabled
+            self.icon().paint(p, QRect(ix, iy, iw, ih), Qt.AlignmentFlag.AlignCenter, mode)
+            x += iw + gap
+        if label:
+            p.setPen(txt_col)
+            tr = QRectF(x, 0.0, max(1.0, tw + 4.0), h)
+            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
 
 
 def make_icon_btn_style(radius: int = 8, active: bool = False, danger: bool = False) -> str:

@@ -129,12 +129,12 @@ private struct TooltipBubbleView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isLight ? Color(white: 0.96, opacity: 0.96) : Color(red: 0.08, green: 0.085, blue: 0.105, opacity: 0.95))
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(isLight ? Color.black.opacity(0.14) : Color.white.opacity(0.18), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(isLight ? Color.black.opacity(0.14) : Color.white.opacity(0.18), lineWidth: 0.75)
             }
             .padding(2)
     }

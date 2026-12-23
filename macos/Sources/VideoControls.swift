@@ -25,7 +25,7 @@ struct VideoControls: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .foregroundStyle(model.livePlaybackActive ? Color.black : Color(red: 0.99, green: 0.82, blue: 0.32))
-                        .background(model.livePlaybackActive ? Color.orange : Color.orange.opacity(0.22), in: Capsule())
+                        .background(model.livePlaybackActive ? Color.orange : Color.orange.opacity(0.22), in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .whiteseeTooltip("播放 / 切换实况动态画面 (Space)", placement: .above)
@@ -51,7 +51,7 @@ struct VideoControls: View {
                 Image(systemName: (model.isShowingVideoPlayer && player.isPlaying) ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .frame(width: 28, height: 26)
-                    .background(.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                    .background(.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
             .whiteseeTooltip("播放 / 暂停 (Space)", placement: .above)
@@ -90,7 +90,7 @@ struct VideoControls: View {
                             .font(.system(size: 11, design: .monospaced))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
-                            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -133,7 +133,7 @@ struct VideoControls: View {
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
                             .foregroundStyle(.white)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7))
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     } primaryAction: {
                         FloatingTooltipController.shared.hide()
                         model.captureVideoFrame(.save)
@@ -149,7 +149,7 @@ struct VideoControls: View {
                             .font(.system(size: 11, weight: .medium))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                            .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .whiteseeTooltip("转换视频或实况为 GIF / MP4 / MOV / 帧图", placement: .above)

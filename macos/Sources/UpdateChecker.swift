@@ -60,10 +60,8 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 双端支持更新包持久化缓存：下载完成后若因系统设置、权限取消或其它原因中断，下次打开仍为同一版本时直接复用本地缓存安装，无需重新下载；检测到更高版本或升级完成后自动清理旧包。
-    • GitHub 下载速度优化：读取官方 SHA-256 校验摘要，竞速优选最快节点并启用 4 线程 Range 分片并发下载（校验失败自动回退 GitHub 直连），实时显示节点与速率。
-    • 修复 macOS 更新卡在「请求系统授权以自动替换并重启」及异常回退误弹访达的问题：分离提权脚本标准流消除死锁，授权后优先原子直替并显式调用安装器兜底。
-    • 双端更新完成后自动激活前台并弹出新版本与更新内容提示窗口。
+    • 全面消除双端按钮与毛玻璃圆角边缘毛刺：macOS 端改用原生 NSVisualEffectView.maskImage 抗锯齿圆角遮罩与 continuous 连续曲率，消除左右切图按钮双层重叠描边与缩略图外溢边框；Windows 端将高频按钮与圆角毛玻璃升级为原生 QPainter 子像素抗锯齿绘制，并将 SVG 图标改为直绘消除阶梯锯齿。
+    • 延续双端更新包缓存复用、旧包自动清理、GitHub 竞速分片下载、macOS 提权免死锁自动替换及重启后弹出新版本窗口。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -129,7 +127,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.17"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.18"
     }
 
     func presentWindow() {

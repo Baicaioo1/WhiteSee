@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.config import DoubleClickAction, OpeningMode, WindowStrategy
-from .theme import get_app_icon, get_icon, make_icon_btn_style, paint_frosted_panel
+from .theme import SmoothButton, get_app_icon, get_icon, paint_frosted_panel
 
 
 def _add_shadow(widget: QWidget, blur: int = 24, y_offset: int = 6, alpha: int = 120) -> None:
@@ -30,7 +30,7 @@ def _add_shadow(widget: QWidget, blur: int = 24, y_offset: int = 6, alpha: int =
 
 
 class IconButton(QPushButton):
-    """Crisp square/pill icon button with active highlight support."""
+    """Anti-aliased vector square/pill icon button (no QSS border-radius jaggies)."""
 
     def __init__(
         self,
@@ -46,11 +46,14 @@ class IconButton(QPushButton):
         self._icon_px = icon_px
         self._danger = danger
         self._active = False
+        self._hovered = False
+        self._pressed = False
         self.setFixedSize(size, size)
         self.setIconSize(QSize(icon_px, icon_px))
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tooltip)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0px; }")
         self.set_active(False)
 
     def set_icon_name(self, name: str) -> None:
@@ -71,7 +74,63 @@ class IconButton(QPushButton):
         else:
             color = "#FFFFFF" if self._active else "#F1F5F9"
         self.setIcon(get_icon(self._icon_name, color, self._icon_px))
-        self.setStyleSheet(make_icon_btn_style(radius=8, active=self._active, danger=self._danger))
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 2.0 or h <= 2.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        bg: QColor | None = None
+        if self.isEnabled():
+            if self._danger:
+                if self._pressed:
+                    bg = QColor(220, 38, 38, 235)
+                elif self._hovered:
+                    bg = QColor(239, 68, 68, 210)
+            elif self._active:
+                bg = QColor(10, 132, 255, 240 if (self._hovered or self._pressed) else 215)
+            elif self._pressed:
+                bg = QColor(255, 255, 255, 38)
+            elif self._hovered:
+                bg = QColor(255, 255, 255, 24)
+
+        if bg is not None:
+            path = QPainterPath()
+            rect_f = QRectF(1.0, 1.0, max(1.0, w - 2.0), max(1.0, h - 2.0))
+            r = min(8.0, rect_f.width() * 0.5, rect_f.height() * 0.5)
+            path.addRoundedRect(rect_f, r, r)
+            p.fillPath(path, bg)
+
+        cx = int(round((self.width() - self._icon_px) * 0.5))
+        cy = int(round((self.height() - self._icon_px) * 0.5))
+        self.icon().paint(p, QRect(cx, cy, self._icon_px, self._icon_px))
 
 
 class FloatingTitleBar(QWidget):
@@ -103,14 +162,19 @@ class FloatingTitleBar(QWidget):
         lay.setSpacing(6)
 
         # App icon (click to open file)
-        self.btn_logo = QPushButton()
+        self.btn_logo = SmoothButton(
+            "",
+            radius=7.0,
+            bg=QColor(0, 0, 0, 0),
+            hover_bg=QColor(255, 255, 255, 20),
+            pressed_bg=QColor(255, 255, 255, 34),
+            pad_x=0,
+            pad_y=0,
+        )
         self.btn_logo.setIcon(get_app_icon(24))
         self.btn_logo.setIconSize(QSize(20, 20))
         self.btn_logo.setFixedSize(28, 28)
-        self.btn_logo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_logo.setToolTip("打开图片 (Ctrl+O)")
-        self.btn_logo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_logo.setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; } QPushButton:hover { background: rgba(255,255,255,18); }")
         self.btn_logo.clicked.connect(self.open_file_clicked.emit)
         lay.addWidget(self.btn_logo)
 
@@ -544,6 +608,8 @@ class EdgeNavButton(QPushButton):
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         if self._pressed:
             tint = QColor(10, 132, 255, 232)
             border_alpha = 90

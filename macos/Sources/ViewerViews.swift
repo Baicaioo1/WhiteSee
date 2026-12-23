@@ -23,7 +23,7 @@ struct ToolButton: View {
                 .foregroundStyle(active ? accent : .primary)
                 .background(
                     active ? accent.opacity(0.14) : (hovering ? Color.primary.opacity(0.08) : .clear),
-                    in: RoundedRectangle(cornerRadius: 7)
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
         }
         .buttonStyle(.plain)
@@ -48,13 +48,17 @@ struct EdgeNavArrowButton: View {
                 .font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .foregroundStyle((hovering || ViewerSettings.shared.theme != "light") ? Color.white : Color.primary)
-                .background(
-                    Circle().fill(hovering ? Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.84) : .clear)
-                )
-                .whiteseeCapsuleGlass(bordered: true)
+                .background {
+                    ZStack {
+                        Color.clear.whiteseeCapsuleGlass(bordered: !hovering)
+                        if hovering {
+                            Circle().fill(Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.86))
+                        }
+                    }
+                }
                 .overlay {
                     if hovering {
-                        Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                        Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75).allowsHitTesting(false)
                     }
                 }
         }
@@ -501,14 +505,14 @@ struct ViewerRoot: View {
                         Label("打开文件夹", systemImage: "folder").font(.system(size: 12, weight: .medium))
                     }.buttonStyle(.bordered).controlSize(.regular)
                 }
-            }.padding(28).frame(width: 420).background(.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.secondary.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [6, 5])))
+            }.padding(28).frame(width: 420).background(.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.secondary.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [6, 5])))
             HStack(spacing: 22) { hint("← →", "切换"); hint("滚轮", "缩放"); hint("P", "贴图"); hint("T", "识字") }.padding(.top, 8)
             if let folder = settings.folderToResume {
                 Button("继续浏览：\(folder.lastPathComponent)") { model.open([folder]) }.buttonStyle(.link).font(.caption)
             }
         }.padding(25)
     }
-    private func hint(_ key: String, _ title: String) -> some View { HStack(spacing: 6) { Text(key).font(.system(size: 10, weight: .medium, design: .monospaced)).padding(.horizontal, 6).padding(.vertical, 4).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4)); Text(title).font(.caption).foregroundStyle(.secondary) } }
+    private func hint(_ key: String, _ title: String) -> some View { HStack(spacing: 6) { Text(key).font(.system(size: 10, weight: .medium, design: .monospaced)).padding(.horizontal, 6).padding(.vertical, 4).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous)); Text(title).font(.caption).foregroundStyle(.secondary) } }
     private var gallery: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
@@ -594,7 +598,7 @@ struct MediaKindBadge: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(tint.opacity(0.16), in: Capsule())
+        .background(tint.opacity(0.16), in: Capsule(style: .continuous))
         .fixedSize()
     }
 }
@@ -656,7 +660,7 @@ struct ThumbnailCell: View {
                             .padding(4)
                     }
                 }
-                .frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? accent : .clear, lineWidth: 2))
+                .frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? accent : .clear, lineWidth: 2))
                 Text(url.lastPathComponent).font(.system(size: 9)).foregroundStyle(selected ? .primary : .secondary).lineLimit(1).truncationMode(.middle).frame(width: width)
             }
         }.buttonStyle(.plain).help(url.lastPathComponent).accessibilityLabel(url.lastPathComponent)

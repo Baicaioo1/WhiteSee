@@ -151,14 +151,14 @@ struct SettingsView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(
                         selected
                             ? Color.accentColor.opacity(isLight ? 0.16 : 0.24)
                             : (hovered ? Color.primary.opacity(0.06) : Color.clear)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { over in
