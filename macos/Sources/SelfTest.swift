@@ -260,6 +260,56 @@ enum SelfTest {
                 try check(!FileManager.default.fileExists(atPath: oldPkg.path),
                           "Update cache cleans up spent packages <= currentVersion")
 
+                // 8. Update termination sheet dismissal & admin relaunch script checks
+                let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
+                hostWin.isReleasedWhenClosed = false
+                hostWin.orderBack(nil)
+                let sheetWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+                sheetWin.isReleasedWhenClosed = false
+                hostWin.beginSheet(sheetWin) { _ in }
+                try check(hostWin.attachedSheet === sheetWin, "Test sheet attaches to host window before termination dismissal")
+                UpdateChecker.dismissBlockingModalsForTermination()
+                let sheetDeadline = Date(timeIntervalSinceNow: 2)
+                while (!hostWin.sheets.isEmpty || hostWin.attachedSheet != nil) && Date() < sheetDeadline {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                try check(hostWin.sheets.isEmpty && hostWin.attachedSheet == nil, "Update termination dismisses attached sheets so AppKit can quit")
+                hostWin.close()
+
+                let adminScript = UpdateChecker.buildAdminInstallScript(
+                    oldPID: 12345,
+                    userID: 501,
+                    newApp: URL(fileURLWithPath: "/tmp/WhiteSee-new.app"),
+                    targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
+                    backupApp: URL(fileURLWithPath: "/Applications/.WhiteSee-old-12345.app"),
+                    pkgURL: fakePkg,
+                    stageDir: cacheTestDir,
+                    cacheDir: cacheTestDir
+                )
+                try check(
+                    adminScript.contains("kill -TERM")
+                        && adminScript.contains("kill -KILL")
+                        && adminScript.contains("/usr/bin/sudo -H -u")
+                        && adminScript.contains("/bin/launchctl asuser")
+                        && adminScript.contains("chown -R")
+                        && adminScript.contains("/tmp/whitesee-update-admin.log"),
+                    "Admin update script escalates exit signals, drops privileges on relaunch, fixes ownership, and logs output"
+                )
+                let userScript = UpdateChecker.buildDirectSwapScript(
+                    oldPID: 12345,
+                    newApp: URL(fileURLWithPath: "/tmp/WhiteSee-new.app"),
+                    targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
+                    backupApp: URL(fileURLWithPath: "/Applications/.WhiteSee-old-12345.app"),
+                    stageDir: cacheTestDir,
+                    cacheDir: cacheTestDir
+                )
+                try check(
+                    userScript.contains("kill -TERM")
+                        && userScript.contains("kill -KILL")
+                        && userScript.contains("/tmp/whitesee-update-user.log"),
+                    "Direct update script escalates exit signals and logs output"
+                )
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)
