@@ -146,7 +146,7 @@ struct SettingsView: View {
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                 Text(item.title)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? .primary : .primary.opacity(0.86))
+                    .foregroundStyle(Color.primary.opacity(selected ? 1.0 : 0.86))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)

@@ -549,7 +549,7 @@ final class UpdateChecker: ObservableObject {
         if routes.count <= 1, let first = routes.first {
             return [(first.label, first.url, expectedSize, true)]
         }
-        let winner = await withTaskGroup(of: (label: String, finalURL: URL, total: Int64, acceptsRange: Bool)?.self) { group in
+        let winner = await withTaskGroup(of: (label: String, finalURL: URL, total: Int64, acceptsRange: Bool)?.self) { group -> (label: String, finalURL: URL, total: Int64, acceptsRange: Bool)? in
             for route in routes {
                 group.addTask {
                     try? await probeRoute(label: route.label, url: route.url, expectedSize: expectedSize)

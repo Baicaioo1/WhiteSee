@@ -242,8 +242,8 @@ enum SelfTest {
                 let fakeBytes = Data([0x78, 0x61, 0x72, 0x21]) + Data(repeating: 0x42, count: 128)
                 try fakeBytes.write(to: fakePkg)
                 let fakeSHA = try UpdateChecker.sha256Hex(of: fakePkg)
-                let meta = UpdateChecker.CacheMeta(version: "9.9.1", assetName: pkgName, size: Int64(fakeBytes.count), sha256: fakeSHA)
-                try JSONEncoder().encode(meta).write(to: cacheTestDir.appendingPathComponent(UpdateChecker.cacheMetaName))
+                let cacheMeta = UpdateChecker.CacheMeta(version: "9.9.1", assetName: pkgName, size: Int64(fakeBytes.count), sha256: fakeSHA)
+                try JSONEncoder().encode(cacheMeta).write(to: cacheTestDir.appendingPathComponent(UpdateChecker.cacheMetaName))
                 try check(UpdateChecker.findCachedPackage(version: "9.9.1", assetName: pkgName, expectedSize: Int64(fakeBytes.count), expectedSHA256: fakeSHA, in: cacheTestDir) != nil,
                           "Update cache reuses verified package matching version/size/SHA-256")
                 try check(UpdateChecker.findCachedPackage(version: "9.9.1", assetName: pkgName, expectedSize: Int64(fakeBytes.count), expectedSHA256: String(repeating: "0", count: 64), in: cacheTestDir) == nil,
