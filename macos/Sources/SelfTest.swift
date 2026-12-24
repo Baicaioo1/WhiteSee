@@ -276,42 +276,107 @@ enum SelfTest {
                 try check(hostWin.sheets.isEmpty && hostWin.attachedSheet == nil, "Update termination dismisses attached sheets so AppKit can quit")
                 hostWin.close()
 
+                let adminCmd = UpdateChecker.adminShellCommand(for: URL(fileURLWithPath: "/tmp/apply_admin_update.sh"))
+                try check(
+                    adminCmd.contains("/bin/sh") && !adminCmd.contains("nohup") && !adminCmd.contains("&"),
+                    "Admin update command executes synchronously without nohup/backgrounding"
+                )
+
+                func scriptDefinesCacheBeforeLog(_ s: String) -> Bool {
+                    guard let c = s.range(of: "CACHE_DIR="), let l = s.range(of: "LOG_DIR=") else { return false }
+                    return c.lowerBound < l.lowerBound
+                }
+                func checkShellSyntax(_ script: String, name: String) throws {
+                    let u = cacheTestDir.appendingPathComponent(name)
+                    try script.write(to: u, atomically: true, encoding: .utf8)
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    p.arguments = ["-n", u.path]
+                    try p.run()
+                    p.waitUntilExit()
+                    try check(p.terminationStatus == 0, "\(name) passes /bin/sh -n syntax check")
+                }
+
                 let adminScript = UpdateChecker.buildAdminInstallScript(
-                    oldPID: 12345,
                     userID: 501,
                     newApp: URL(fileURLWithPath: "/tmp/WhiteSee-new.app"),
                     targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
                     backupApp: URL(fileURLWithPath: "/Applications/.WhiteSee-old-12345.app"),
-                    pkgURL: fakePkg,
-                    stageDir: cacheTestDir,
                     cacheDir: cacheTestDir
                 )
                 try check(
-                    adminScript.contains("kill -TERM")
-                        && adminScript.contains("kill -KILL")
-                        && adminScript.contains("/usr/bin/sudo -H -u")
-                        && adminScript.contains("/bin/launchctl asuser")
+                    scriptDefinesCacheBeforeLog(adminScript)
                         && adminScript.contains("chown -R")
                         && adminScript.contains("last-update-admin.log")
                         && !adminScript.contains("/tmp/whitesee-update-admin.log")
                         && !adminScript.contains("open -n"),
-                    "Admin update script escalates exit signals, drops privileges on relaunch, fixes ownership, and logs output"
+                    "Admin update script defines CACHE_DIR before LOG_DIR, fixes ownership, and logs output safely"
                 )
-                let userScript = UpdateChecker.buildDirectSwapScript(
+                try checkShellSyntax(adminScript, name: "check_admin.sh")
+
+                let relaunchScript = UpdateChecker.buildRelaunchScript(
                     oldPID: 12345,
-                    newApp: URL(fileURLWithPath: "/tmp/WhiteSee-new.app"),
                     targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
-                    backupApp: URL(fileURLWithPath: "/Applications/.WhiteSee-old-12345.app"),
                     stageDir: cacheTestDir,
                     cacheDir: cacheTestDir
                 )
                 try check(
-                    userScript.contains("kill -TERM")
-                        && userScript.contains("kill -KILL")
+                    scriptDefinesCacheBeforeLog(relaunchScript)
+                        && relaunchScript.contains("kill -TERM")
+                        && relaunchScript.contains("kill -KILL")
+                        && relaunchScript.contains("last-update-user.log")
+                        && relaunchScript.contains(#"/usr/bin/open "$TARGET" --args --whitesee-updated"#)
+                        && !relaunchScript.contains("/tmp/whitesee-update-user.log")
+                        && !relaunchScript.contains("open -n"),
+                    "Relaunch script defines CACHE_DIR before LOG_DIR, escalates exit signals, and reopens without -n"
+                )
+                try checkShellSyntax(relaunchScript, name: "check_relaunch.sh")
+
+                let swapTestRoot = FileManager.default.temporaryDirectory.appendingPathComponent("whitesee-swap-test-\(UUID().uuidString)", isDirectory: true)
+                defer { try? FileManager.default.removeItem(at: swapTestRoot) }
+                let fakeCacheDir = swapTestRoot.appendingPathComponent("Updates", isDirectory: true)
+                let fakeTarget = swapTestRoot.appendingPathComponent("WhiteSee.app", isDirectory: true)
+                let fakeNew = swapTestRoot.appendingPathComponent("WhiteSee-new.app", isDirectory: true)
+                let fakeBackup = swapTestRoot.appendingPathComponent(".WhiteSee-old-99999.app", isDirectory: true)
+                for appDir in [fakeTarget, fakeNew] {
+                    try FileManager.default.createDirectory(at: appDir.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+                }
+                try FileManager.default.createDirectory(at: fakeCacheDir, withIntermediateDirectories: true)
+                let oldPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.11.21"], format: .xml, options: 0)
+                let newPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.11.22"], format: .xml, options: 0)
+                try oldPlist.write(to: fakeTarget.appendingPathComponent("Contents/Info.plist"))
+                try newPlist.write(to: fakeNew.appendingPathComponent("Contents/Info.plist"))
+
+                let userScript = UpdateChecker.buildDirectSwapScript(
+                    newApp: fakeNew,
+                    targetApp: fakeTarget,
+                    backupApp: fakeBackup,
+                    cacheDir: fakeCacheDir
+                )
+                try check(
+                    scriptDefinesCacheBeforeLog(userScript)
                         && userScript.contains("last-update-user.log")
                         && !userScript.contains("/tmp/whitesee-update-user.log")
                         && !userScript.contains("open -n"),
-                    "Direct update script escalates exit signals and logs output"
+                    "Direct update script defines CACHE_DIR before LOG_DIR and logs output safely"
+                )
+                let directScriptURL = swapTestRoot.appendingPathComponent("apply_update.sh")
+                try userScript.write(to: directScriptURL, atomically: true, encoding: .utf8)
+                let swapProc = Process()
+                swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                swapProc.arguments = [directScriptURL.path]
+                swapProc.currentDirectoryURL = URL(fileURLWithPath: "/")
+                try swapProc.run()
+                swapProc.waitUntilExit()
+                let fakeLog = fakeCacheDir.deletingLastPathComponent().appendingPathComponent("last-update-user.log")
+                try check(
+                    swapProc.terminationStatus == 0
+                        && UpdateChecker.installedBundleVersion(at: fakeTarget) == "1.11.22"
+                        && UpdateChecker.isInstalledVersionAtLeast("1.11.22", at: fakeTarget)
+                        && FileManager.default.fileExists(atPath: fakeLog.path)
+                        && !FileManager.default.fileExists(atPath: fakeBackup.path)
+                        && !FileManager.default.fileExists(atPath: fakeCacheDir.path),
+                    "Direct swap script executes cleanly from cwd=/, updates Info.plist on disk, writes log, and cleans up backup/cache"
                 )
 
                 defer { AppCoordinator.shared.closeSettingsWindow() }

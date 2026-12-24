@@ -1,5 +1,12 @@
 # WhiteSee 更新日志
 
+## v1.11.23
+- **彻底修复 macOS 应用内更新输入密码退出后仍为旧版的问题**：
+  - 重构 [UpdateChecker.swift](macos/Sources/UpdateChecker.swift) 为两阶段更新：**阶段 1** 在退出前同步执行原子替换（`osascript` 同步调用 `/bin/sh`，移除会被 macOS `authtrampoline` 立即终止的后台 `nohup ... &`），替换后自动 `chown -R` 移交当前用户所有权（后续升级无需再输密码）；**阶段 2** 直接从磁盘读取 `Contents/Info.plist` 确认新版本已落盘后，再通过 `Darwin.posix_spawn(POSIX_SPAWN_SETSID)` 启动独立用户会话重启脚本并退出；若授权取消或替换未生效则保留缓存包并打开系统安装器，绝不误退回旧版。
+  - 修复 `v1.11.22` 中 `buildDirectSwapScript` / `buildAdminInstallScript` 在 `CACHE_DIR` 定义前就展开 `LOG_DIR="$(dirname "$CACHE_DIR")"` 导致在 `cwd=/` 只读根目录写日志报错中止的顺序缺陷，并为管理员日志补充 `EXIT trap` 所有权移交。
+  - 在 [SelfTest.swift](macos/Sources/SelfTest.swift) 补充回归测试：校验提权命令不含 `nohup`/`&`、`CACHE_DIR=` 先于 `LOG_DIR=`、`/bin/sh -n` 语法校验，并在 `cwd=/` 下真实执行 `buildDirectSwapScript` 验证磁盘版本更新与缓存清理（总计 277 项通过）。
+- **双端版本同步**：同步 Windows 端至 `v1.11.23` 保持双端版本号与热更新元数据一致。
+
 ## v1.11.22
 - **修复 Windows 端视频与实况照片无法正常播放（静态抽动）及后续工具栏点击失效**：
   - 移除在 `WA_TranslucentBackground` 无边框 DWM 窗体中导致视频合成异常、几何避让抖动循环及全窗工具栏点击失效的原生子窗口 `QVideoWidget`（`WA_NativeWindow`），恢复纯 alien `QVideoSink` → `ImageCanvas` 渲染管线并移除全局事件过滤器与无用 `QtMultimediaWidgets` 打包依赖。

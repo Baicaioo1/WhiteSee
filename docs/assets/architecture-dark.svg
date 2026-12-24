@@ -13,7 +13,7 @@
 
   <g font-family="&quot;PingFang SC&quot;, &quot;Microsoft YaHei&quot;, &quot;Hiragino Sans GB&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Segoe UI&quot;, -apple-system, BlinkMacSystemFont, sans-serif">
     <text x="32" y="40" font-size="18" font-weight="700" fill="#F8FAFC">双端原生架构与文档自动同步管线</text>
-    <text x="888" y="40" text-anchor="end" font-size="12" fill="#A9B8CC">单一事实源驱动 · v1.11.22 (Build 44)</text>
+    <text x="888" y="40" text-anchor="end" font-size="12" fill="#A9B8CC">单一事实源驱动 · v1.11.23 (Build 45)</text>
 
     <!-- Column 1: macOS -->
     <rect x="32" y="60" width="256" height="178" rx="14" fill="#131D30" stroke="#26354F" stroke-width="1.2"/>

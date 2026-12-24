@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import SwiftUI
 
 private final class UpdateChunkWriter: @unchecked Sendable {
@@ -60,9 +61,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 修复 Windows 端视频与实况照片（Live Photo）无法正常播放（静态抽动）及后续工具栏点击失效：移除破坏无边框透明窗体合成与命中的原生 QVideoWidget，回归纯 QVideoSink → ImageCanvas 管线，补齐帧旋转/镜像校正及 10-bit HEVC 自动兼容转码。
-    • 修复 Windows 端视频页面无法自适应缩放：视频在智能适应、铺满画布、窗口缩放、全屏及分辨率切换时均可平滑自适应视口。
-    • macOS 更新脚本安全加固（移除 /tmp 固定日志与 open -n）、修复 Xcode 27.3 / Swift 6.4 编译兼容性并新增本机 Universal 打包上传脚本。
+    • 彻底修复 macOS 应用内更新输入管理员密码退出后仍为旧版的问题：将提权替换与直替重构为退出前同步原子替换（移除被 authtrampoline 中断的后台 nohup），并先于 LOG_DIR 定义 CACHE_DIR 消除只读根目录报错。
+    • 新增磁盘 Info.plist 版本实读校验与 Darwin posix_spawn(POSIX_SPAWN_SETSID) 用户会话重启：仅确认新版已落盘后才退出并重启，替换后自动移交当前用户所有权，后续升级免密码；异常时保留缓存包并唤起安装器不误退。
+    • 新增 SelfTest cwd=/ 真实替换执行回归测试，同步 Windows 端至 v1.11.23。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -128,7 +129,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.22"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.23"
     }
 
     func presentWindow() {
@@ -306,46 +307,88 @@ final class UpdateChecker: ObservableObject {
                     Self.replacementStrategy(for: currentApp)
                 }.value
 
-                UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
-
                 switch strategy {
                 case .directWritable:
-                    state = .installing("正在应用内替换并自动重启 WhiteSee…")
+                    state = .installing("正在应用内替换并校验新版…")
                     let pid = ProcessInfo.processInfo.processIdentifier
-                    try await Task.detached(priority: .userInitiated) {
-                        try Self.launchDirectSwap(
+                    let swapOK = await Task.detached(priority: .userInitiated) {
+                        let ok = Self.applyDirectSwap(
                             oldPID: pid,
                             newApp: extractedApp,
                             targetApp: currentApp,
                             stageDir: stageDir,
                             cacheDir: cacheDir
                         )
+                        return ok && Self.isInstalledVersionAtLeast(info.version, at: currentApp)
                     }.value
-                    terminateForUpdate()
+                    if swapOK {
+                        UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
+                        state = .installing("替换已完成，正在重启 WhiteSee…")
+                        let launched = await Task.detached(priority: .userInitiated) {
+                            Self.launchDetachedRelaunch(
+                                oldPID: pid,
+                                targetApp: currentApp,
+                                stageDir: stageDir,
+                                cacheDir: cacheDir
+                            )
+                        }.value
+                        if !launched {
+                            state = .readyToInstall(pkgDest, "新版已替换完成，请手动重新打开 WhiteSee。")
+                            return
+                        }
+                        terminateForUpdate()
+                    } else {
+                        UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
+                        state = .readyToInstall(
+                            pkgDest,
+                            "应用内替换未完成（请检查 ~/Library/Caches/local.baicai.yinglan/last-update-user.log）。安装包已保留在本地缓存，已为你打开安装器。"
+                        )
+                        Self.openWithInstallerApp(pkgDest)
+                    }
 
                 case .adminPackage:
-                    state = .installing("请在系统弹窗中输入管理员密码以自动替换并重启…")
+                    state = .installing("请在系统弹窗中输入管理员密码以完成替换…")
                     let pid = ProcessInfo.processInfo.processIdentifier
                     let uid = getuid()
-                    let ok = await Task.detached(priority: .userInitiated) {
-                        Self.launchAdminInstall(
+                    let result = await Task.detached(priority: .userInitiated) { () -> (status: Int32, stderr: String, verified: Bool) in
+                        let res = Self.applyAdminSwap(
                             oldPID: pid,
                             userID: uid,
                             newApp: extractedApp,
                             targetApp: currentApp,
-                            pkgURL: pkgDest,
                             stageDir: stageDir,
                             cacheDir: cacheDir
                         )
+                        let verified = res.status == 0 && Self.isInstalledVersionAtLeast(info.version, at: currentApp)
+                        return (res.status, res.stderr, verified)
                     }.value
-                    if ok {
-                        state = .installing("授权已通过，正在自动替换并重启 WhiteSee…")
+                    if result.verified {
+                        UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
+                        state = .installing("授权与替换已完成，正在重启 WhiteSee…")
+                        let launched = await Task.detached(priority: .userInitiated) {
+                            Self.launchDetachedRelaunch(
+                                oldPID: pid,
+                                targetApp: currentApp,
+                                stageDir: stageDir,
+                                cacheDir: cacheDir
+                            )
+                        }.value
+                        if !launched {
+                            state = .readyToInstall(pkgDest, "新版已替换完成，请手动重新打开 WhiteSee。")
+                            return
+                        }
                         terminateForUpdate()
                     } else {
-                        state = .readyToInstall(
-                            pkgDest,
-                            "已取消系统授权。安装包已保留在本地缓存，下次点击更新可直接安装，无需重新下载；你也可以点击下方按钮直接打开安装器。"
-                        )
+                        UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
+                        let lowerErr = result.stderr.lowercased()
+                        let isCanceled = lowerErr.contains("-128") || lowerErr.contains("cancel") || lowerErr.contains("取消")
+                        let msg: String
+                        if isCanceled {
+                            msg = "已取消系统授权。安装包已保留在本地缓存，下次点击更新可直接安装，无需重新下载；你也可以点击下方按钮直接打开安装器。"
+                        } else {
+                            msg = "自动替换未生效（请检查 ~/Library/Caches/local.baicai.yinglan/last-update-admin.log）。安装包已保留在本地缓存，已为你打开安装器。"
+                        }
+                        state = .readyToInstall(pkgDest, msg)
                         Self.openWithInstallerApp(pkgDest)
                     }
 
@@ -775,23 +818,65 @@ final class UpdateChecker: ObservableObject {
         )
     }
 
-    private nonisolated static func runDetachedAdminScript(_ scriptURL: URL) -> Bool {
-        // Critical: redirect stdin/stdout/stderr to nullDevice both in osascript AND inside the shell command,
-        // so AppleScript returns immediately upon auth instead of deadlocking while waiting for oldPID to exit.
-        let shellCmd = "(/usr/bin/nohup /bin/sh \(shellQuote(scriptURL.path)) </dev/null >/dev/null 2>&1 &)"
+    internal nonisolated static func installedBundleVersion(at appURL: URL) -> String? {
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = obj as? [String: Any],
+              let ver = dict["CFBundleShortVersionString"] as? String,
+              !ver.isEmpty else {
+            return nil
+        }
+        return ver
+    }
+
+    internal nonisolated static func isInstalledVersionAtLeast(_ expected: String, at appURL: URL) -> Bool {
+        guard let diskVer = installedBundleVersion(at: appURL) else { return false }
+        return !isNewer(remote: expected, current: diskVer)
+    }
+
+    internal nonisolated static func adminShellCommand(for scriptURL: URL) -> String {
+        "/bin/sh \(shellQuote(scriptURL.path))"
+    }
+
+    private nonisolated static func runAdminInstallScript(_ scriptURL: URL) -> (status: Int32, stderr: String) {
+        // Run synchronously so authtrampoline never tears down a backgrounded child before the bundle swap finishes.
+        let shellCmd = adminShellCommand(for: scriptURL)
         let appleScript = "do shell script \"\(appleScriptQuote(shellCmd))\" with administrator privileges"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", appleScript]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        } catch {
-            return false
+        let res = runCommand("/usr/bin/osascript", ["-e", appleScript])
+        return (res.status, res.stderr)
+    }
+
+    private nonisolated static func spawnDetachedShellScript(_ scriptURL: URL) throws {
+        var fileActions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&fileActions) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+        var attr: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attr) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+
+        let argvStrings = ["/bin/sh", scriptURL.path]
+        var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
+        argv.append(nil)
+        defer {
+            for ptr in argv {
+                if let ptr { free(ptr) }
+            }
+        }
+
+        var pid: pid_t = 0
+        let status = posix_spawn(&pid, "/bin/sh", &fileActions, &attr, &argv, environ)
+        guard status == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(status))
         }
     }
 
@@ -894,46 +979,23 @@ final class UpdateChecker: ObservableObject {
     }
 
     internal nonisolated static func buildDirectSwapScript(
-        oldPID: Int32,
         newApp: URL,
         targetApp: URL,
         backupApp: URL,
-        stageDir: URL,
         cacheDir: URL
     ) -> String {
         """
         #!/bin/sh
+        CACHE_DIR=\(shellQuote(cacheDir.path))
         LOG_DIR="$(dirname "$CACHE_DIR")"
         mkdir -p "$LOG_DIR" 2>/dev/null || true
         LOG="$LOG_DIR/last-update-user.log"
         [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
         exec </dev/null >"$LOG" 2>&1
-        PID=\(oldPID)
         NEW_APP=\(shellQuote(newApp.path))
         TARGET=\(shellQuote(targetApp.path))
         BACKUP=\(shellQuote(backupApp.path))
-        STAGE=\(shellQuote(stageDir.path))
-        CACHE_DIR=\(shellQuote(cacheDir.path))
-        LSREG='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
-        i=0
-        while kill -0 "$PID" 2>/dev/null; do
-          i=$((i + 1))
-          [ "$i" -ge 20 ] && break
-          sleep 0.2
-        done
-        if kill -0 "$PID" 2>/dev/null; then
-          kill -TERM "$PID" 2>/dev/null || true
-          j=0
-          while kill -0 "$PID" 2>/dev/null; do
-            j=$((j + 1))
-            [ "$j" -ge 15 ] && break
-            sleep 0.2
-          done
-        fi
-        if kill -0 "$PID" 2>/dev/null; then
-          kill -KILL "$PID" 2>/dev/null || true
-          sleep 0.3
-        fi
+        [ -d "$NEW_APP" ] || { echo "missing NEW_APP: $NEW_APP"; exit 1; }
         rm -rf "$BACKUP" 2>/dev/null || true
         if [ -d "$TARGET" ]; then
           mv "$TARGET" "$BACKUP" || exit 1
@@ -941,52 +1003,70 @@ final class UpdateChecker: ObservableObject {
         if mv "$NEW_APP" "$TARGET"; then
           rm -rf "$BACKUP" 2>/dev/null || true
           /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-          [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
-          rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-          /usr/bin/open "$TARGET" --args --whitesee-updated
+          rm -rf "$CACHE_DIR" 2>/dev/null || true
+          exit 0
         else
-          [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"
+          [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET" 2>/dev/null || true
           exit 1
         fi
         """
     }
 
     internal nonisolated static func buildAdminInstallScript(
-        oldPID: Int32,
         userID: uid_t,
         newApp: URL,
         targetApp: URL,
         backupApp: URL,
-        pkgURL: URL,
-        stageDir: URL,
         cacheDir: URL
     ) -> String {
         """
         #!/bin/sh
+        USER_ID=\(userID)
+        CACHE_DIR=\(shellQuote(cacheDir.path))
         LOG_DIR="$(dirname "$CACHE_DIR")"
         mkdir -p "$LOG_DIR" 2>/dev/null || true
         LOG="$LOG_DIR/last-update-admin.log"
         [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
         exec </dev/null >"$LOG" 2>&1
-        PID=\(oldPID)
-        USER_ID=\(userID)
-        USER_NAME=$(/usr/bin/id -un "$USER_ID" 2>/dev/null || /usr/bin/stat -f %Su /dev/console)
+        trap '/usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true' EXIT
         NEW_APP=\(shellQuote(newApp.path))
         TARGET=\(shellQuote(targetApp.path))
         BACKUP=\(shellQuote(backupApp.path))
-        PKG=\(shellQuote(pkgURL.path))
-        STAGE=\(shellQuote(stageDir.path))
+        [ -d "$NEW_APP" ] || { echo "missing NEW_APP: $NEW_APP"; exit 1; }
+        rm -rf "$BACKUP" 2>/dev/null || true
+        if [ -d "$TARGET" ]; then
+          mv "$TARGET" "$BACKUP" || exit 1
+        fi
+        if mv "$NEW_APP" "$TARGET"; then
+          /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
+          /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+          rm -rf "$BACKUP" "$CACHE_DIR" 2>/dev/null || true
+          exit 0
+        else
+          [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET" 2>/dev/null || true
+          exit 1
+        fi
+        """
+    }
+
+    internal nonisolated static func buildRelaunchScript(
+        oldPID: Int32,
+        targetApp: URL,
+        stageDir: URL,
+        cacheDir: URL
+    ) -> String {
+        """
+        #!/bin/sh
         CACHE_DIR=\(shellQuote(cacheDir.path))
+        LOG_DIR="$(dirname "$CACHE_DIR")"
+        mkdir -p "$LOG_DIR" 2>/dev/null || true
+        LOG="$LOG_DIR/last-update-user.log"
+        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
+        exec </dev/null >>"$LOG" 2>&1
+        PID=\(oldPID)
+        TARGET=\(shellQuote(targetApp.path))
+        STAGE=\(shellQuote(stageDir.path))
         LSREG='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
-
-        relaunch_as_user() {
-          if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
-            /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "$USER_NAME" "$@" && return 0
-          fi
-          /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "#$USER_ID" "$@" && return 0
-          /bin/launchctl asuser "$USER_ID" "$@"
-        }
-
         i=0
         while kill -0 "$PID" 2>/dev/null; do
           i=$((i + 1))
@@ -1006,90 +1086,25 @@ final class UpdateChecker: ObservableObject {
           kill -KILL "$PID" 2>/dev/null || true
           sleep 0.3
         fi
-
-        # Prefer direct elevated atomic swap (and hand ownership to user so future updates need no password).
-        rm -rf "$BACKUP" 2>/dev/null || true
-        if [ -d "$NEW_APP" ] && [ -d "$TARGET" ]; then
-          if mv "$TARGET" "$BACKUP"; then
-            if mv "$NEW_APP" "$TARGET"; then
-              /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
-              /usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true
-              /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-              [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
-              rm -rf "$BACKUP" "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-              relaunch_as_user /usr/bin/open "$TARGET" --args --whitesee-updated
-              exit 0
-            else
-              mv "$BACKUP" "$TARGET" 2>/dev/null || true
-            fi
-          fi
-        fi
-
-        # Fallback: install package via system installer CLI.
-        if /usr/sbin/installer -pkg "$PKG" -target /; then
-          /usr/sbin/chown -R "$USER_ID:staff" /Applications/WhiteSee.app 2>/dev/null || true
-          /usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true
-          /usr/bin/xattr -dr com.apple.quarantine /Applications/WhiteSee.app 2>/dev/null || true
-          [ -x "$LSREG" ] && relaunch_as_user "$LSREG" -f /Applications/WhiteSee.app >/dev/null 2>&1 || true
-          rm -rf "$CACHE_DIR" "$STAGE" 2>/dev/null || true
-          relaunch_as_user /usr/bin/open /Applications/WhiteSee.app --args --whitesee-updated
-          exit 0
-        fi
-
-        # Last resort: keep cached pkg intact and explicitly open Installer.app (never Finder).
+        [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
         rm -rf "$STAGE" 2>/dev/null || true
-        if ! relaunch_as_user /usr/bin/open -b com.apple.installer "$PKG" 2>/dev/null; then
-          relaunch_as_user /usr/bin/open "$PKG"
-        fi
+        /usr/bin/open "$TARGET" --args --whitesee-updated
         """
     }
 
-    private nonisolated static func launchDirectSwap(
+    private nonisolated static func applyDirectSwap(
         oldPID: Int32,
         newApp: URL,
         targetApp: URL,
-        stageDir: URL,
-        cacheDir: URL
-    ) throws {
-        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
-        let scriptURL = stageDir.appendingPathComponent("apply_update.sh")
-        let script = buildDirectSwapScript(
-            oldPID: oldPID,
-            newApp: newApp,
-            targetApp: targetApp,
-            backupApp: backupApp,
-            stageDir: stageDir,
-            cacheDir: cacheDir
-        )
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = [scriptURL.path]
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        try proc.run()
-    }
-
-    private nonisolated static func launchAdminInstall(
-        oldPID: Int32,
-        userID: uid_t,
-        newApp: URL,
-        targetApp: URL,
-        pkgURL: URL,
         stageDir: URL,
         cacheDir: URL
     ) -> Bool {
         let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
-        let scriptURL = stageDir.appendingPathComponent("apply_admin_update.sh")
-        let script = buildAdminInstallScript(
-            oldPID: oldPID,
-            userID: userID,
+        let scriptURL = stageDir.appendingPathComponent("apply_update.sh")
+        let script = buildDirectSwapScript(
             newApp: newApp,
             targetApp: targetApp,
             backupApp: backupApp,
-            pkgURL: pkgURL,
-            stageDir: stageDir,
             cacheDir: cacheDir
         )
         do {
@@ -1097,7 +1112,54 @@ final class UpdateChecker: ObservableObject {
         } catch {
             return false
         }
-        return runDetachedAdminScript(scriptURL)
+        return runCommand("/bin/sh", [scriptURL.path]).status == 0
+    }
+
+    private nonisolated static func applyAdminSwap(
+        oldPID: Int32,
+        userID: uid_t,
+        newApp: URL,
+        targetApp: URL,
+        stageDir: URL,
+        cacheDir: URL
+    ) -> (status: Int32, stderr: String) {
+        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
+        let scriptURL = stageDir.appendingPathComponent("apply_admin_update.sh")
+        let script = buildAdminInstallScript(
+            userID: userID,
+            newApp: newApp,
+            targetApp: targetApp,
+            backupApp: backupApp,
+            cacheDir: cacheDir
+        )
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+        return runAdminInstallScript(scriptURL)
+    }
+
+    private nonisolated static func launchDetachedRelaunch(
+        oldPID: Int32,
+        targetApp: URL,
+        stageDir: URL,
+        cacheDir: URL
+    ) -> Bool {
+        let scriptURL = stageDir.appendingPathComponent("relaunch_update.sh")
+        let script = buildRelaunchScript(
+            oldPID: oldPID,
+            targetApp: targetApp,
+            stageDir: stageDir,
+            cacheDir: cacheDir
+        )
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try spawnDetachedShellScript(scriptURL)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Version & Release Note Parsing
