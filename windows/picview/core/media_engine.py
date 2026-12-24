@@ -946,7 +946,7 @@ def convert_media(
 _COMPAT_LOCK = threading.Lock()
 
 
-def prepare_compatible_playback_mp4(path: str) -> str | None:
+def prepare_compatible_playback_mp4(path: str, force_transcode: bool = False) -> str | None:
     """Create or reuse a cached H.264/AAC MP4 copy so exotic video containers play smoothly in QMediaPlayer."""
     if not path or not os.path.exists(path):
         return None
@@ -957,41 +957,43 @@ def prepare_compatible_playback_mp4(path: str) -> str | None:
         cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeTranscode"
         cache_dir.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha1(f"{os.path.normpath(path)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
-        target_mp4 = cache_dir / f"{digest}.mp4"
+        suffix = "_tc" if force_transcode else ""
+        target_mp4 = cache_dir / f"{digest}{suffix}.mp4"
         if target_mp4.exists() and target_mp4.stat().st_size > 1024:
             return os.path.normpath(str(target_mp4))
 
         with _COMPAT_LOCK:
             if target_mp4.exists() and target_mp4.stat().st_size > 1024:
                 return os.path.normpath(str(target_mp4))
-            tmp_mp4 = cache_dir / f"{digest}.{threading.get_ident()}.tmp.mp4"
+            tmp_mp4 = cache_dir / f"{digest}{suffix}.{threading.get_ident()}.tmp.mp4"
             try:
                 # 1. Try instant packet remux when streams are already MP4-compatible (e.g. MKV/FLV/TS with H.264+AAC).
                 remuxed = False
-                try:
-                    with av.open(path) as in_c:
-                        vstreams = in_c.streams.video
-                        astreams = in_c.streams.audio
-                        if vstreams:
-                            in_v = vstreams[0]
-                            v_name = (in_v.codec_context.name or "").lower()
-                            in_a = astreams[0] if astreams else None
-                            a_name = (in_a.codec_context.name or "").lower() if in_a is not None else ""
-                            if v_name in ("h264", "hevc") and (in_a is None or a_name in ("aac", "mp3")):
-                                with av.open(str(tmp_mp4), mode="w", format="mp4") as out_c:
-                                    out_v = out_c.add_stream_from_template(in_v)
-                                    out_a = out_c.add_stream_from_template(in_a) if in_a is not None else None
-                                    demux_streams = [in_v] + ([in_a] if in_a is not None else [])
-                                    for pkt in in_c.demux(demux_streams):
-                                        if pkt.dts is None:
-                                            continue
-                                        pkt.stream = out_v if pkt.stream == in_v else out_a
-                                        out_c.mux(pkt)
-                                remuxed = tmp_mp4.exists() and tmp_mp4.stat().st_size > 1024
-                except Exception:
-                    remuxed = False
-                    if tmp_mp4.exists():
-                        tmp_mp4.unlink(missing_ok=True)
+                if not force_transcode:
+                    try:
+                        with av.open(path) as in_c:
+                            vstreams = in_c.streams.video
+                            astreams = in_c.streams.audio
+                            if vstreams:
+                                in_v = vstreams[0]
+                                v_name = (in_v.codec_context.name or "").lower()
+                                in_a = astreams[0] if astreams else None
+                                a_name = (in_a.codec_context.name or "").lower() if in_a is not None else ""
+                                if v_name in ("h264", "hevc") and (in_a is None or a_name in ("aac", "mp3")):
+                                    with av.open(str(tmp_mp4), mode="w", format="mp4") as out_c:
+                                        out_v = out_c.add_stream_from_template(in_v)
+                                        out_a = out_c.add_stream_from_template(in_a) if in_a is not None else None
+                                        demux_streams = [in_v] + ([in_a] if in_a is not None else [])
+                                        for pkt in in_c.demux(demux_streams):
+                                            if pkt.dts is None:
+                                                continue
+                                            pkt.stream = out_v if pkt.stream == in_v else out_a
+                                            out_c.mux(pkt)
+                                    remuxed = tmp_mp4.exists() and tmp_mp4.stat().st_size > 1024
+                    except Exception:
+                        remuxed = False
+                        if tmp_mp4.exists():
+                            tmp_mp4.unlink(missing_ok=True)
 
                 if not remuxed:
                     ok, _msg = _transcode_video(path, tmp_mp4, "mp4", max_edge=0)

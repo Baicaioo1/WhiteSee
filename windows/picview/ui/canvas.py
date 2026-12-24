@@ -306,6 +306,7 @@ class ImageCanvas(QWidget):
         self._zoom: float = 1.0
         self._offset: QPointF = QPointF(0.0, 0.0)  # Pan offset from canvas center
         self._fit_mode: bool = True
+        self._fill_auto_mode: bool = False
         self._smooth_zoom_enabled: bool = True
         self._target_zoom: float | None = None
         self._zoom_anchor: QPointF | None = None
@@ -399,10 +400,14 @@ class ImageCanvas(QWidget):
             self._stop_zoom_anim()
 
     def set_video_mode(self, enabled: bool) -> None:
-        self._is_video_mode = bool(enabled)
+        next_mode = bool(enabled)
+        changed = self._is_video_mode != next_mode
+        self._is_video_mode = next_mode
         if not self._is_video_mode:
             self._video_qimage = QImage()
             self._video_playing = False
+        elif changed and self.has_image() and self._fit_mode:
+            self.refit_if_auto()
 
     def set_video_playing(self, playing: bool) -> None:
         next_state = bool(playing)
@@ -482,6 +487,7 @@ class ImageCanvas(QWidget):
         self._stop_zoom_anim()
         self._stop_movie()
         self._is_video_mode = False
+        self._fill_auto_mode = False
         self._cropping = False
         self._undo_stack.clear()
         self._base_qimage = QImage()
@@ -498,6 +504,7 @@ class ImageCanvas(QWidget):
         self._stop_movie()
         self._is_video_mode = False
         self._video_playing = False
+        self._fill_auto_mode = False
         self._cropping = False
         self._undo_stack.clear()
         self._base_qimage = QImage()
@@ -525,6 +532,7 @@ class ImageCanvas(QWidget):
         self._is_video_mode = False
         self._video_playing = False
         self._video_qimage = QImage()
+        self._fill_auto_mode = False
         self._cropping = False
         self._crop_drag_mode = ""
         self._undo_stack.clear()
@@ -722,6 +730,7 @@ class ImageCanvas(QWidget):
             return
         had_img = self.has_image()
         prev_sz = self.image_size()
+        prev_rect = self._image_rect()
         self._is_video_mode = True
         self._loading = False
         self._error_message = ""
@@ -737,11 +746,29 @@ class ImageCanvas(QWidget):
         new_sz = self.image_size()
         if not had_img or new_sz != prev_sz:
             self._visual_rev += 1
-        if reset_view or not had_img or (self._fit_mode and new_sz != prev_sz):
+        if reset_view or not had_img:
             self.apply_initial_zoom()
+        elif new_sz != prev_sz:
+            if self._fit_mode:
+                self.refit_if_auto()
+            elif prev_sz.width() > 0 and new_sz.width() > 0:
+                self._zoom = max(
+                    self.MIN_ZOOM,
+                    min(self.MAX_ZOOM, self._zoom * (prev_sz.width() / float(new_sz.width()))),
+                )
+                self._clamp_offset()
+                self.zoom_changed.emit(self._zoom)
+                self.update()
+            else:
+                self._clamp_offset()
+                self.update()
         else:
             self._clamp_offset()
-            self.update(self._image_rect().toAlignedRect())
+            cur_rect = self._image_rect()
+            if cur_rect == prev_rect:
+                self.update(cur_rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+            else:
+                self.update()
 
     def _refresh_video_transform(self, refit: bool = False) -> None:
         if not self._base_qimage.isNull():
@@ -1057,10 +1084,13 @@ class ImageCanvas(QWidget):
     def get_zoom(self) -> float:
         return self._zoom
 
-    def _compute_fit_zoom(self, margin: int = 16) -> float:
+    def _compute_fit_zoom(self, margin: int | None = None) -> float:
         sz = self.image_size()
         if sz.isEmpty():
             return 1.0
+        if margin is None:
+            win = self.window()
+            margin = 0 if (win is not None and win.isFullScreen()) else 16
         avail_w = max(64, self.width() - margin * 2)
         avail_h = max(64, self.height() - margin * 2)
         return min(avail_w / sz.width(), avail_h / sz.height())
@@ -1071,25 +1101,40 @@ class ImageCanvas(QWidget):
             return 1.0
         return max(self.width() / sz.width(), self.height() / sz.height())
 
+    def _compute_auto_zoom(self) -> float:
+        if self._fill_auto_mode:
+            return self._compute_fill_zoom()
+        fit_z = self._compute_fit_zoom()
+        if self._strategy == WindowStrategy.SMART_FIT and not self._is_video_mode:
+            return min(1.0, fit_z)
+        return fit_z
+
+    def refit_if_auto(self) -> None:
+        if not self.has_image() or not self._fit_mode:
+            return
+        self._zoom = self._compute_auto_zoom()
+        self._offset = QPointF(0.0, 0.0)
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+
     def apply_initial_zoom(self) -> None:
         if not self.has_image():
             return
         self._stop_zoom_anim()
         self._offset = QPointF(0.0, 0.0)
-        fit_z = self._compute_fit_zoom()
         if self._strategy == WindowStrategy.ACTUAL_SIZE:
             self._zoom = 1.0
             self._fit_mode = False
+            self._fill_auto_mode = False
         elif self._strategy == WindowStrategy.FILL_WINDOW:
+            self._fit_mode = True
+            self._fill_auto_mode = True
             self._zoom = self._compute_fill_zoom()
-            self._fit_mode = False
-        elif self._strategy == WindowStrategy.SMART_FIT:
-            self._zoom = min(1.0, fit_z)
-            self._fit_mode = True
         else:
-            # FIT_WINDOW or ADAPT_WINDOW
-            self._zoom = fit_z
+            # SMART_FIT, FIT_WINDOW, or ADAPT_WINDOW (videos always scale to fit viewport)
             self._fit_mode = True
+            self._fill_auto_mode = False
+            self._zoom = self._compute_auto_zoom()
         self.zoom_changed.emit(self._zoom)
         self.update()
 
@@ -1097,9 +1142,10 @@ class ImageCanvas(QWidget):
         if not self.has_image():
             return
         self._stop_zoom_anim()
+        self._fit_mode = True
+        self._fill_auto_mode = False
         self._zoom = self._compute_fit_zoom()
         self._offset = QPointF(0.0, 0.0)
-        self._fit_mode = True
         self.zoom_changed.emit(self._zoom)
         self.update()
 
@@ -1160,6 +1206,7 @@ class ImageCanvas(QWidget):
 
         self._zoom = new_zoom
         self._fit_mode = False
+        self._fill_auto_mode = False
         self._clamp_offset()
         self._visual_rev += 1
         self.zoom_changed.emit(self._zoom)
@@ -1200,15 +1247,12 @@ class ImageCanvas(QWidget):
         self._stop_zoom_anim()
         if self.has_image():
             if self._fit_mode:
-                fit_z = self._compute_fit_zoom()
-                if self._strategy == WindowStrategy.SMART_FIT:
-                    self._zoom = min(1.0, fit_z)
-                else:
-                    self._zoom = fit_z
+                self._zoom = self._compute_auto_zoom()
                 self._offset = QPointF(0.0, 0.0)
                 self.zoom_changed.emit(self._zoom)
             else:
                 self._clamp_offset()
+            self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)

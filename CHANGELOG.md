@@ -1,5 +1,14 @@
 # WhiteSee 更新日志
 
+## v1.11.22
+- **修复 Windows 端视频与实况照片无法正常播放（静态抽动）及后续工具栏点击失效**：
+  - 移除在 `WA_TranslucentBackground` 无边框 DWM 窗体中导致视频合成异常、几何避让抖动循环及全窗工具栏点击失效的原生子窗口 `QVideoWidget`（`WA_NativeWindow`），恢复纯 alien `QVideoSink` → `ImageCanvas` 渲染管线并移除全局事件过滤器与无用 `QtMultimediaWidgets` 打包依赖。
+  - 新增 `_video_frame_to_qimage()` 处理帧旋转（`0°/90°/180°/270°`）与水平镜像元数据及 `QVideoFrame` 只读 `map/unmap` 兜底；连续空帧时自动升级为 `prepare_compatible_playback_mp4(..., force_transcode=True)` 强制转码 8-bit `yuv420p` H.264/AAC；修复懒创建 `video_bar` 未继承实时工具栏显示与可点击状态，以及实况切回静态图时的缩放跳变。
+- **修复 Windows 端视频页面无法自适应缩放**：
+  - 视频模式在默认「智能适应」策略下随视口与全屏自适应缩放（不再卡死 `1.0` 上限，全屏自动去边距），修复「铺满画布」策略调整窗口大小时不跟随的问题；补齐进入视频模式、窗口缩放、切换全屏及视频帧尺寸变化（海报帧 → 4K / 实况静图 → `.mov`）的自动重适配与整帧重绘。
+- **macOS 安全与构建兼容加固**：
+  - 移除 macOS 更新脚本 `/tmp` 固定日志与 `open -n`（改为缓存目录独立日志），收紧 CI 权限，修复 Xcode 27.3 / Swift 6.4 在 `SelfTest`、`SettingsView` 与 `UpdateChecker` 中的编译兼容性，并新增本机 macOS Universal 打包上传脚本 `macos/upload_release.sh`。
+
 ## v1.11.21
 - **彻底解决 macOS 设置页面阻断更新重启的问题**：
   - 将 macOS「设置」从窗口模态 SwiftUI `.sheet(isPresented: $model.showSettings)` 重构为原生独立非模态 `NSWindow`（由 `AppCoordinator.showSettings(for:)` 与 `closeSettingsWindow()` 统一管理并实时同步深浅主题），彻底消除退出时主窗口被附加 sheet 拦截及关闭动画超时的问题。

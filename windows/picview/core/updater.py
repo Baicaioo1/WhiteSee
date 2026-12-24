@@ -34,9 +34,9 @@ MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 CURRENT_RELEASE_NOTES = (
-    "• 彻底解决 macOS 设置页面阻断更新重启的问题：将「设置」从窗口模态 Sheet 重构为原生独立非模态 NSWindow，实现 applicationShouldTerminate 返回 .terminateNow 并在重启前统一关闭设置窗口。\n"
-    "• 新增 macOS SelfTest 回归校验，验证设置窗口独立非模态属性及退出流程正常释放。\n"
-    "• 同步 Windows 端至 v1.11.21，延续缩略图快点零位移、纯线条外发光边框及 768px 高分辨率高斯模糊背景。"
+    "• 修复 Windows 端视频与实况照片无法正常播放（静态抽动）及后续整个窗口工具栏点击失效：移除破坏透明无边框窗体合成与命中的原生 QVideoWidget，回归纯 QVideoSink → ImageCanvas 管线，补齐旋转/镜像校正、只读 map 兜底与 10-bit HEVC 强制转码。\n"
+    "• 修复 Windows 端视频页面无法自适应缩放：视频在智能适应、铺满画布、窗口调整、全屏及海报帧/实况分辨率切换时自动适配视口并即时重绘。\n"
+    "• 同步 macOS 端至 v1.11.22（安全加固更新脚本日志与单实例拉起，修复 Xcode 27.3 / Swift 6.4 编译兼容）。"
 )
 
 

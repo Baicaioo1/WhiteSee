@@ -60,9 +60,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 彻底解决 macOS 设置页面阻断更新重启的问题：将「设置」从窗口模态 Sheet 重构为原生独立非模态 NSWindow，不再附着主窗口或拦截退出；同步实现 applicationShouldTerminate 返回 .terminateNow，并在重启前统一关闭设置窗口与其它非更新窗口。
-    • 新增 SelfTest 回归校验：验证设置窗口独立非模态属性（sheetParent == nil）、更新清理与系统退出回调均正常关闭设置窗口并允许立即重启。
-    • 延续双端缩略图快点零位移、纯线条柔和外发光边框及 Windows 768px 高分辨率高斯模糊背景优化。
+    • 修复 Windows 端视频与实况照片（Live Photo）无法正常播放（静态抽动）及后续工具栏点击失效：移除破坏无边框透明窗体合成与命中的原生 QVideoWidget，回归纯 QVideoSink → ImageCanvas 管线，补齐帧旋转/镜像校正及 10-bit HEVC 自动兼容转码。
+    • 修复 Windows 端视频页面无法自适应缩放：视频在智能适应、铺满画布、窗口缩放、全屏及分辨率切换时均可平滑自适应视口。
+    • macOS 更新脚本安全加固（移除 /tmp 固定日志与 open -n）、修复 Xcode 27.3 / Swift 6.4 编译兼容性并新增本机 Universal 打包上传脚本。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -128,7 +128,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.21"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.22"
     }
 
     func presentWindow() {
