@@ -62,7 +62,7 @@ struct SettingsView: View {
         _category = State(initialValue: category)
     }
 
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.24" }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.25" }
     private var isLight: Bool { settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light) }
 
     var body: some View {

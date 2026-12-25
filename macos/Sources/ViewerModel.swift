@@ -787,9 +787,9 @@ final class ViewerModel: ObservableObject {
         compareModel.enter(primaryURL: primary, secondaryURL: chosenSecondary, window: window)
     }
 
-    func exitCompare() {
+    func exitCompare(animated: Bool = true) {
         guard comparing else { return }
-        compareModel.exit(window: window)
+        compareModel.exit(window: window, animated: animated)
         comparing = false
         restoreCanvasFocus()
     }

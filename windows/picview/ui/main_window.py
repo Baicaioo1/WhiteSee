@@ -225,6 +225,7 @@ class PicViewMainWindow(QWidget):
         self._gallery: GalleryView | None = None
         self._compare_view = None
         self._compare_active: bool = False
+        self._compare_session_id: int = 0
         self._pre_compare_geometry: QRect | None = None
         self._filmstrip_slider_dragging: bool = False
         self._closing: bool = False
@@ -506,6 +507,7 @@ class PicViewMainWindow(QWidget):
             path_b = next((p for p in self._image_list if p != primary), primary or "")
         path_a = os.path.normpath(primary) if primary else path_b
         self._compare_active = True
+        self._compare_session_id += 1
         cv = self._ensure_compare_view()
         cv.set_wheel_scroll_enabled(self._cfg.filmstrip_wheel_scroll)
         cv.show()
@@ -525,12 +527,13 @@ class PicViewMainWindow(QWidget):
         if not self._compare_active:
             return
         self._compare_active = False
+        self._compare_session_id += 1
         if self._compare_view is not None:
             self._compare_view.teardown()
             self._compare_view.hide()
         if self._pre_compare_geometry is not None and not self._is_fullscreen and not self.isMaximized():
             self.setGeometry(self._pre_compare_geometry)
-            self._pre_compare_geometry = None
+        self._pre_compare_geometry = None
         self._sync_filmstrip_state()
         if self._active_video_path or self._live_video_path:
             self.video_bar.show()
@@ -539,7 +542,7 @@ class PicViewMainWindow(QWidget):
         self._focus_canvas()
 
     def _on_compare_adapt_requested(self, mode: str, aspect_a: float, aspect_b: float, chrome_h: int) -> None:
-        if self._is_fullscreen or self.isMaximized():
+        if not self._compare_active or self._is_fullscreen or self.isMaximized():
             return
         from .compare_view import compute_compare_window_rect
 
@@ -547,9 +550,9 @@ class PicViewMainWindow(QWidget):
         if not screen:
             return
         avail = screen.availableGeometry()
-        cur = self.geometry()
+        anchor = self._pre_compare_geometry if self._pre_compare_geometry is not None else self.geometry()
         tx, ty, tw, th = compute_compare_window_rect(
-            (cur.x(), cur.y(), cur.width(), cur.height()),
+            (anchor.x(), anchor.y(), anchor.width(), anchor.height()),
             (avail.x(), avail.y(), avail.width(), avail.height()),
             self.minimumWidth(),
             self.minimumHeight(),
@@ -685,15 +688,20 @@ class PicViewMainWindow(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(460, 340)
-        self.resize(self._cfg.window_width, self._cfg.window_height)
-
         screen = QGuiApplication.primaryScreen()
         if screen:
             geo = screen.availableGeometry()
+            max_w = max(self.minimumWidth(), int(round(geo.width() * 0.90)))
+            max_h = max(self.minimumHeight(), int(round(geo.height() * 0.90)))
+            init_w = min(max_w, max(self.minimumWidth(), int(self._cfg.window_width)))
+            init_h = min(max_h, max(self.minimumHeight(), int(self._cfg.window_height)))
+            self.resize(init_w, init_h)
             self.move(
                 geo.center().x() - self.width() // 2,
                 geo.center().y() - self.height() // 2,
             )
+        else:
+            self.resize(self._cfg.window_width, self._cfg.window_height)
 
     def _setup_widgets(self) -> None:
         self.canvas = ImageCanvas(self)
@@ -1823,7 +1831,7 @@ class PicViewMainWindow(QWidget):
         self._layout_overlays()
 
     def _adapt_window_if_needed(self, img_w: int, img_h: int) -> None:
-        if self._cfg.window_strategy != WindowStrategy.ADAPT_WINDOW:
+        if self._compare_active or self._cfg.window_strategy != WindowStrategy.ADAPT_WINDOW:
             return
         if self._is_fullscreen or self.isMaximized() or self._is_gallery_visible():
             return
@@ -3528,8 +3536,12 @@ class PicViewMainWindow(QWidget):
             self._scrub_engine.shutdown()
         self._unregister_global_hotkey()
         if not self._is_fullscreen and not self.isMaximized():
-            self._cfg.window_width = self.width()
-            self._cfg.window_height = self.height()
+            if self._compare_active and self._pre_compare_geometry is not None:
+                self._cfg.window_width = self._pre_compare_geometry.width()
+                self._cfg.window_height = self._pre_compare_geometry.height()
+            elif not self._compare_active:
+                self._cfg.window_width = self.width()
+                self._cfg.window_height = self.height()
             self._cfg_mgr.save()
         self.window_closed.emit(self)
         super().closeEvent(event)

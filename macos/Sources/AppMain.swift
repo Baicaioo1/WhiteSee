@@ -6,7 +6,8 @@ final class ViewerController: NSObject, NSWindowDelegate {
     let model = ViewerModel()
     let window: NSWindow
     init(purpose: ViewerWindowPurpose = .standard, source: ViewerModel? = nil) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 790), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let defaultSize = purpose == .standard ? ViewerSettings.defaultNormalWindowSize : NSSize(width: 1040, height: 700)
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: defaultSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         model.windowPurpose = purpose; model.sourceViewer = source; model.sourceTitle = source?.title ?? ""
         window.title = "WhiteSee"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
@@ -24,11 +25,34 @@ final class ViewerController: NSObject, NSWindowDelegate {
         }
         model.window = window
         window.contentView = NSHostingView(rootView: ViewerRoot(model: model))
-        window.center(); window.setFrameAutosaveName(purpose == .standard ? "YinglanViewer" : "WhiteSeeAuxiliaryViewer")
+        if purpose == .standard, let screen = window.screen ?? NSScreen.main {
+            let restored = ViewerSettings.shared.clampedNormalWindowFrame(in: screen.visibleFrame, minSize: window.minSize)
+            window.setFrame(restored, display: false)
+        } else {
+            window.center()
+        }
         model.updateWindowTitle()
     }
+    private func persistNormalFrameIfAppropriate() {
+        guard model.windowPurpose == .standard,
+              !model.comparing,
+              !window.styleMask.contains(.fullScreen) else { return }
+        ViewerSettings.shared.saveNormalWindowFrame(window.frame)
+    }
     func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    func windowWillClose(_ notification: Notification) { model.cleanup(); AppCoordinator.shared.viewers.removeAll { $0 === self } }
+    func windowDidEndLiveResize(_ notification: Notification) { persistNormalFrameIfAppropriate() }
+    func windowDidMove(_ notification: Notification) { persistNormalFrameIfAppropriate() }
+    func windowWillClose(_ notification: Notification) {
+        if model.windowPurpose == .standard {
+            if model.comparing, let saved = model.compareModel.preCompareFrame {
+                ViewerSettings.shared.saveNormalWindowFrame(saved)
+            } else {
+                persistNormalFrameIfAppropriate()
+            }
+        }
+        model.cleanup()
+        AppCoordinator.shared.viewers.removeAll { $0 === self }
+    }
 }
 
 @MainActor
@@ -261,18 +285,30 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
     }
     func fitWindow(_ model: ViewerModel) {
+        if model.comparing {
+            model.compareModel.adaptWindow(model.window, animated: true)
+            return
+        }
         guard model.mediaKind != .video, let image = model.image,
               image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0,
               let window = model.window, let screen = window.screen ?? NSScreen.main else { return }
-        let bounds = screen.visibleFrame.insetBy(dx: 60, dy: 60)
+        let visible = screen.visibleFrame.insetBy(dx: 40, dy: 40)
         let bars = ViewerSettings.shared
         let extra: CGFloat = model.autoHidingBars || model.immersive ? 0
             : bars[.top] + bars[.bottom] + 2 + (model.showGallery && !model.items.isEmpty ? bars[.thumbnails] + 1 : 0)
-        let availableHeight = max(120, bounds.height - extra)
-        let ratio = min(max(120, bounds.width) / image.size.width, availableHeight / image.size.height, 1)
+        let availableHeight = max(120, visible.height - extra)
+        let ratio = min(max(120, visible.width) / image.size.width, availableHeight / image.size.height, 1)
         guard ratio.isFinite, ratio > 0 else { return }
-        window.setContentSize(NSSize(width: max(800, image.size.width * ratio), height: max(530, image.size.height * ratio + extra)))
-        model.zoom = nil; window.center()
+        let targetW = min(visible.width, max(800, (image.size.width * ratio).rounded()))
+        let targetH = min(visible.height, max(530, (image.size.height * ratio + extra).rounded()))
+        let oldFrame = window.frame
+        let x = min(max(visible.minX, oldFrame.midX - targetW / 2), max(visible.minX, visible.maxX - targetW))
+        let y = min(max(visible.minY, oldFrame.midY - targetH / 2), max(visible.minY, visible.maxY - targetH))
+        window.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: targetW, height: targetH), display: true, animate: true)
+        model.zoom = nil
+        if model.windowPurpose == .standard && !window.styleMask.contains(.fullScreen) {
+            ViewerSettings.shared.saveNormalWindowFrame(window.frame)
+        }
     }
     private func add(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = .command) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; item.keyEquivalentModifierMask = modifiers; menu.addItem(item)

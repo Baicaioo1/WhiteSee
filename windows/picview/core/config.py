@@ -112,8 +112,8 @@ class AppConfig:
     ignored_update_version: str = ""
     mute_update_prompts: bool = False
     last_seen_version: str = ""
-    window_width: int = 1120
-    window_height: int = 740
+    window_width: int = 1080
+    window_height: int = 720
     recent_files: list[str] = field(default_factory=list)
 
 

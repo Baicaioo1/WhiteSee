@@ -260,7 +260,20 @@ enum SelfTest {
                 try check(!FileManager.default.fileExists(atPath: oldPkg.path),
                           "Update cache cleans up spent packages <= currentVersion")
 
-                // 8. Update termination sheet dismissal & admin relaunch script checks
+                // 8. PKG validation, termination sheet dismissal & Settings independent window
+                let validPkg = cacheTestDir.appendingPathComponent("valid.pkg")
+                try fakeBytes.write(to: validPkg)
+                let corruptPkg = cacheTestDir.appendingPathComponent("corrupt.pkg")
+                try Data("not a pkg".utf8).write(to: corruptPkg)
+                let tinyPkg = cacheTestDir.appendingPathComponent("tiny.pkg")
+                try Data([0x78, 0x61, 0x72, 0x21]).write(to: tinyPkg)
+                try check(
+                    UpdateChecker.validateDownloadedPackage(at: validPkg)
+                        && !UpdateChecker.validateDownloadedPackage(at: corruptPkg)
+                        && !UpdateChecker.validateDownloadedPackage(at: tinyPkg),
+                    "UpdateChecker validates xar! .pkg magic and rejects corrupt/truncated downloads"
+                )
+
                 let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
                 hostWin.isReleasedWhenClosed = false
                 hostWin.orderBack(nil)
@@ -275,109 +288,6 @@ enum SelfTest {
                 }
                 try check(hostWin.sheets.isEmpty && hostWin.attachedSheet == nil, "Update termination dismisses attached sheets so AppKit can quit")
                 hostWin.close()
-
-                let adminCmd = UpdateChecker.adminShellCommand(for: URL(fileURLWithPath: "/tmp/apply_admin_update.sh"))
-                try check(
-                    adminCmd.contains("/bin/sh") && !adminCmd.contains("nohup") && !adminCmd.contains("&"),
-                    "Admin update command executes synchronously without nohup/backgrounding"
-                )
-
-                func scriptDefinesCacheBeforeLog(_ s: String) -> Bool {
-                    guard let c = s.range(of: "CACHE_DIR="), let l = s.range(of: "LOG_DIR=") else { return false }
-                    return c.lowerBound < l.lowerBound
-                }
-                func checkShellSyntax(_ script: String, name: String) throws {
-                    let u = cacheTestDir.appendingPathComponent(name)
-                    try script.write(to: u, atomically: true, encoding: .utf8)
-                    let p = Process()
-                    p.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    p.arguments = ["-n", u.path]
-                    try p.run()
-                    p.waitUntilExit()
-                    try check(p.terminationStatus == 0, "\(name) passes /bin/sh -n syntax check")
-                }
-
-                let adminScript = UpdateChecker.buildAdminInstallScript(
-                    userID: 501,
-                    newApp: URL(fileURLWithPath: "/tmp/WhiteSee-new.app"),
-                    targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
-                    backupApp: URL(fileURLWithPath: "/Applications/.WhiteSee-old-12345.app"),
-                    cacheDir: cacheTestDir
-                )
-                try check(
-                    scriptDefinesCacheBeforeLog(adminScript)
-                        && adminScript.contains("chown -R")
-                        && adminScript.contains("last-update-admin.log")
-                        && !adminScript.contains("/tmp/whitesee-update-admin.log")
-                        && !adminScript.contains("open -n"),
-                    "Admin update script defines CACHE_DIR before LOG_DIR, fixes ownership, and logs output safely"
-                )
-                try checkShellSyntax(adminScript, name: "check_admin.sh")
-
-                let relaunchScript = UpdateChecker.buildRelaunchScript(
-                    oldPID: 12345,
-                    targetApp: URL(fileURLWithPath: "/Applications/WhiteSee.app"),
-                    stageDir: cacheTestDir,
-                    cacheDir: cacheTestDir
-                )
-                try check(
-                    scriptDefinesCacheBeforeLog(relaunchScript)
-                        && relaunchScript.contains("kill -TERM")
-                        && relaunchScript.contains("kill -KILL")
-                        && relaunchScript.contains("last-update-user.log")
-                        && relaunchScript.contains(#"/usr/bin/open "$TARGET" --args --whitesee-updated"#)
-                        && !relaunchScript.contains("/tmp/whitesee-update-user.log")
-                        && !relaunchScript.contains("open -n"),
-                    "Relaunch script defines CACHE_DIR before LOG_DIR, escalates exit signals, and reopens without -n"
-                )
-                try checkShellSyntax(relaunchScript, name: "check_relaunch.sh")
-
-                let swapTestRoot = FileManager.default.temporaryDirectory.appendingPathComponent("whitesee-swap-test-\(UUID().uuidString)", isDirectory: true)
-                defer { try? FileManager.default.removeItem(at: swapTestRoot) }
-                let fakeCacheDir = swapTestRoot.appendingPathComponent("Updates", isDirectory: true)
-                let fakeTarget = swapTestRoot.appendingPathComponent("WhiteSee.app", isDirectory: true)
-                let fakeNew = swapTestRoot.appendingPathComponent("WhiteSee-new.app", isDirectory: true)
-                let fakeBackup = swapTestRoot.appendingPathComponent(".WhiteSee-old-99999.app", isDirectory: true)
-                for appDir in [fakeTarget, fakeNew] {
-                    try FileManager.default.createDirectory(at: appDir.appendingPathComponent("Contents"), withIntermediateDirectories: true)
-                }
-                try FileManager.default.createDirectory(at: fakeCacheDir, withIntermediateDirectories: true)
-                let oldPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.11.21"], format: .xml, options: 0)
-                let newPlist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "1.11.22"], format: .xml, options: 0)
-                try oldPlist.write(to: fakeTarget.appendingPathComponent("Contents/Info.plist"))
-                try newPlist.write(to: fakeNew.appendingPathComponent("Contents/Info.plist"))
-
-                let userScript = UpdateChecker.buildDirectSwapScript(
-                    newApp: fakeNew,
-                    targetApp: fakeTarget,
-                    backupApp: fakeBackup,
-                    cacheDir: fakeCacheDir
-                )
-                try check(
-                    scriptDefinesCacheBeforeLog(userScript)
-                        && userScript.contains("last-update-user.log")
-                        && !userScript.contains("/tmp/whitesee-update-user.log")
-                        && !userScript.contains("open -n"),
-                    "Direct update script defines CACHE_DIR before LOG_DIR and logs output safely"
-                )
-                let directScriptURL = swapTestRoot.appendingPathComponent("apply_update.sh")
-                try userScript.write(to: directScriptURL, atomically: true, encoding: .utf8)
-                let swapProc = Process()
-                swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                swapProc.arguments = [directScriptURL.path]
-                swapProc.currentDirectoryURL = URL(fileURLWithPath: "/")
-                try swapProc.run()
-                swapProc.waitUntilExit()
-                let fakeLog = fakeCacheDir.deletingLastPathComponent().appendingPathComponent("last-update-user.log")
-                try check(
-                    swapProc.terminationStatus == 0
-                        && UpdateChecker.installedBundleVersion(at: fakeTarget) == "1.11.22"
-                        && UpdateChecker.isInstalledVersionAtLeast("1.11.22", at: fakeTarget)
-                        && FileManager.default.fileExists(atPath: fakeLog.path)
-                        && !FileManager.default.fileExists(atPath: fakeBackup.path)
-                        && !FileManager.default.fileExists(atPath: fakeCacheDir.path),
-                    "Direct swap script executes cleanly from cwd=/, updates Info.plist on disk, writes log, and cleans up backup/cache"
-                )
 
                 defer { AppCoordinator.shared.closeSettingsWindow() }
                 AppCoordinator.shared.showSettings(for: folderModel, activate: false)
@@ -415,17 +325,39 @@ enum SelfTest {
                 let noOverflow = ThumbnailScrollMath.thumbGeometry(trackWidth: 400, contentWidth: 300, containerWidth: 400, offsetX: 0)
                 try check(!noOverflow.visible, "Thumbnail slider hides cleanly when thumbnails fit without scrolling")
 
-                let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-                let cur = NSRect(x: 200, y: 150, width: 900, height: 600)
-                let sbs = CompareWindowGeometry.computeAdaptiveFrame(currentFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .sideBySide, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
-                let ovl = CompareWindowGeometry.computeAdaptiveFrame(currentFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .overlaySlider, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
-                try check(sbs.width > ovl.width && screen.contains(sbs) && screen.contains(ovl),
-                          "Compare adaptive window geometry expands wider for side-by-side than overlay and stays inside screen bounds")
+                let screen = NSRect(x: 0, y: 0, width: 2560, height: 1410)
+                let cur = NSRect(x: 740, y: 345, width: 1080, height: 720)
+                let sbs = CompareWindowGeometry.computeAdaptiveFrame(baseFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .sideBySide, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
+                let ovl = CompareWindowGeometry.computeAdaptiveFrame(baseFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .overlaySlider, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
+                let sbsAgain = CompareWindowGeometry.computeAdaptiveFrame(baseFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .sideBySide, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
+                try check(
+                    sbs.width > ovl.width
+                        && sbs.width <= 1782
+                        && ovl.width <= 1242
+                        && sbs == sbsAgain
+                        && screen.contains(sbs)
+                        && screen.contains(ovl),
+                    "Compare adaptive geometry stays restrained on 2560x1410, wider for side-by-side than overlay, and never drifts from baseFrame"
+                )
+
+                let frameSuite = "local.baicai.yinglan.window-frame-test." + UUID().uuidString
+                if let frameDefaults = UserDefaults(suiteName: frameSuite) {
+                    defer { frameDefaults.removePersistentDomain(forName: frameSuite) }
+                    let fs1 = ViewerSettings(defaults: frameDefaults)
+                    let initial = fs1.clampedNormalWindowFrame(in: screen, minSize: NSSize(width: 800, height: 530))
+                    try check(initial.size == ViewerSettings.defaultNormalWindowSize, "Default single-view window size is 1080x720")
+                    fs1.saveNormalWindowFrame(NSRect(x: 400, y: 200, width: 1100, height: 740))
+                    let fs2 = ViewerSettings(defaults: frameDefaults)
+                    let restored = fs2.clampedNormalWindowFrame(in: NSRect(x: 0, y: 0, width: 1000, height: 680), minSize: NSSize(width: 800, height: 530))
+                    try check(restored.width <= 900 && restored.height <= 612 && restored.minX >= 0 && restored.minY >= 0,
+                              "Saved single-view window frame clamps cleanly to smaller screens")
+                }
 
                 let cmp = CompareModel()
                 let cmpWin = NSWindow(contentRect: cur, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
                 cmpWin.minSize = NSSize(width: 800, height: 530)
                 cmpWin.isReleasedWhenClosed = false
+                let originalFrame = cmpWin.frame
                 defer { cmp.teardown(); cmpWin.close() }
                 cmp.enter(primaryURL: n1, secondaryURL: n2, window: cmpWin)
                 let cmpWait = Date(timeIntervalSinceNow: 5)
@@ -445,7 +377,9 @@ enum SelfTest {
                     try await Task.sleep(nanoseconds: 20_000_000)
                 }
                 try check(cmp.hasAnyVideo && cmp.duration >= 0.8, "CompareModel supports mixed video and image comparison")
-                cmp.exit(window: cmpWin)
+                cmp.exit(window: cmpWin, animated: false)
+                try check(abs(cmpWin.frame.width - originalFrame.width) <= 2 && abs(cmpWin.frame.height - originalFrame.height) <= 2,
+                          "Exiting compare restores the original single-view window dimensions")
 
                 // Stability regressions
                 let safeURLs = UpdateChecker.safeReleaseURLs(tag: "v1.11.24 测试", version: "1.11.24 测试")

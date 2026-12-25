@@ -114,6 +114,42 @@ final class ViewerSettings: ObservableObject {
         get { defaults.string(forKey: "lastSeenVersion") ?? "" }
         set { defaults.set(newValue, forKey: "lastSeenVersion") }
     }
+    static let defaultNormalWindowSize = NSSize(width: 1080, height: 720)
+    var savedNormalWindowFrame: NSRect? {
+        get {
+            guard let raw = defaults.string(forKey: "savedNormalWindowFrame") else { return nil }
+            let rect = NSRectFromString(raw)
+            guard rect.width.isFinite, rect.height.isFinite, rect.width >= 400, rect.height >= 300 else { return nil }
+            return rect
+        }
+        set {
+            if let rect = newValue, rect.width.isFinite, rect.height.isFinite, rect.width >= 400, rect.height >= 300 {
+                defaults.set(NSStringFromRect(rect), forKey: "savedNormalWindowFrame")
+            } else if newValue == nil {
+                defaults.removeObject(forKey: "savedNormalWindowFrame")
+            }
+        }
+    }
+    func saveNormalWindowFrame(_ rect: NSRect) {
+        savedNormalWindowFrame = rect
+    }
+    func clampedNormalWindowFrame(in visibleFrame: NSRect, minSize: NSSize) -> NSRect {
+        let base = savedNormalWindowFrame
+        let maxW = max(minSize.width, visibleFrame.width * 0.90)
+        let maxH = max(minSize.height, visibleFrame.height * 0.90)
+        let targetW = min(maxW, max(minSize.width, (base?.width ?? Self.defaultNormalWindowSize.width).rounded()))
+        let targetH = min(maxH, max(minSize.height, (base?.height ?? Self.defaultNormalWindowSize.height).rounded()))
+        let x: CGFloat
+        let y: CGFloat
+        if let base {
+            x = min(max(visibleFrame.minX, base.minX), max(visibleFrame.minX, visibleFrame.maxX - targetW))
+            y = min(max(visibleFrame.minY, base.minY), max(visibleFrame.minY, visibleFrame.maxY - targetH))
+        } else {
+            x = visibleFrame.midX - targetW / 2
+            y = visibleFrame.midY - targetH / 2
+        }
+        return NSRect(x: x.rounded(), y: y.rounded(), width: targetW, height: targetH)
+    }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         continueBrowsingEnabled = defaults.bool(forKey: "continueBrowsingEnabled")

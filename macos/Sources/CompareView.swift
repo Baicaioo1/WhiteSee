@@ -28,11 +28,11 @@ enum CompareAudioSource: String, CaseIterable, Identifiable {
 enum CompareWindowGeometry {
     static func clampAspect(_ aspect: CGFloat) -> CGFloat {
         guard aspect.isFinite, aspect > 0 else { return 4.0 / 3.0 }
-        return min(3.0, max(0.35, aspect))
+        return min(2.4, max(0.45, aspect))
     }
 
     static func computeAdaptiveFrame(
-        currentFrame: NSRect,
+        baseFrame: NSRect,
         visibleFrame: NSRect,
         minSize: NSSize,
         mode: CompareMode,
@@ -42,24 +42,33 @@ enum CompareWindowGeometry {
     ) -> NSRect {
         let a = clampAspect(aspectA)
         let b = clampAspect(aspectB)
-        let maxTotalW = max(minSize.width, visibleFrame.width * (mode == .sideBySide ? 0.92 : 0.86))
-        let maxTotalH = max(minSize.height, visibleFrame.height * 0.88)
-        let availCanvasW = max(240, maxTotalW)
-        let availCanvasH = max(200, maxTotalH - max(0, chromeHeight))
+        let safeChrome = max(0, chromeHeight)
+        let maxTotalH = max(minSize.height, visibleFrame.height * 0.82)
+        let maxCanvasH = max(220, maxTotalH - safeChrome)
+        let baseCanvasH = max(400, min(visibleFrame.height * 0.78 - safeChrome, baseFrame.height - safeChrome))
+
+        let maxW: CGFloat = mode == .sideBySide
+            ? min(visibleFrame.width * 0.86, max(baseFrame.width * 1.65, 1360))
+            : min(visibleFrame.width * 0.80, max(baseFrame.width * 1.15, 1120))
+        let maxCanvasW = max(240, maxW)
 
         let targetAspect: CGFloat = mode == .sideBySide ? (a + b) : max(a, b)
-        var canvasW = availCanvasW
-        var canvasH = canvasW / targetAspect
-        if canvasH > availCanvasH {
-            canvasH = availCanvasH
+        var canvasH = min(baseCanvasH, maxCanvasH)
+        var canvasW = canvasH * targetAspect
+        if canvasW > maxCanvasW {
+            canvasW = maxCanvasW
+            canvasH = canvasW / targetAspect
+        }
+        if canvasH > maxCanvasH {
+            canvasH = maxCanvasH
             canvasW = canvasH * targetAspect
         }
 
         let targetW = min(visibleFrame.width, max(minSize.width, canvasW.rounded()))
-        let targetH = min(visibleFrame.height, max(minSize.height, (canvasH + max(0, chromeHeight)).rounded()))
+        let targetH = min(visibleFrame.height, max(minSize.height, (canvasH + safeChrome).rounded()))
 
-        var originX = currentFrame.midX - targetW / 2
-        var originY = currentFrame.midY - targetH / 2
+        var originX = baseFrame.midX - targetW / 2
+        var originY = baseFrame.midY - targetH / 2
         originX = min(max(visibleFrame.minX, originX), max(visibleFrame.minX, visibleFrame.maxX - targetW))
         originY = min(max(visibleFrame.minY, originY), max(visibleFrame.minY, visibleFrame.maxY - targetH))
         return NSRect(x: originX.rounded(), y: originY.rounded(), width: targetW, height: targetH)
@@ -152,7 +161,8 @@ final class CompareModel: ObservableObject {
     private var taskB: Task<Void, Never>?
     private var genA = UUID()
     private var genB = UUID()
-    private var preCompareFrame: NSRect?
+    private var sessionID = UUID()
+    private(set) var preCompareFrame: NSRect?
     private var lastDriftCheck: TimeInterval = 0
     private var isScrubbing = false
     private weak var hostWindow: NSWindow?
@@ -203,6 +213,7 @@ final class CompareModel: ObservableObject {
 
     func enter(primaryURL: URL?, secondaryURL: URL?, window: NSWindow?) {
         teardownPlayersOnly()
+        sessionID = UUID()
         hostWindow = window
         if let window, !window.styleMask.contains(.fullScreen) {
             preCompareFrame = window.frame
@@ -228,18 +239,20 @@ final class CompareModel: ObservableObject {
         adaptWindow(window, animated: false)
     }
 
-    func exit(window: NSWindow?) {
+    func exit(window: NSWindow?, animated: Bool = true) {
         let restoreFrame = preCompareFrame
         preCompareFrame = nil
+        sessionID = UUID()
         teardown()
         let win = window ?? hostWindow
         hostWindow = nil
         if let win, let restoreFrame, !win.styleMask.contains(.fullScreen) {
-            win.setFrame(restoreFrame, display: true, animate: true)
+            win.setFrame(restoreFrame, display: true, animate: animated)
         }
     }
 
     func teardown() {
+        sessionID = UUID()
         taskA?.cancel(); taskA = nil
         taskB?.cancel(); taskB = nil
         genA = UUID(); genB = UUID()
@@ -313,8 +326,9 @@ final class CompareModel: ObservableObject {
         guard let window, !window.styleMask.contains(.fullScreen),
               let screen = window.screen ?? NSScreen.main else { return }
         let chromeH: CGFloat = 54 + (hasAnyVideo ? 56 : 0) + (showPickerStrip ? 104 : 0)
+        let anchorFrame = preCompareFrame ?? window.frame
         let target = CompareWindowGeometry.computeAdaptiveFrame(
-            currentFrame: window.frame,
+            baseFrame: anchorFrame,
             visibleFrame: screen.visibleFrame.insetBy(dx: 16, dy: 16),
             minSize: window.minSize,
             mode: mode,
@@ -394,6 +408,7 @@ final class CompareModel: ObservableObject {
 
     func loadSlot(_ slot: CompareSlot, url: URL, autoAdapt: Bool) {
         let token = UUID()
+        let activeSession = sessionID
         if slot == .a {
             genA = token
             taskA?.cancel()
@@ -445,7 +460,7 @@ final class CompareModel: ObservableObject {
                 errMsg = error.localizedDescription
             }
 
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.sessionID == activeSession else { return }
             let expected = slot == .a ? self.genA : self.genB
             guard expected == token else { return }
 
@@ -468,7 +483,7 @@ final class CompareModel: ObservableObject {
             if isVid {
                 self.attachVideo(slot: slot, url: url)
             }
-            if autoAdapt {
+            if autoAdapt && self.sessionID == activeSession {
                 self.adaptWindow(self.hostWindow, animated: true)
             }
         }

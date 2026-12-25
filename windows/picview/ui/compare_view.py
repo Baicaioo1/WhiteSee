@@ -28,11 +28,11 @@ from .theme import SmoothButton, paint_frosted_panel
 def _clamp_aspect(aspect: float) -> float:
     if not math.isfinite(aspect) or aspect <= 0.0:
         return 4.0 / 3.0
-    return min(3.0, max(0.35, float(aspect)))
+    return min(2.4, max(0.45, float(aspect)))
 
 
 def compute_compare_window_rect(
-    cur_rect: tuple[int, int, int, int],
+    base_rect: tuple[int, int, int, int],
     avail_rect: tuple[int, int, int, int],
     min_w: int,
     min_h: int,
@@ -41,27 +41,36 @@ def compute_compare_window_rect(
     aspect_b: float,
     chrome_h: int,
 ) -> tuple[int, int, int, int]:
-    """Compute adaptive (x, y, w, h) window rect for side-by-side or overlay compare mode."""
-    cx0, cy0, cw0, ch0 = cur_rect
+    """Compute restrained adaptive (x, y, w, h) rect anchored to the pre-compare single-view window."""
+    bx0, by0, bw0, bh0 = base_rect
     ax, ay, aw, ah = avail_rect
     a = _clamp_aspect(aspect_a)
     b = _clamp_aspect(aspect_b)
-    max_total_w = max(min_w, int(round(aw * (0.92 if mode == "side_by_side" else 0.86))))
-    max_total_h = max(min_h, int(round(ah * 0.88)))
-    avail_canvas_w = max(240.0, float(max_total_w))
-    avail_canvas_h = max(200.0, float(max_total_h - max(0, chrome_h)))
+    safe_chrome = max(0, int(chrome_h))
+    max_total_h = max(min_h, int(round(ah * 0.82)))
+    max_canvas_h = max(220.0, float(max_total_h - safe_chrome))
+    base_canvas_h = max(400.0, min(ah * 0.78 - safe_chrome, float(bh0 - safe_chrome)))
+
+    if mode == "side_by_side":
+        max_w = min(aw * 0.86, max(bw0 * 1.65, 1360.0))
+    else:
+        max_w = min(aw * 0.80, max(bw0 * 1.15, 1120.0))
+    max_canvas_w = max(240.0, max_w)
 
     target_aspect = (a + b) if mode == "side_by_side" else max(a, b)
-    canvas_w = avail_canvas_w
-    canvas_h = canvas_w / target_aspect
-    if canvas_h > avail_canvas_h:
-        canvas_h = avail_canvas_h
+    canvas_h = min(base_canvas_h, max_canvas_h)
+    canvas_w = canvas_h * target_aspect
+    if canvas_w > max_canvas_w:
+        canvas_w = max_canvas_w
+        canvas_h = canvas_w / target_aspect
+    if canvas_h > max_canvas_h:
+        canvas_h = max_canvas_h
         canvas_w = canvas_h * target_aspect
 
     target_w = min(aw, max(min_w, int(round(canvas_w))))
-    target_h = min(ah, max(min_h, int(round(canvas_h + max(0, chrome_h)))))
-    center_x = cx0 + cw0 * 0.5
-    center_y = cy0 + ch0 * 0.5
+    target_h = min(ah, max(min_h, int(round(canvas_h + safe_chrome))))
+    center_x = bx0 + bw0 * 0.5
+    center_y = by0 + bh0 * 0.5
     ox = int(round(center_x - target_w * 0.5))
     oy = int(round(center_y - target_h * 0.5))
     ox = max(ax, min(ax + max(0, aw - target_w), ox))

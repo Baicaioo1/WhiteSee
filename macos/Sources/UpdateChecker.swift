@@ -1,6 +1,5 @@
 import AppKit
 import CryptoKit
-import Darwin
 import SwiftUI
 
 private final class UpdateChunkWriter: @unchecked Sendable {
@@ -61,10 +60,9 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 新增 A/B 图片与视频对比模式（快捷键 B / 工具栏 / 缩略图右键）：支持方式一「左右平铺」与方式二「叠放滑块（卷帘对照）」，打开与切换模式时窗口自适应比例缩放（退出恢复原尺寸）；支持同步缩放平移、A↔B 互换、外部选片、废纸篓选片淘汰，以及视频/实况双轨同步播控、逐帧与音轨切换（仅 A / 仅 B / 静音）。
-    • 移除最底栏窗口内拖动分隔线（底部状态栏高度改在设置内调整），彻底消除对缩略图滑块的遮挡冲突；Windows 端同步收窄缩略图可见时的底边缩放热区。
-    • 重构双端缩略图滚动滑块：支持轨道点击跳转、相对锚点拖动，悬停微抬、按住拖动弹性微放大并高亮微发光，拖动期间暂停自动隐藏；设置页新增「在缩略图区域使用鼠标滚轮前后滚动缩略图」开关（默认开启）。
-    • 双端稳定性与崩溃率专项修复：修复 macOS 更新器管道死锁与远端 tag 强解包崩溃、Sketch 解压超时阻塞队列、GIF 导出内存飙升、导出重复应用编辑、多窗口视频右键错删与 FD/设置窗泄漏；修复 Windows QThread 销毁崩溃、64 位 ctypes 句柄截断、注册表死循环、图标引擎泄漏与缺失崩溃日志等问题。
+    • 重构 macOS 应用内更新流程：移除应用内静默替换与重启脚本，改为高速下载并校验 `.pkg` 安装包（`xar!` 头与大小校验、清理隔离属性）后自动打开系统原生「安装器」引导安装，提供「在访达中显示」与「退出 WhiteSee」按钮。
+    • 优化双端单图与 A/B 对比窗口尺寸隔离：默认正常窗口设为 `1080×720`，macOS 改用独立 `savedNormalWindowFrame` 键持久化普通窗口尺寸（不再受历史自动保存记录污染），退出对比或关闭窗口时不再将放大的对比窗口保存为单图尺寸。
+    • 收紧双端 A/B 对比自适应窗口比例与上限（左右平铺 / 叠放滑块），补齐异步适应会话守卫与小屏边界钳制，避免窗口不断放大漂移。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -130,7 +128,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.23"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.25"
     }
 
     func presentWindow() {
@@ -261,12 +259,11 @@ final class UpdateChecker: ObservableObject {
 
     func downloadAndInstall(_ info: ReleaseInfo) {
         state = .downloading(0, "正在校验本地缓存安装包…")
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 let cacheDir = Self.defaultCacheDir()
-                let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent("WhiteSeeUpdate", isDirectory: true)
                 try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-                try? FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
                 let assetName = info.pkgURL.lastPathComponent
                 let pkgDest = cacheDir.appendingPathComponent(assetName)
 
@@ -282,7 +279,7 @@ final class UpdateChecker: ObservableObject {
                 }.value
 
                 if cachedHit == nil {
-                    state = .downloading(0, "正在优选最快的 GitHub 下载通道…")
+                    self.state = .downloading(0, "正在优选最快的 GitHub 下载通道…")
                     try await Self.downloadPackageAccelerated(
                         info: info,
                         dest: pkgDest,
@@ -292,116 +289,33 @@ final class UpdateChecker: ObservableObject {
                             self?.state = .downloading(prog, statusText)
                         }
                     }
-                    cachedPackageSize = (try? FileManager.default.attributesOfItem(atPath: pkgDest.path)[.size] as? NSNumber)?.int64Value
                 } else {
-                    cachedPackageSize = (try? FileManager.default.attributesOfItem(atPath: pkgDest.path)[.size] as? NSNumber)?.int64Value
-                    state = .installing("已命中本地缓存安装包，正在校验并解压…")
+                    self.state = .installing("已命中本地缓存安装包，正在校验…")
                 }
 
-                state = .installing("正在解压并校验新版应用签名…")
-                let extractedApp = try await Task.detached(priority: .userInitiated) {
-                    try Self.extractApp(from: pkgDest, stageDir: stageDir)
+                let validPkg = await Task.detached(priority: .userInitiated) { () -> Bool in
+                    guard Self.validateDownloadedPackage(at: pkgDest) else { return false }
+                    Self.clearQuarantineAttribute(at: pkgDest)
+                    return true
                 }.value
 
-                let currentApp = Bundle.main.bundleURL.standardizedFileURL
-                let strategy = await Task.detached(priority: .userInitiated) {
-                    Self.replacementStrategy(for: currentApp)
-                }.value
-
-                switch strategy {
-                case .directWritable:
-                    state = .installing("正在应用内替换并校验新版…")
-                    let pid = ProcessInfo.processInfo.processIdentifier
-                    let swapOK = await Task.detached(priority: .userInitiated) {
-                        let ok = Self.applyDirectSwap(
-                            oldPID: pid,
-                            newApp: extractedApp,
-                            targetApp: currentApp,
-                            stageDir: stageDir,
-                            cacheDir: cacheDir
-                        )
-                        return ok && Self.isInstalledVersionAtLeast(info.version, at: currentApp)
-                    }.value
-                    if swapOK {
-                        UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
-                        state = .installing("替换已完成，正在重启 WhiteSee…")
-                        let launched = await Task.detached(priority: .userInitiated) {
-                            Self.launchDetachedRelaunch(
-                                oldPID: pid,
-                                targetApp: currentApp,
-                                stageDir: stageDir,
-                                cacheDir: cacheDir
-                            )
-                        }.value
-                        if !launched {
-                            state = .readyToInstall(pkgDest, "新版已替换完成，请手动重新打开 WhiteSee。")
-                            return
-                        }
-                        terminateForUpdate()
-                    } else {
-                        UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
-                        state = .readyToInstall(
-                            pkgDest,
-                            "应用内替换未完成（请检查 ~/Library/Caches/local.baicai.yinglan/last-update-user.log）。安装包已保留在本地缓存，已为你打开安装器。"
-                        )
-                        Self.openWithInstallerApp(pkgDest)
-                    }
-
-                case .adminPackage:
-                    state = .installing("请在系统弹窗中输入管理员密码以完成替换…")
-                    let pid = ProcessInfo.processInfo.processIdentifier
-                    let uid = getuid()
-                    let result = await Task.detached(priority: .userInitiated) { () -> (status: Int32, stderr: String, verified: Bool) in
-                        let res = Self.applyAdminSwap(
-                            oldPID: pid,
-                            userID: uid,
-                            newApp: extractedApp,
-                            targetApp: currentApp,
-                            stageDir: stageDir,
-                            cacheDir: cacheDir
-                        )
-                        let verified = res.status == 0 && Self.isInstalledVersionAtLeast(info.version, at: currentApp)
-                        return (res.status, res.stderr, verified)
-                    }.value
-                    if result.verified {
-                        UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
-                        state = .installing("授权与替换已完成，正在重启 WhiteSee…")
-                        let launched = await Task.detached(priority: .userInitiated) {
-                            Self.launchDetachedRelaunch(
-                                oldPID: pid,
-                                targetApp: currentApp,
-                                stageDir: stageDir,
-                                cacheDir: cacheDir
-                            )
-                        }.value
-                        if !launched {
-                            state = .readyToInstall(pkgDest, "新版已替换完成，请手动重新打开 WhiteSee。")
-                            return
-                        }
-                        terminateForUpdate()
-                    } else {
-                        UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
-                        let lowerErr = result.stderr.lowercased()
-                        let isCanceled = lowerErr.contains("-128") || lowerErr.contains("cancel") || lowerErr.contains("取消")
-                        let msg: String
-                        if isCanceled {
-                            msg = "已取消系统授权。安装包已保留在本地缓存，下次点击更新可直接安装，无需重新下载；你也可以点击下方按钮直接打开安装器。"
-                        } else {
-                            msg = "自动替换未生效（请检查 ~/Library/Caches/local.baicai.yinglan/last-update-admin.log）。安装包已保留在本地缓存，已为你打开安装器。"
-                        }
-                        state = .readyToInstall(pkgDest, msg)
-                        Self.openWithInstallerApp(pkgDest)
-                    }
-
-                case .manualOnly(let reason):
-                    state = .readyToInstall(
-                        pkgDest,
-                        reason + "（安装包已缓存在本地，下次重试无需重新下载。）"
+                guard validPkg else {
+                    try? FileManager.default.removeItem(at: pkgDest)
+                    throw NSError(
+                        domain: "WhiteSeeUpdate",
+                        code: 10,
+                        userInfo: [NSLocalizedDescriptionKey: "安装包校验失败（文件损坏或非有效 .pkg），请重试下载或前往发布页手动下载。"]
                     )
-                    Self.openWithInstallerApp(pkgDest)
                 }
+
+                self.cachedPackageSize = (try? FileManager.default.attributesOfItem(atPath: pkgDest.path)[.size] as? NSNumber)?.int64Value
+                self.state = .readyToInstall(
+                    pkgDest,
+                    "WhiteSee \(info.tag) 安装包已下载并完成校验，已为你打开系统「安装器」。请按提示完成安装，随后重新打开 WhiteSee 即可生效（安装包已缓存，重试无需重新下载）。"
+                )
+                Self.openWithInstallerApp(pkgDest)
             } catch {
-                state = .failed(error.localizedDescription)
+                self.state = .failed(error.localizedDescription)
             }
         }
     }
@@ -772,130 +686,36 @@ final class UpdateChecker: ObservableObject {
         throw lastError ?? NSError(domain: "WhiteSeeUpdate", code: 39, userInfo: [NSLocalizedDescriptionKey: "所有下载通道均失败"])
     }
 
-    // MARK: - Replacement & Deadlock-Free Detached Install
+    // MARK: - Package Validation & System Installer Handoff
 
-    private enum ReplacementStrategy {
-        case directWritable
-        case adminPackage
-        case manualOnly(String)
+    internal nonisolated static func validateDownloadedPackage(at pkgURL: URL) -> Bool {
+        guard pkgURL.pathExtension.lowercased() == "pkg",
+              let attrs = try? FileManager.default.attributesOfItem(atPath: pkgURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+              fileSize >= 64,
+              let handle = try? FileHandle(forReadingFrom: pkgURL) else {
+            return false
+        }
+        defer { try? handle.close() }
+        guard let magic = try? handle.read(upToCount: 4), magic.count == 4 else {
+            return false
+        }
+        return magic == Data([0x78, 0x61, 0x72, 0x21]) // "xar!"
     }
 
-    private nonisolated static func replacementStrategy(for currentApp: URL) -> ReplacementStrategy {
-        let path = currentApp.path
-        if currentApp.pathExtension.lowercased() != "app" {
-            return .manualOnly("当前以命令行/开发模式运行，已为你打开安装包。")
-        }
-        if path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") {
-            return .manualOnly("当前从只读磁盘映像或临时隔离路径运行，需通过安装器完成更新。")
-        }
-        let fm = FileManager.default
-        let parent = currentApp.deletingLastPathComponent()
-        if fm.isWritableFile(atPath: path) && fm.isWritableFile(atPath: parent.path) {
-            return .directWritable
-        }
-        return .adminPackage
-    }
-
-    private nonisolated static func runCommand(_ executable: String, _ args: [String]) -> (status: Int32, stdout: String, stderr: String) {
+    private nonisolated static func clearQuarantineAttribute(at url: URL) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = args
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        process.arguments = ["-d", "com.apple.quarantine", url.path]
         process.standardInput = FileHandle.nullDevice
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        do {
-            try process.run()
-        } catch {
-            return (-1, "", error.localizedDescription)
-        }
-        // Drain stdout and stderr concurrently so >64KB stderr output never deadlocks waitUntilExit().
-        let group = DispatchGroup()
-        var outData = Data()
-        var errData = Data()
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        group.wait()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            String(data: outData, encoding: .utf8) ?? "",
-            String(data: errData, encoding: .utf8) ?? ""
-        )
-    }
-
-    internal nonisolated static func installedBundleVersion(at appURL: URL) -> String? {
-        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-        guard let data = try? Data(contentsOf: plistURL),
-              let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-              let dict = obj as? [String: Any],
-              let ver = dict["CFBundleShortVersionString"] as? String,
-              !ver.isEmpty else {
-            return nil
-        }
-        return ver
-    }
-
-    internal nonisolated static func isInstalledVersionAtLeast(_ expected: String, at appURL: URL) -> Bool {
-        guard let diskVer = installedBundleVersion(at: appURL) else { return false }
-        return !isNewer(remote: expected, current: diskVer)
-    }
-
-    internal nonisolated static func adminShellCommand(for scriptURL: URL) -> String {
-        "/bin/sh \(shellQuote(scriptURL.path))"
-    }
-
-    private nonisolated static func runAdminInstallScript(_ scriptURL: URL) -> (status: Int32, stderr: String) {
-        // Run synchronously so authtrampoline never tears down a backgrounded child before the bundle swap finishes.
-        let shellCmd = adminShellCommand(for: scriptURL)
-        let appleScript = "do shell script \"\(appleScriptQuote(shellCmd))\" with administrator privileges"
-        let res = runCommand("/usr/bin/osascript", ["-e", appleScript])
-        return (res.status, res.stderr)
-    }
-
-    private nonisolated static func spawnDetachedShellScript(_ scriptURL: URL) throws {
-        var fileActions: posix_spawn_file_actions_t?
-        guard posix_spawn_file_actions_init(&fileActions) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        defer { posix_spawn_file_actions_destroy(&fileActions) }
-        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
-
-        var attr: posix_spawnattr_t?
-        guard posix_spawnattr_init(&attr) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
-
-        let argvStrings = ["/bin/sh", scriptURL.path]
-        var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
-        argv.append(nil)
-        defer {
-            for ptr in argv {
-                if let ptr { free(ptr) }
-            }
-        }
-
-        var pid: pid_t = 0
-        let status = posix_spawn(&pid, "/bin/sh", &fileActions, &attr, &argv, environ)
-        guard status == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(status))
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if (try? process.run()) != nil {
+            process.waitUntilExit()
         }
     }
 
-    private static func openWithInstallerApp(_ pkgURL: URL) {
+    static func openWithInstallerApp(_ pkgURL: URL) {
         let installerURL = URL(fileURLWithPath: "/System/Library/CoreServices/Installer.app")
         if FileManager.default.fileExists(atPath: installerURL.path) {
             let cfg = NSWorkspace.OpenConfiguration()
@@ -906,47 +726,10 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    private nonisolated static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private nonisolated static func appleScriptQuote(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-    }
-
-    private nonisolated static func extractApp(from pkgURL: URL, stageDir: URL) throws -> URL {
-        let fm = FileManager.default
-        let expanded = stageDir.appendingPathComponent("expanded", isDirectory: true)
-        try? fm.removeItem(at: expanded)
-        let res = runCommand("/usr/sbin/pkgutil", ["--expand-full", pkgURL.path, expanded.path])
-        guard res.status == 0 else {
-            throw NSError(domain: "WhiteSeeUpdate", code: 1, userInfo: [NSLocalizedDescriptionKey: "解压安装包失败：\(res.stderr)"])
-        }
-        var foundApp: URL?
-        if let enumerator = fm.enumerator(at: expanded, includingPropertiesForKeys: nil) {
-            while let item = enumerator.nextObject() as? URL {
-                if item.lastPathComponent == "WhiteSee.app" {
-                    let bin = item.appendingPathComponent("Contents/MacOS/WhiteSee")
-                    let plist = item.appendingPathComponent("Contents/Info.plist")
-                    let info = NSDictionary(contentsOf: plist) as? [String: Any]
-                    let bid = info?["CFBundleIdentifier"] as? String
-                    if fm.fileExists(atPath: bin.path) && bid == "local.baicai.yinglan" {
-                        foundApp = item
-                        break
-                    }
-                    enumerator.skipDescendants()
-                }
-            }
-        }
-        guard let appURL = foundApp else {
-            throw NSError(domain: "WhiteSeeUpdate", code: 2, userInfo: [NSLocalizedDescriptionKey: "安装包校验失败：未找到有效的 WhiteSee.app"])
-        }
-        let verify = runCommand("/usr/bin/codesign", ["--verify", "--strict", appURL.path])
-        guard verify.status == 0 else {
-            throw NSError(domain: "WhiteSeeUpdate", code: 3, userInfo: [NSLocalizedDescriptionKey: "新版应用签名校验失败：\(verify.stderr)"])
-        }
-        _ = runCommand("/usr/bin/xattr", ["-dr", "com.apple.quarantine", appURL.path])
-        return appURL
+    func quitAppForInstaller() {
+        UserDefaults.standard.synchronize()
+        Self.dismissBlockingModalsForTermination()
+        NSApp.terminate(nil)
     }
 
     @MainActor static func dismissBlockingModalsForTermination() {
@@ -971,209 +754,6 @@ final class UpdateChecker: ObservableObject {
                 win.endSheet(attached, returnCode: .cancel)
                 attached.orderOut(nil)
             }
-        }
-    }
-
-    private func terminateForUpdate() {
-        UserDefaults.standard.synchronize()
-        Self.dismissBlockingModalsForTermination()
-        AppCoordinator.shared.closeSettingsWindow()
-        let keepWinNumber = updateWindow?.windowNumber
-        // Wait briefly for attached SwiftUI sheets to tear down so AppKit won't cancel NSApp.terminate.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            Self.dismissBlockingModalsForTermination()
-            AppCoordinator.shared.closeSettingsWindow()
-            for win in NSApp.windows where win.windowNumber != keepWinNumber {
-                win.orderOut(nil)
-            }
-            NSApp.terminate(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                exit(0)
-            }
-        }
-    }
-
-    internal nonisolated static func buildDirectSwapScript(
-        newApp: URL,
-        targetApp: URL,
-        backupApp: URL,
-        cacheDir: URL
-    ) -> String {
-        """
-        #!/bin/sh
-        CACHE_DIR=\(shellQuote(cacheDir.path))
-        LOG_DIR="$(dirname "$CACHE_DIR")"
-        mkdir -p "$LOG_DIR" 2>/dev/null || true
-        LOG="$LOG_DIR/last-update-user.log"
-        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
-        exec </dev/null >"$LOG" 2>&1
-        NEW_APP=\(shellQuote(newApp.path))
-        TARGET=\(shellQuote(targetApp.path))
-        BACKUP=\(shellQuote(backupApp.path))
-        [ -d "$NEW_APP" ] || { echo "missing NEW_APP: $NEW_APP"; exit 1; }
-        rm -rf "$BACKUP" 2>/dev/null || true
-        if [ -d "$TARGET" ]; then
-          mv "$TARGET" "$BACKUP" || exit 1
-        fi
-        if mv "$NEW_APP" "$TARGET"; then
-          rm -rf "$BACKUP" 2>/dev/null || true
-          /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-          rm -rf "$CACHE_DIR" 2>/dev/null || true
-          exit 0
-        else
-          [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET" 2>/dev/null || true
-          exit 1
-        fi
-        """
-    }
-
-    internal nonisolated static func buildAdminInstallScript(
-        userID: uid_t,
-        newApp: URL,
-        targetApp: URL,
-        backupApp: URL,
-        cacheDir: URL
-    ) -> String {
-        """
-        #!/bin/sh
-        USER_ID=\(userID)
-        CACHE_DIR=\(shellQuote(cacheDir.path))
-        LOG_DIR="$(dirname "$CACHE_DIR")"
-        mkdir -p "$LOG_DIR" 2>/dev/null || true
-        LOG="$LOG_DIR/last-update-admin.log"
-        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
-        exec </dev/null >"$LOG" 2>&1
-        trap '/usr/sbin/chown "$USER_ID:staff" "$LOG" 2>/dev/null || true' EXIT
-        NEW_APP=\(shellQuote(newApp.path))
-        TARGET=\(shellQuote(targetApp.path))
-        BACKUP=\(shellQuote(backupApp.path))
-        [ -d "$NEW_APP" ] || { echo "missing NEW_APP: $NEW_APP"; exit 1; }
-        rm -rf "$BACKUP" 2>/dev/null || true
-        if [ -d "$TARGET" ]; then
-          mv "$TARGET" "$BACKUP" || exit 1
-        fi
-        if mv "$NEW_APP" "$TARGET"; then
-          /usr/sbin/chown -R "$USER_ID:staff" "$TARGET" 2>/dev/null || true
-          /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-          rm -rf "$BACKUP" "$CACHE_DIR" 2>/dev/null || true
-          exit 0
-        else
-          [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET" 2>/dev/null || true
-          exit 1
-        fi
-        """
-    }
-
-    internal nonisolated static func buildRelaunchScript(
-        oldPID: Int32,
-        targetApp: URL,
-        stageDir: URL,
-        cacheDir: URL
-    ) -> String {
-        """
-        #!/bin/sh
-        CACHE_DIR=\(shellQuote(cacheDir.path))
-        LOG_DIR="$(dirname "$CACHE_DIR")"
-        mkdir -p "$LOG_DIR" 2>/dev/null || true
-        LOG="$LOG_DIR/last-update-user.log"
-        [ -L "$LOG" ] && rm -f "$LOG" 2>/dev/null || true
-        exec </dev/null >>"$LOG" 2>&1
-        PID=\(oldPID)
-        TARGET=\(shellQuote(targetApp.path))
-        STAGE=\(shellQuote(stageDir.path))
-        LSREG='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
-        i=0
-        while kill -0 "$PID" 2>/dev/null; do
-          i=$((i + 1))
-          [ "$i" -ge 20 ] && break
-          sleep 0.2
-        done
-        if kill -0 "$PID" 2>/dev/null; then
-          kill -TERM "$PID" 2>/dev/null || true
-          j=0
-          while kill -0 "$PID" 2>/dev/null; do
-            j=$((j + 1))
-            [ "$j" -ge 15 ] && break
-            sleep 0.2
-          done
-        fi
-        if kill -0 "$PID" 2>/dev/null; then
-          kill -KILL "$PID" 2>/dev/null || true
-          sleep 0.3
-        fi
-        [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
-        rm -rf "$STAGE" 2>/dev/null || true
-        /usr/bin/open "$TARGET" --args --whitesee-updated
-        """
-    }
-
-    private nonisolated static func applyDirectSwap(
-        oldPID: Int32,
-        newApp: URL,
-        targetApp: URL,
-        stageDir: URL,
-        cacheDir: URL
-    ) -> Bool {
-        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
-        let scriptURL = stageDir.appendingPathComponent("apply_update.sh")
-        let script = buildDirectSwapScript(
-            newApp: newApp,
-            targetApp: targetApp,
-            backupApp: backupApp,
-            cacheDir: cacheDir
-        )
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        } catch {
-            return false
-        }
-        return runCommand("/bin/sh", [scriptURL.path]).status == 0
-    }
-
-    private nonisolated static func applyAdminSwap(
-        oldPID: Int32,
-        userID: uid_t,
-        newApp: URL,
-        targetApp: URL,
-        stageDir: URL,
-        cacheDir: URL
-    ) -> (status: Int32, stderr: String) {
-        let backupApp = targetApp.deletingLastPathComponent().appendingPathComponent(".WhiteSee-old-\(oldPID).app")
-        let scriptURL = stageDir.appendingPathComponent("apply_admin_update.sh")
-        let script = buildAdminInstallScript(
-            userID: userID,
-            newApp: newApp,
-            targetApp: targetApp,
-            backupApp: backupApp,
-            cacheDir: cacheDir
-        )
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        } catch {
-            return (-1, error.localizedDescription)
-        }
-        return runAdminInstallScript(scriptURL)
-    }
-
-    private nonisolated static func launchDetachedRelaunch(
-        oldPID: Int32,
-        targetApp: URL,
-        stageDir: URL,
-        cacheDir: URL
-    ) -> Bool {
-        let scriptURL = stageDir.appendingPathComponent("relaunch_update.sh")
-        let script = buildRelaunchScript(
-            oldPID: oldPID,
-            targetApp: targetApp,
-            stageDir: stageDir,
-            cacheDir: cacheDir
-        )
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try spawnDetachedShellScript(scriptURL)
-            return true
-        } catch {
-            return false
         }
     }
 
@@ -1437,7 +1017,7 @@ struct UpdateSheetView: View {
                     Link("发布详情页", destination: info.htmlURL).font(.callout)
                     Spacer()
                     Button("稍后") { checker.closeWindow() }
-                    Button(checker.cachedPackageSize != nil ? "直接安装并重启" : "立即更新并重启") {
+                    Button(checker.cachedPackageSize != nil ? "打开安装包 (.pkg)" : "下载安装包 (.pkg)") {
                         checker.downloadAndInstall(info)
                     }
                     .buttonStyle(.borderedProminent)
@@ -1468,23 +1048,25 @@ struct UpdateSheetView: View {
 
             case .readyToInstall(let fileURL, let note):
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("待完成安装", systemImage: "arrow.down.circle.fill").foregroundStyle(.orange)
+                    Label("安装包已就绪，请通过系统安装器安装", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.headline)
                     Text(note).font(.callout)
                     Text(fileURL.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                HStack {
-                    Spacer()
-                    Button("打开安装器") {
-                        let installer = URL(fileURLWithPath: "/System/Library/CoreServices/Installer.app")
-                        if FileManager.default.fileExists(atPath: installer.path) {
-                            let cfg = NSWorkspace.OpenConfiguration()
-                            cfg.activates = true
-                            NSWorkspace.shared.open([fileURL], withApplicationAt: installer, configuration: cfg, completionHandler: nil)
-                        } else {
-                            NSWorkspace.shared.open(fileURL)
-                        }
+                HStack(spacing: 8) {
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
                     }
-                    Button("好") { checker.closeWindow() }.buttonStyle(.borderedProminent)
+                    Button("退出 WhiteSee") {
+                        checker.quitAppForInstaller()
+                    }
+                    Spacer()
+                    Button("稍后") { checker.closeWindow() }
+                    Button("打开安装器 (.pkg)") {
+                        UpdateChecker.openWithInstallerApp(fileURL)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
 
             case .failed(let msg):
