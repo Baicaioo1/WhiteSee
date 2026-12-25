@@ -60,9 +60,8 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 重构 macOS 应用内更新流程：移除应用内静默替换与重启脚本，改为高速下载并校验 `.pkg` 安装包（`xar!` 头与大小校验、清理隔离属性）后自动打开系统原生「安装器」引导安装，提供「在访达中显示」与「退出 WhiteSee」按钮。
-    • 优化双端单图与 A/B 对比窗口尺寸隔离：默认正常窗口设为 `1080×720`，macOS 改用独立 `savedNormalWindowFrame` 键持久化普通窗口尺寸（不再受历史自动保存记录污染），退出对比或关闭窗口时不再将放大的对比窗口保存为单图尺寸。
-    • 收紧双端 A/B 对比自适应窗口比例与上限（左右平铺 / 叠放滑块），补齐异步适应会话守卫与小屏边界钳制，避免窗口不断放大漂移。
+    • 修复 macOS 端缩略图出现两条滑块的问题：将共享组件 `ThumbnailStripView`（覆盖单图底栏与 A/B 对比选片条）改为 `ScrollView(.horizontal, showsIndicators: false)` 并配合 `.scrollIndicators(.never)`，彻底禁止外接鼠标或 legacy 滚动条策略下生成系统原生 `NSScroller`。
+    • 新增 `ThumbnailStripView` 视图层级回归自检，校验不存在原生 `NSScroller`（`SelfTest` 285 项全部通过，无新增编译警告）。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -128,7 +127,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.25"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.26"
     }
 
     func presentWindow() {

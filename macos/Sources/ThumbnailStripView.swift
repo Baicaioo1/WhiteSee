@@ -329,7 +329,7 @@ struct ThumbnailStripView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: ThumbnailScrollMath.spacing) {
                     ForEach(Array(items.enumerated()), id: \.element) { offset, url in
                         let cell = ThumbnailCell(
@@ -353,7 +353,7 @@ struct ThumbnailStripView: View {
                 .padding(.bottom, 3)
             }
             .frame(height: listHeight)
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: ThumbnailScrollMetrics.self) { geo in
                 ThumbnailScrollMetrics(

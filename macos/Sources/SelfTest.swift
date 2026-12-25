@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import PDFKit
+import SwiftUI
 
 enum SelfTest {
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
@@ -324,6 +325,43 @@ enum SelfTest {
                           "Thumbnail slider proportional thumb width and drag mapping are bounded and accurate")
                 let noOverflow = ThumbnailScrollMath.thumbGeometry(trackWidth: 400, contentWidth: 300, containerWidth: 400, offsetX: 0)
                 try check(!noOverflow.visible, "Thumbnail slider hides cleanly when thumbnails fit without scrolling")
+
+                let thumbURLs = (0..<15).map { URL(fileURLWithPath: "/nonexistent/whitesee-thumb-\($0).png") }
+                let thumbWin = NSWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 400, height: 110),
+                    styleMask: [.titled],
+                    backing: .buffered,
+                    defer: false
+                )
+                thumbWin.isReleasedWhenClosed = false
+                defer { thumbWin.close() }
+                let thumbHost = NSHostingView(
+                    rootView: ThumbnailStripView(
+                        items: thumbURLs,
+                        selectedIndex: 0,
+                        barHeight: 110,
+                        wheelScrollEnabled: true,
+                        onSelect: { _, _ in }
+                    )
+                )
+                thumbWin.contentView = thumbHost
+                thumbWin.orderBack(nil)
+                thumbHost.layoutSubtreeIfNeeded()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                var scrollViews: [NSScrollView] = []
+                var scrollers: [NSScroller] = []
+                var stack: [NSView] = [thumbHost]
+                while let view = stack.popLast() {
+                    if let sv = view as? NSScrollView { scrollViews.append(sv) }
+                    if let sc = view as? NSScroller { scrollers.append(sc) }
+                    stack.append(contentsOf: view.subviews)
+                }
+                try check(
+                    scrollViews.count >= 1
+                        && scrollViews.allSatisfy { !$0.hasHorizontalScroller && !$0.hasVerticalScroller && $0.horizontalScroller == nil }
+                        && scrollers.isEmpty,
+                    "ThumbnailStripView never displays a native NSScroller alongside the custom slider"
+                )
 
                 let screen = NSRect(x: 0, y: 0, width: 2560, height: 1410)
                 let cur = NSRect(x: 740, y: 345, width: 1080, height: 720)

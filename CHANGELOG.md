@@ -1,5 +1,11 @@
 # WhiteSee 更新日志
 
+## v1.11.26
+- **修复 macOS 端缩略图出现两条滑块的问题**：
+  - [ThumbnailStripView.swift](macos/Sources/ThumbnailStripView.swift) 将共享缩略图列表（单图底栏与 A/B 对比选片条）由 `ScrollView(.horizontal)` + `.scrollIndicators(.hidden)` 改为 `ScrollView(.horizontal, showsIndicators: false)` + `.scrollIndicators(.never)`，彻底禁止外接鼠标或 legacy 滚动条策略（`preferredScrollerStyle == 0`）下生成系统原生 `NSScroller`（`17pt`）。
+  - [SelfTest.swift](macos/Sources/SelfTest.swift) 补充视图层级回归检查，校验 `NSScrollView` 确实存在且不包含任何原生 `NSScroller`（总计 **285** 项通过，未引入新警告）。
+- **双端版本同步**：同步 Windows 端至 `v1.11.26` 保持双端版本号与热更新元数据一致。
+
 ## v1.11.25
 - **重构 macOS 应用内更新为 `.pkg` 原生安装器引导流程**：
   - 移除易受系统权限与后台生命周期影响的应用内静默替换、管理员提权脚本与自动重启逻辑；保留高速 4 路加速下载与 SHA-256 缓存复用，新增 `.pkg` 完整性校验（`xar!` 文件头与最小体积校验）及隔离属性清理。

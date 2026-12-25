@@ -10,8 +10,8 @@
 
 [简体中文](../README.md) | **English (Current)**
 
-[![Version](https://img.shields.io/badge/version-v1.11.25-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
-[![Build](https://img.shields.io/badge/build-47-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
+[![Version](https://img.shields.io/badge/version-v1.11.26-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
+[![Build](https://img.shields.io/badge/build-48-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#download)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#supported-formats)
 [![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-zero-copy-benchmark)
@@ -49,7 +49,7 @@
     <tr>
       <th align="left">Platform</th>
       <th align="left">Requirements</th>
-      <th align="left">Direct Download (latest v1.11.25)</th>
+      <th align="left">Direct Download (latest v1.11.26)</th>
     </tr>
   </thead>
   <tbody>
@@ -57,16 +57,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.25/WhiteSee-1.11.25-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.25/WhiteSee-1.11.25-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.26/WhiteSee-1.11.26-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.26/WhiteSee-1.11.26-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.25/WhiteSee-1.11.25-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.25/WhiteSee-1.11.25-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.26/WhiteSee-1.11.26-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.26/WhiteSee-1.11.26-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -81,12 +81,15 @@
 
 ## What's New
 
-### v1.11.25 (Current · Build 47)
+### v1.11.26 (Current · Build 48)
 
-- **macOS `.pkg` Installer Update Flow & Isolated Dual-Platform Window Sizing**: Replaced in-app silent swap/relaunch on macOS with accelerated download + `xar!` integrity validation + quarantine clearing + native `Installer.app` handoff (with Reveal in Finder & Quit buttons); isolated single-view normal window persistence (default `1080×720`, dedicated `savedNormalWindowFrame` key on macOS, `_pre_compare_geometry` guard on close on both platforms) and restrained A/B compare adaptive window caps with async session guards (`SelfTest`: 284 checks).
+- **Fix Duplicate macOS Thumbnail Scrollbar**: Switched shared `ThumbnailStripView` (single-view gallery and A/B compare picker strip) from `.scrollIndicators(.hidden)` to `ScrollView(.horizontal, showsIndicators: false)` + `.scrollIndicators(.never)` so macOS never renders a native `NSScroller` above the custom slider under external-mouse/legacy scrollbar policies; added hierarchy regression check (`SelfTest`: 285 checks). Synced Windows to `v1.11.26`.
 
 <details>
 <summary>View previous releases (full history in CHANGELOG.md)</summary>
+
+#### v1.11.25
+- Replaced in-app silent swap/relaunch on macOS with accelerated download + `xar!` integrity validation + quarantine clearing + native `Installer.app` handoff (with Reveal in Finder & Quit buttons); isolated single-view normal window persistence (default `1080×720`, dedicated `savedNormalWindowFrame` key on macOS, `_pre_compare_geometry` guard on close on both platforms) and restrained A/B compare adaptive window caps with async session guards (`SelfTest`: 284 checks).
 
 #### v1.11.24
 - Added dual-platform A/B photo & video comparison (`B` / toolbar / context menu) with adaptive window sizing, Side-by-Side and Overlay Curtain Slider modes, synchronized zoom/pan & dual video playback/audio switching; removed bottom status-bar drag divider on macOS (narrowed bottom resize strip on Windows); added spring-enlarging thumbnail slider with glow and persistent thumbnail-area wheel scroll toggle; completed macOS & Windows stability/crash hardening (`SelfTest`: 287 checks).
@@ -292,7 +295,7 @@ python -m venv .venv
 ```sh
 python scripts/sync_readme.py
 python scripts/sync_readme.py --check
-git tag v1.11.25 && git push origin v1.11.25
+git tag v1.11.26 && git push origin v1.11.26
 ```
 
 </details>
