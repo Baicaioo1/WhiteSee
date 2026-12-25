@@ -95,7 +95,12 @@ enum ImageEngine {
     static let context = CIContext(options: [.cacheIntermediates: false])
     static func outputSpace(_ cg: CGImage) -> CGColorSpace { if let space = cg.colorSpace, space.model == .rgb { return space }; return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB() }
     static func editingFormat(_ cg: CGImage) -> CIFormat { cg.bitsPerComponent > 8 ? .RGBA16 : .RGBA8 }
-    static let thumbnails = NSCache<NSURL, NSImage>()
+    static let thumbnails: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = 600
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
     static let extensions: Set<String> = ["jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "icns", "svg", "pdf", "psd", "ai", "eps", "ps", "sketch", "jp2", "jxl", "dng", "cr2", "cr3", "nef", "nrw", "arw", "raf", "rw2", "orf", "pef", "srw", "raw", "exr", "hdr", "tga"]
     static let videoExtensions: Set<String> = [
         "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv",
@@ -344,8 +349,10 @@ enum ImageEngine {
             let asset = AVURLAsset(url: url)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            gen.requestedTimeToleranceBefore = CMTime(seconds: 1.0, preferredTimescale: 600)
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 1.0, preferredTimescale: 600)
+            let isSmallThumb = (maxDimension ?? 960) <= 300
+            let tolerance = isSmallThumb ? CMTime.positiveInfinity : CMTime(seconds: 1.0, preferredTimescale: 600)
+            gen.requestedTimeToleranceBefore = tolerance
+            gen.requestedTimeToleranceAfter = tolerance
             let capped = min(maxDimension ?? 960, 960)
             if capped > 0 { gen.maximumSize = CGSize(width: capped, height: capped) }
             let probeTimes = [CMTime.zero, CMTime(seconds: 0.25, preferredTimescale: 600)]
@@ -483,8 +490,6 @@ enum ImageEngine {
         if let image = thumbnails.object(forKey: url as NSURL) { return image }
         guard let cg = try? baseImage(url, maxDimension: 240) else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        thumbnails.countLimit = 180
-        thumbnails.totalCostLimit = 50 * 1024 * 1024
         thumbnails.setObject(image, forKey: url as NSURL, cost: cg.width * cg.height * 4)
         return image
     }

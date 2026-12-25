@@ -12,39 +12,100 @@ final class ThumbnailLoader: @unchecked Sendable {
         return q
     }()
 
+    private final class CancelBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var operation: BlockOperation?
+        private var continuation: CheckedContinuation<NSImage?, Never>?
+        private var cancelled = false
+        private var finished = false
+
+        func attach(continuation: CheckedContinuation<NSImage?, Never>) -> Bool {
+            var shouldResumeNil = false
+            lock.lock()
+            if cancelled || finished {
+                finished = true
+                shouldResumeNil = true
+            } else {
+                self.continuation = continuation
+            }
+            lock.unlock()
+            if shouldResumeNil {
+                continuation.resume(returning: nil)
+                return false
+            }
+            return true
+        }
+
+        func attach(operation: BlockOperation) {
+            var shouldCancel = false
+            lock.lock()
+            if cancelled || finished {
+                shouldCancel = true
+            } else {
+                self.operation = operation
+            }
+            lock.unlock()
+            if shouldCancel {
+                operation.cancel()
+            }
+        }
+
+        func cancel() {
+            var opToCancel: BlockOperation?
+            var contToResume: CheckedContinuation<NSImage?, Never>?
+            lock.lock()
+            cancelled = true
+            opToCancel = operation
+            operation = nil
+            if !finished {
+                finished = true
+                contToResume = continuation
+                continuation = nil
+            }
+            lock.unlock()
+            opToCancel?.cancel()
+            contToResume?.resume(returning: nil)
+        }
+
+        func finish(_ image: NSImage?) {
+            var contToResume: CheckedContinuation<NSImage?, Never>?
+            lock.lock()
+            operation = nil
+            if !finished {
+                finished = true
+                contToResume = continuation
+                continuation = nil
+            }
+            lock.unlock()
+            contToResume?.resume(returning: image)
+        }
+    }
+
     func load(_ url: URL) async -> NSImage? {
         if let cached = ImageEngine.thumbnails.object(forKey: url as NSURL) {
             return cached
         }
-        return await withCheckedContinuation { continuation in
-            final class Box: @unchecked Sendable {
-                private let lock = NSLock()
-                private var done = false
-                private let cont: CheckedContinuation<NSImage?, Never>
-                init(_ cont: CheckedContinuation<NSImage?, Never>) { self.cont = cont }
-                func finish(_ image: NSImage?) {
-                    lock.lock()
-                    guard !done else { lock.unlock(); return }
-                    done = true
-                    lock.unlock()
-                    cont.resume(returning: image)
+        if Task.isCancelled {
+            return nil
+        }
+        let box = CancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard box.attach(continuation: continuation) else { return }
+                let op = BlockOperation()
+                op.addExecutionBlock { [weak op] in
+                    if op?.isCancelled == true {
+                        box.finish(nil)
+                        return
+                    }
+                    let result = ImageEngine.thumbnail(url)
+                    box.finish(result)
                 }
+                box.attach(operation: op)
+                queue.addOperation(op)
             }
-            let box = Box(continuation)
-            let op = BlockOperation()
-            op.addExecutionBlock { [weak op] in
-                if op?.isCancelled == true {
-                    box.finish(nil)
-                    return
-                }
-                let result = ImageEngine.thumbnail(url)
-                box.finish(result)
-            }
-            queue.addOperation(op)
-            if Task.isCancelled {
-                op.cancel()
-                box.finish(nil)
-            }
+        } onCancel: {
+            box.cancel()
         }
     }
 }
@@ -116,6 +177,114 @@ enum ThumbnailScrollMath {
         let contentW = contentWidth(itemCount: itemCount, barHeight: barHeight)
         let maxOff = maxOffset(contentWidth: contentW, containerWidth: containerWidth)
         return min(maxOff, max(0, cellCenter - containerWidth / 2))
+    }
+}
+
+@MainActor
+final class ThumbnailScrollController: ObservableObject {
+    @Published private(set) var offsetX: CGFloat = 0
+    @Published private(set) var contentWidth: CGFloat = 0
+    @Published private(set) var containerWidth: CGFloat = 0
+    weak var scrollView: NSScrollView?
+    var fallbackContentWidth: CGFloat = 0
+    private var pendingScrollX: CGFloat?
+
+    func attach(_ sv: NSScrollView) {
+        if scrollView !== sv {
+            scrollView = sv
+        }
+        flushPendingScrollIfReady()
+    }
+
+    func updateMetrics(offsetX: CGFloat, contentWidth: CGFloat, containerWidth: CGFloat) {
+        if abs(self.offsetX - offsetX) > 0.25 || (self.offsetX == 0 && offsetX > 0) {
+            self.offsetX = offsetX
+        }
+        if abs(self.contentWidth - contentWidth) > 0.25 || (self.contentWidth == 0 && contentWidth > 0) {
+            self.contentWidth = contentWidth
+        }
+        if abs(self.containerWidth - containerWidth) > 0.25 || (self.containerWidth == 0 && containerWidth > 0) {
+            self.containerWidth = containerWidth
+        }
+        flushPendingScrollIfReady()
+    }
+
+    func effectiveContentWidth() -> CGFloat {
+        max(scrollView?.documentView?.frame.width ?? 0, contentWidth, fallbackContentWidth)
+    }
+
+    func effectiveContainerWidth() -> CGFloat {
+        max(scrollView?.contentView.bounds.width ?? 0, containerWidth)
+    }
+
+    func scroll(to targetX: CGFloat, animated: Bool) {
+        let cw = effectiveContainerWidth()
+        guard let sv = scrollView, cw > 0 else {
+            pendingScrollX = max(0, targetX)
+            return
+        }
+        pendingScrollX = nil
+        let maxOff = ThumbnailScrollMath.maxOffset(contentWidth: effectiveContentWidth(), containerWidth: cw)
+        let clamped = min(maxOff, max(0, targetX))
+        let y = sv.contentView.bounds.origin.y
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                sv.contentView.animator().setBoundsOrigin(NSPoint(x: clamped, y: y))
+            }
+            sv.reflectScrolledClipView(sv.contentView)
+        } else {
+            sv.contentView.scroll(to: NSPoint(x: clamped, y: y))
+            sv.reflectScrolledClipView(sv.contentView)
+        }
+    }
+
+    func scrollBy(deltaX: CGFloat) {
+        let current = scrollView?.contentView.bounds.origin.x ?? offsetX
+        scroll(to: current + deltaX, animated: false)
+    }
+
+    private func flushPendingScrollIfReady() {
+        guard let target = pendingScrollX, scrollView != nil, effectiveContainerWidth() > 0 else { return }
+        scroll(to: target, animated: false)
+    }
+}
+
+private struct ThumbnailScrollBridge: NSViewRepresentable {
+    let controller: ThumbnailScrollController
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.controller = controller
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.controller = controller
+        if let sv = view.enclosingScrollView {
+            controller.attach(sv)
+        }
+    }
+
+    final class AnchorView: NSView {
+        weak var controller: ThumbnailScrollController?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            attachIfPossible()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attachIfPossible()
+        }
+
+        private func attachIfPossible() {
+            guard let sv = enclosingScrollView else { return }
+            controller?.attach(sv)
+        }
     }
 }
 
@@ -195,9 +364,7 @@ private struct ThumbnailWheelCatcher: NSViewRepresentable {
                 }
                 if self.enabled {
                     let step = -rawY * (event.hasPreciseScrollingDeltas ? 1.0 : 28.0)
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onWheelDelta?(step)
-                    }
+                    self.onWheelDelta?(step)
                 }
                 // Always swallow vertical wheel over the thumbnail bar so it never zooms the main canvas underneath.
                 return nil
@@ -214,10 +381,8 @@ private struct ThumbnailWheelCatcher: NSViewRepresentable {
 }
 
 struct ThumbnailSliderBar: View {
-    let contentWidth: CGFloat
-    let containerWidth: CGFloat
-    let offsetX: CGFloat
-    let onSeekOffset: (CGFloat) -> Void
+    @ObservedObject var controller: ThumbnailScrollController
+    let fallbackContentWidth: CGFloat
     let onDraggingChanged: (Bool) -> Void
 
     @State private var hovering = false
@@ -227,13 +392,14 @@ struct ThumbnailSliderBar: View {
     var body: some View {
         GeometryReader { geo in
             let trackW = max(1, geo.size.width - 24)
+            let contentW = max(controller.contentWidth, fallbackContentWidth)
             let geom = ThumbnailScrollMath.thumbGeometry(
                 trackWidth: trackW,
-                contentWidth: contentWidth,
-                containerWidth: containerWidth,
-                offsetX: offsetX
+                contentWidth: contentW,
+                containerWidth: controller.containerWidth,
+                offsetX: controller.offsetX
             )
-            let maxOff = ThumbnailScrollMath.maxOffset(contentWidth: contentWidth, containerWidth: containerWidth)
+            let maxOff = ThumbnailScrollMath.maxOffset(contentWidth: contentW, containerWidth: controller.containerWidth)
             let active = hovering || dragging
             let trackH: CGFloat = dragging ? 5.5 : (hovering ? 4.5 : 3)
             let thumbH: CGFloat = dragging ? 8.5 : (hovering ? 5.5 : 4)
@@ -287,7 +453,7 @@ struct ThumbnailSliderBar: View {
                             thumbWidth: geom.width,
                             maxOffset: maxOff
                         )
-                        onSeekOffset(nextOffset)
+                        controller.scroll(to: nextOffset, animated: false)
                     }
                     .onEnded { _ in
                         grabOffsetInThumb = nil
@@ -297,8 +463,6 @@ struct ThumbnailSliderBar: View {
                         onDraggingChanged(false)
                     }
             )
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: dragging)
-            .animation(.easeOut(duration: 0.14), value: hovering)
         }
         .frame(height: 15)
         .accessibilityLabel("缩略图滚动滑块")
@@ -315,31 +479,32 @@ struct ThumbnailStripView: View {
     var onDraggingSliderChanged: (Bool) -> Void = { _ in }
     var contextMenuBuilder: ((URL) -> AnyView)? = nil
 
-    @State private var scrollPosition = ScrollPosition(edge: .leading)
-    @State private var metrics = ThumbnailScrollMetrics()
+    @State private var scrollController = ThumbnailScrollController()
     @State private var lastClickIndex: Int?
-    @State private var lastScrollTargetX: CGFloat = 0
 
     private var sliderHeight: CGFloat { 15 }
     private var listHeight: CGFloat { max(56, barHeight - sliderHeight) }
     private var thumbHeight: CGFloat { max(32, listHeight - 36) }
-    private var effectiveContentWidth: CGFloat {
-        max(metrics.contentWidth, ThumbnailScrollMath.contentWidth(itemCount: items.count, barHeight: barHeight))
+    private var selectedURL: URL? { items.indices.contains(selectedIndex) ? items[selectedIndex] : nil }
+    private var fallbackContentWidth: CGFloat {
+        ThumbnailScrollMath.contentWidth(itemCount: items.count, barHeight: barHeight)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: ThumbnailScrollMath.spacing) {
-                    ForEach(Array(items.enumerated()), id: \.element) { offset, url in
+                    ForEach(items, id: \.self) { url in
                         let cell = ThumbnailCell(
                             url: url,
-                            selected: offset == selectedIndex,
+                            selected: url == selectedURL,
                             height: thumbHeight,
                             badgeText: badgeProvider?(url)
                         ) {
-                            lastClickIndex = offset
-                            onSelect(offset, url)
+                            if let idx = items.firstIndex(of: url) {
+                                lastClickIndex = idx
+                                onSelect(idx, url)
+                            }
                         }
                         if let contextMenuBuilder {
                             cell.contextMenu { contextMenuBuilder(url) }
@@ -351,10 +516,10 @@ struct ThumbnailStripView: View {
                 .padding(.horizontal, ThumbnailScrollMath.horizontalPadding)
                 .padding(.top, 7)
                 .padding(.bottom, 3)
+                .background(ThumbnailScrollBridge(controller: scrollController))
             }
             .frame(height: listHeight)
             .scrollIndicators(.never)
-            .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: ThumbnailScrollMetrics.self) { geo in
                 ThumbnailScrollMetrics(
                     offsetX: max(0, geo.contentOffset.x + geo.contentInsets.leading),
@@ -362,18 +527,16 @@ struct ThumbnailStripView: View {
                     containerWidth: geo.containerSize.width
                 )
             } action: { _, next in
-                metrics = next
-                lastScrollTargetX = next.offsetX
+                scrollController.updateMetrics(
+                    offsetX: next.offsetX,
+                    contentWidth: next.contentWidth,
+                    containerWidth: next.containerWidth
+                )
             }
 
             ThumbnailSliderBar(
-                contentWidth: effectiveContentWidth,
-                containerWidth: metrics.containerWidth,
-                offsetX: metrics.offsetX,
-                onSeekOffset: { offset in
-                    lastScrollTargetX = offset
-                    scrollPosition.scrollTo(x: offset)
-                },
+                controller: scrollController,
+                fallbackContentWidth: fallbackContentWidth,
                 onDraggingChanged: onDraggingSliderChanged
             )
             .padding(.bottom, 2)
@@ -381,19 +544,16 @@ struct ThumbnailStripView: View {
         .frame(height: barHeight)
         .background {
             ThumbnailWheelCatcher(enabled: wheelScrollEnabled) { delta in
-                let maxOff = ThumbnailScrollMath.maxOffset(
-                    contentWidth: effectiveContentWidth,
-                    containerWidth: metrics.containerWidth
-                )
-                guard maxOff > 0 else { return }
-                let base = abs(lastScrollTargetX - metrics.offsetX) > 120 ? metrics.offsetX : lastScrollTargetX
-                let next = min(maxOff, max(0, base + delta))
-                lastScrollTargetX = next
-                scrollPosition.scrollTo(x: next)
+                scrollController.fallbackContentWidth = fallbackContentWidth
+                scrollController.scrollBy(deltaX: delta)
             }
         }
         .onAppear {
+            scrollController.fallbackContentWidth = fallbackContentWidth
             scrollToIndex(selectedIndex, animated: false)
+        }
+        .onChange(of: barHeight) { _, newHeight in
+            scrollController.fallbackContentWidth = ThumbnailScrollMath.contentWidth(itemCount: items.count, barHeight: newHeight)
         }
         .onChange(of: selectedIndex) { _, newIndex in
             if lastClickIndex == newIndex {
@@ -404,25 +564,31 @@ struct ThumbnailStripView: View {
             scrollToIndex(newIndex, animated: true)
         }
         .onChange(of: items) { _, _ in
+            scrollController.fallbackContentWidth = fallbackContentWidth
             scrollToIndex(selectedIndex, animated: false)
         }
     }
 
     private func scrollToIndex(_ idx: Int, animated: Bool) {
-        guard items.indices.contains(idx), metrics.containerWidth > 0 else { return }
+        guard items.indices.contains(idx) else { return }
+        scrollController.fallbackContentWidth = fallbackContentWidth
+        let cw = scrollController.effectiveContainerWidth()
+        guard cw > 0 else {
+            let estimated = ThumbnailScrollMath.centeredOffset(
+                index: idx,
+                itemCount: items.count,
+                barHeight: barHeight,
+                containerWidth: 960
+            )
+            scrollController.scroll(to: estimated, animated: false)
+            return
+        }
         let target = ThumbnailScrollMath.centeredOffset(
             index: idx,
             itemCount: items.count,
             barHeight: barHeight,
-            containerWidth: metrics.containerWidth
+            containerWidth: cw
         )
-        lastScrollTargetX = target
-        if animated {
-            withAnimation(.easeOut(duration: 0.16)) {
-                scrollPosition.scrollTo(x: target)
-            }
-        } else {
-            scrollPosition.scrollTo(x: target)
-        }
+        scrollController.scroll(to: target, animated: animated)
     }
 }

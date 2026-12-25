@@ -651,12 +651,23 @@ struct ThumbnailCell: View {
     let action: () -> Void
     @State private var image: NSImage?
     @State private var hovering = false
+
+    init(url: URL, selected: Bool, height: CGFloat, badgeText: String? = nil, action: @escaping () -> Void) {
+        self.url = url
+        self.selected = selected
+        self.height = height
+        self.badgeText = badgeText
+        self.action = action
+        _image = State(initialValue: ImageEngine.thumbnails.object(forKey: url as NSURL))
+    }
+
     var body: some View {
+        let displayImage = image ?? ImageEngine.thumbnails.object(forKey: url as NSURL)
         Button(action: action) {
             VStack(spacing: 5) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.045))
-                    if let image { Image(nsImage: image).resizable().scaledToFit().padding(3) }
+                    if let displayImage { Image(nsImage: displayImage).resizable().scaledToFit().padding(3) }
                     else { Image(systemName: isVideo ? "film" : "photo").foregroundStyle(.tertiary) }
                 }
                 .overlay(alignment: .topLeading) {
@@ -692,21 +703,25 @@ struct ThumbnailCell: View {
                 .frame(width: width, height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    let stroke = RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(
                             selected
                                 ? (hovering ? Color(red: 0.22, green: 0.74, blue: 0.97) : accent)
                                 : (hovering ? Color.white.opacity(0.88) : Color.white.opacity(0.10)),
                             lineWidth: selected ? 1.75 : (hovering ? 1.5 : 0.75)
                         )
-                        .shadow(
+                    if selected || hovering {
+                        stroke.shadow(
                             color: selected
                                 ? accent.opacity(hovering ? 0.68 : 0.50)
-                                : (hovering ? Color.white.opacity(0.45) : .clear),
-                            radius: selected ? (hovering ? 6.5 : 5.0) : (hovering ? 5.0 : 0.0),
+                                : Color.white.opacity(0.45),
+                            radius: selected ? (hovering ? 6.5 : 5.0) : 5.0,
                             x: 0,
                             y: 0
                         )
+                    } else {
+                        stroke
+                    }
                 }
                 Text(url.lastPathComponent).font(.system(size: 9)).foregroundStyle(selected ? .primary : .secondary).lineLimit(1).truncationMode(.middle).frame(width: width)
             }
@@ -714,7 +729,15 @@ struct ThumbnailCell: View {
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .animation(.easeOut(duration: 0.12), value: selected)
-            .task(id: url) { let result = await ThumbnailLoader.shared.load(url); if !Task.isCancelled { image = result } }
+            .task(id: url) {
+                if let cached = ImageEngine.thumbnails.object(forKey: url as NSURL) {
+                    if image !== cached { image = cached }
+                    return
+                }
+                if image != nil { image = nil }
+                let result = await ThumbnailLoader.shared.load(url)
+                if !Task.isCancelled { image = result }
+            }
     }
 }
 

@@ -261,6 +261,35 @@ enum SelfTest {
                 try check(!FileManager.default.fileExists(atPath: oldPkg.path),
                           "Update cache cleans up spent packages <= currentVersion")
 
+                let spentDir = directory.appendingPathComponent("update-spent-prompt-test", isDirectory: true)
+                try FileManager.default.createDirectory(at: spentDir, withIntermediateDirectories: true)
+                let spentPkgName = "WhiteSee-1.11.0-macOS-Universal.pkg"
+                let spentPkg = spentDir.appendingPathComponent(spentPkgName)
+                try fakeBytes.write(to: spentPkg)
+                let spentPart = spentDir.appendingPathComponent(spentPkgName + ".part")
+                try Data(repeating: 0x01, count: 32).write(to: spentPart)
+                let spentMeta = UpdateChecker.CacheMeta(version: "1.11.0", assetName: spentPkgName, size: Int64(fakeBytes.count), sha256: fakeSHA)
+                try JSONEncoder().encode(spentMeta).write(to: spentDir.appendingPathComponent(UpdateChecker.cacheMetaName))
+                UpdateChecker.cleanupObsoleteCache(currentVersion: "1.11.26", preserveSpentPackages: true, in: spentDir)
+                let futurePkg = spentDir.appendingPathComponent("WhiteSee-9.9.9-macOS-Universal.pkg")
+                try fakeBytes.write(to: futurePkg)
+                let spentFound = UpdateChecker.findSpentPackages(currentVersion: "1.11.26", in: spentDir)
+                try check(
+                    !FileManager.default.fileExists(atPath: spentPart.path)
+                        && spentFound.count == 1
+                        && spentFound[0].url.lastPathComponent == spentPkgName
+                        && FileManager.default.fileExists(atPath: futurePkg.path),
+                    "Update cache preserves spent .pkg for user delete prompt while removing .part and skipping newer packages"
+                )
+                let freedBytes = UpdateChecker.deletePackageFiles(spentFound.map(\.url), in: spentDir)
+                try check(
+                    freedBytes == Int64(fakeBytes.count)
+                        && !FileManager.default.fileExists(atPath: spentPkg.path)
+                        && !FileManager.default.fileExists(atPath: spentDir.appendingPathComponent(UpdateChecker.cacheMetaName).path)
+                        && FileManager.default.fileExists(atPath: futurePkg.path),
+                    "Deleting spent .pkg removes package and metadata, reports freed bytes, and keeps newer package"
+                )
+
                 // 8. PKG validation, termination sheet dismissal & Settings independent window
                 let validPkg = cacheTestDir.appendingPathComponent("valid.pkg")
                 try fakeBytes.write(to: validPkg)
@@ -362,6 +391,13 @@ enum SelfTest {
                         && scrollers.isEmpty,
                     "ThumbnailStripView never displays a native NSScroller alongside the custom slider"
                 )
+
+                let cancelTask = Task { () -> NSImage? in
+                    await ThumbnailLoader.shared.load(URL(fileURLWithPath: "/nonexistent/whitesee-cancel-check.png"))
+                }
+                cancelTask.cancel()
+                let cancelResult = await cancelTask.value
+                try check(cancelResult == nil, "ThumbnailLoader returns nil immediately when task is cancelled")
 
                 let screen = NSRect(x: 0, y: 0, width: 2560, height: 1410)
                 let cur = NSRect(x: 740, y: 345, width: 1080, height: 720)

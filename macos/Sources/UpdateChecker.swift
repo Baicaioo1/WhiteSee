@@ -52,6 +52,7 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     nonisolated static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let pendingUpdatedKey = "pendingJustUpdatedVersion"
+    nonisolated static let dismissedCleanupKey = "dismissedCleanupPkgNames"
     nonisolated static let cacheMetaName = "cache_meta.json"
     nonisolated private static let mirrorPrefixes: [(label: String, prefix: String)] = [
         ("加速节点 HK", "https://hk.gh-proxy.org/"),
@@ -60,9 +61,16 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 修复 macOS 端缩略图出现两条滑块的问题：将共享组件 `ThumbnailStripView`（覆盖单图底栏与 A/B 对比选片条）改为 `ScrollView(.horizontal, showsIndicators: false)` 并配合 `.scrollIndicators(.never)`，彻底禁止外接鼠标或 legacy 滚动条策略下生成系统原生 `NSScroller`。
-    • 新增 `ThumbnailStripView` 视图层级回归自检，校验不存在原生 `NSScroller`（`SelfTest` 285 项全部通过，无新增编译警告）。
+    • 优化 macOS 端缩略图滑动流畅度：通过 `ThumbnailScrollController` + `ThumbnailScrollBridge` 直驱底层 `NSScrollView` 实现滚动期间零父视图重绘，离屏缩略图解码支持即时取消（`withTaskCancellationHandler`），同步读取缓存避免闪烁，移除空闲单元格阴影合成开销，并将缩略图缓存上限提升至 600 张 / 96 MB、小视频关键帧容差放宽为 `.positiveInfinity`。
+    • 新增 macOS `.pkg` 下载更新后删除提示：在「安装包已就绪」界面新增一键「删除安装包」按钮，并在升级重启或检查更新时自动检测更新缓存目录内残留的旧版/当前版本 `.pkg`，弹出删除提示卡片（支持「删除安装包」「在访达中显示」「暂保留」）。
+    • 新增 `ThumbnailLoader` 取消与残留 `.pkg` 清理提示回归自检（`SelfTest` 288 项全部通过，无新增编译警告）。
     """
+
+    struct CachedPackageItem: Equatable, Identifiable {
+        let url: URL
+        let size: Int64
+        var id: String { url.path }
+    }
 
     struct CacheMeta: Codable, Equatable {
         let version: String
@@ -117,24 +125,27 @@ final class UpdateChecker: ObservableObject {
         case downloading(Double, String)
         case installing(String)
         case readyToInstall(URL, String)
+        case packageDeleted(String)
         case failed(String)
     }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var cachedPackageSize: Int64?
+    @Published private(set) var spentPackages: [CachedPackageItem] = []
+    @Published private(set) var cleanupNotice: String?
     @Published var showUpdateSheet = false
     private var updateWindow: NSWindow?
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.26"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.27"
     }
 
     func presentWindow() {
         showUpdateSheet = true
         if updateWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 512, height: 500),
+                contentRect: NSRect(x: 0, y: 0, width: 512, height: 560),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -172,21 +183,39 @@ final class UpdateChecker: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
         }
 
-        Task.detached(priority: .utility) {
-            Self.cleanupObsoleteCache(currentVersion: curVer)
-        }
-
         let lastSeen = settings.lastSeenVersion
         let upgraded = !lastSeen.isEmpty && Self.isNewer(remote: curVer, current: lastSeen)
         if lastSeen != curVer {
             settings.lastSeenVersion = curVer
         }
-        if justUpdated || (upgraded && !settings.suppressUpdatePrompts) {
-            Task {
+        if justUpdated || upgraded {
+            UserDefaults.standard.removeObject(forKey: Self.dismissedCleanupKey)
+        }
+
+        Task { [weak self] in
+            let spent = await Task.detached(priority: .utility) { () -> [CachedPackageItem] in
+                Self.cleanupObsoleteCache(currentVersion: curVer, preserveSpentPackages: true)
+                return Self.findSpentPackages(currentVersion: curVer)
+            }.value
+            guard let self else { return }
+            let dismissed = Set(UserDefaults.standard.stringArray(forKey: Self.dismissedCleanupKey) ?? [])
+            let visibleSpent = (justUpdated || upgraded)
+                ? spent
+                : spent.filter { !dismissed.contains($0.url.lastPathComponent) }
+            self.spentPackages = visibleSpent
+
+            if justUpdated || (upgraded && !ViewerSettings.shared.suppressUpdatePrompts) {
                 try? await Task.sleep(for: .milliseconds(justUpdated ? 550 : 1200))
                 if justUpdated || !ViewerSettings.shared.suppressUpdatePrompts {
                     NSApp.activate(ignoringOtherApps: true)
-                    showCurrentReleaseNotes()
+                    self.showCurrentReleaseNotes()
+                }
+            } else if !visibleSpent.isEmpty && !ViewerSettings.shared.suppressUpdatePrompts {
+                try? await Task.sleep(for: .milliseconds(900))
+                if !ViewerSettings.shared.suppressUpdatePrompts && !self.spentPackages.isEmpty {
+                    NSApp.activate(ignoringOtherApps: true)
+                    self.state = .upToDate(curVer, Self.currentReleaseNotes)
+                    self.presentWindow()
                 }
             }
         }
@@ -208,6 +237,7 @@ final class UpdateChecker: ObservableObject {
         }
         state = .checking
         cachedPackageSize = nil
+        cleanupNotice = nil
         if manual { presentWindow() }
         do {
             if let info = try await fetchLatestRelease() {
@@ -233,17 +263,21 @@ final class UpdateChecker: ObservableObject {
                     }
                 } else {
                     let curVer = currentVersion
-                    Task.detached(priority: .utility) {
-                        Self.cleanupObsoleteCache(currentVersion: curVer)
-                    }
+                    let spent = await Task.detached(priority: .utility) { () -> [CachedPackageItem] in
+                        Self.cleanupObsoleteCache(currentVersion: curVer, preserveSpentPackages: true)
+                        return Self.findSpentPackages(currentVersion: curVer)
+                    }.value
+                    spentPackages = spent
                     let notes = (info.version == currentVersion && !info.notes.isEmpty) ? info.notes : Self.currentReleaseNotes
                     state = .upToDate(currentVersion, notes)
                 }
             } else {
                 let curVer = currentVersion
-                Task.detached(priority: .utility) {
-                    Self.cleanupObsoleteCache(currentVersion: curVer)
-                }
+                let spent = await Task.detached(priority: .utility) { () -> [CachedPackageItem] in
+                    Self.cleanupObsoleteCache(currentVersion: curVer, preserveSpentPackages: true)
+                    return Self.findSpentPackages(currentVersion: curVer)
+                }.value
+                spentPackages = spent
                 state = .upToDate(currentVersion, Self.currentReleaseNotes)
             }
         } catch {
@@ -308,9 +342,11 @@ final class UpdateChecker: ObservableObject {
                 }
 
                 self.cachedPackageSize = (try? FileManager.default.attributesOfItem(atPath: pkgDest.path)[.size] as? NSNumber)?.int64Value
+                self.cleanupNotice = nil
+                UserDefaults.standard.set(info.version, forKey: Self.pendingUpdatedKey)
                 self.state = .readyToInstall(
                     pkgDest,
-                    "WhiteSee \(info.tag) 安装包已下载并完成校验，已为你打开系统「安装器」。请按提示完成安装，随后重新打开 WhiteSee 即可生效（安装包已缓存，重试无需重新下载）。"
+                    "WhiteSee \(info.tag) 安装包已下载并完成校验，已为你打开系统「安装器」。请按提示完成安装，随后重新打开 WhiteSee 即可生效。安装完成后可点击「删除安装包」清理缓存，或在下次启动新版本时按提示一键删除。"
                 )
                 Self.openWithInstallerApp(pkgDest)
             } catch {
@@ -412,9 +448,107 @@ final class UpdateChecker: ObservableObject {
         return dest
     }
 
+    nonisolated static func packageVersion(fromFilename name: String) -> String? {
+        firstCapture(name, pattern: #"^WhiteSee-([0-9]+(?:\.[0-9]+)*)-"#)
+    }
+
+    nonisolated static func findSpentPackages(
+        currentVersion: String,
+        in cacheDir: URL? = nil
+    ) -> [CachedPackageItem] {
+        let dir = cacheDir ?? defaultCacheDir()
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path),
+              let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return []
+        }
+        let meta = readCacheMeta(in: dir)
+        var items: [CachedPackageItem] = []
+        for entry in entries where entry.pathExtension.lowercased() == "pkg" {
+            let name = entry.lastPathComponent
+            let isSpent: Bool
+            if let meta, meta.assetName == name {
+                isSpent = !isNewer(remote: meta.version, current: currentVersion)
+            } else if let fileVer = packageVersion(fromFilename: name) {
+                isSpent = !isNewer(remote: fileVer, current: currentVersion)
+            } else {
+                isSpent = false
+            }
+            guard isSpent,
+                  let attrs = try? fm.attributesOfItem(atPath: entry.path),
+                  let size = (attrs[.size] as? NSNumber)?.int64Value,
+                  size > 0 else {
+                continue
+            }
+            items.append(CachedPackageItem(url: entry, size: size))
+        }
+        return items.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+    }
+
+    @discardableResult
+    nonisolated static func deletePackageFiles(_ urls: [URL], in cacheDir: URL? = nil) -> Int64 {
+        let dir = cacheDir ?? defaultCacheDir()
+        let fm = FileManager.default
+        var freed: Int64 = 0
+        var removedNames = Set<String>()
+        for url in urls {
+            let partURL = url.appendingPathExtension("part")
+            if let partAttrs = try? fm.attributesOfItem(atPath: partURL.path),
+               let partSize = (partAttrs[.size] as? NSNumber)?.int64Value {
+                freed += max(0, partSize)
+                try? fm.removeItem(at: partURL)
+            }
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value {
+                freed += max(0, size)
+            }
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
+                removedNames.insert(url.lastPathComponent)
+            }
+        }
+        if let meta = readCacheMeta(in: dir) {
+            let metaTarget = dir.appendingPathComponent(meta.assetName)
+            if removedNames.contains(meta.assetName) || !fm.fileExists(atPath: metaTarget.path) {
+                try? fm.removeItem(at: dir.appendingPathComponent(cacheMetaName))
+            }
+        }
+        return freed
+    }
+
+    func deleteSpentPackages() {
+        let urls = spentPackages.map(\.url)
+        let freed = Self.deletePackageFiles(urls)
+        spentPackages = []
+        cachedPackageSize = nil
+        UserDefaults.standard.removeObject(forKey: Self.dismissedCleanupKey)
+        cleanupNotice = String(format: "已删除安装包，释放 %.1f MB 磁盘空间。", Double(freed) / 1_048_576.0)
+    }
+
+    func dismissSpentPackagesPrompt() {
+        let names = spentPackages.map { $0.url.lastPathComponent }.sorted()
+        UserDefaults.standard.set(names, forKey: Self.dismissedCleanupKey)
+        spentPackages = []
+    }
+
+    func deleteDownloadedPackage(at fileURL: URL) {
+        let freed = Self.deletePackageFiles([fileURL])
+        cachedPackageSize = nil
+        UserDefaults.standard.removeObject(forKey: Self.pendingUpdatedKey)
+        spentPackages.removeAll { $0.url.path == fileURL.path }
+        state = .packageDeleted(
+            String(
+                format: "已删除安装包 %@（释放 %.1f MB）。",
+                fileURL.lastPathComponent,
+                Double(freed) / 1_048_576.0
+            )
+        )
+    }
+
     nonisolated static func cleanupObsoleteCache(
         keepVersion: String? = nil,
         currentVersion: String? = nil,
+        preserveSpentPackages: Bool = false,
         in cacheDir: URL? = nil
     ) {
         let dir = cacheDir ?? defaultCacheDir()
@@ -436,6 +570,15 @@ final class UpdateChecker: ObservableObject {
                 keepNames.insert(meta.assetName)
                 keepNames.insert(meta.assetName + ".part")
                 keepNames.insert(cacheMetaName)
+            }
+            if preserveSpentPackages {
+                let spent = findSpentPackages(currentVersion: currentVersion, in: dir)
+                for item in spent {
+                    keepNames.insert(item.url.lastPathComponent)
+                }
+                if let meta, keepNames.contains(meta.assetName) {
+                    keepNames.insert(cacheMetaName)
+                }
             }
         } else {
             return
@@ -973,6 +1116,7 @@ struct UpdateSheetView: View {
                 Label("当前已是最新版本（v\(ver)）。", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .font(.headline)
+                spentPackagesBanner()
                 notesBox(notes)
                 HStack {
                     Button("重新检查") { Task { await checker.checkForUpdates(manual: true) } }
@@ -987,6 +1131,7 @@ struct UpdateSheetView: View {
                 Label("WhiteSee 已更新至 v\(ver)", systemImage: "sparkles")
                     .foregroundStyle(Color.accentColor)
                     .font(.headline)
+                spentPackagesBanner()
                 notesBox(notes)
                 HStack {
                     Button("检查更新") { Task { await checker.checkForUpdates(manual: true) } }
@@ -1052,11 +1197,18 @@ struct UpdateSheetView: View {
                         .font(.headline)
                     Text(note).font(.callout)
                     Text(fileURL.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                        }
+                        Button("删除安装包") {
+                            checker.deleteDownloadedPackage(at: fileURL)
+                        }
+                        .tint(.red)
+                        Spacer()
+                    }
                 }
                 HStack(spacing: 8) {
-                    Button("在访达中显示") {
-                        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
-                    }
                     Button("退出 WhiteSee") {
                         checker.quitAppForInstaller()
                     }
@@ -1066,6 +1218,19 @@ struct UpdateSheetView: View {
                         UpdateChecker.openWithInstallerApp(fileURL)
                     }
                     .buttonStyle(.borderedProminent)
+                }
+
+            case .packageDeleted(let msg):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("安装包已删除", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.headline)
+                    Text(msg).font(.callout)
+                }
+                HStack {
+                    Button("检查更新") { Task { await checker.checkForUpdates(manual: true) } }
+                    Spacer()
+                    Button("关闭") { checker.closeWindow() }.buttonStyle(.borderedProminent)
                 }
 
             case .failed(let msg):
@@ -1098,6 +1263,57 @@ struct UpdateSheetView: View {
         .padding(22)
         .frame(width: 512)
         .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
+    }
+
+    @ViewBuilder
+    private func spentPackagesBanner() -> some View {
+        if !checker.spentPackages.isEmpty {
+            let totalBytes = checker.spentPackages.reduce(Int64(0)) { $0 + $1.size }
+            let totalMB = Double(totalBytes) / 1_048_576.0
+            let names = checker.spentPackages.map { $0.url.lastPathComponent }.joined(separator: "、")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "trash.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text(String(format: "检测到已下载的安装包（共 %.1f MB）", totalMB))
+                        .font(.callout.weight(.semibold))
+                }
+                Text("更新已完成，是否删除安装包以释放空间？\n\(names)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                HStack(spacing: 8) {
+                    Button("删除安装包") {
+                        checker.deleteSpentPackages()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting(checker.spentPackages.map(\.url))
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                    Button("暂保留") {
+                        checker.dismissSpentPackagesPrompt()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        } else if let notice = checker.cleanupNotice {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text(notice)
+                    .font(.caption)
+                Spacer()
+            }
+            .padding(8)
+            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 
     private func notesBox(_ text: String) -> some View {

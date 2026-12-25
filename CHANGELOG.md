@@ -1,5 +1,13 @@
 # WhiteSee 更新日志
 
+## v1.11.27
+- **优化 macOS 端缩略图滑动流畅度（单图底栏与 A/B 对比选片条共用）**：
+  - [ThumbnailStripView.swift](macos/Sources/ThumbnailStripView.swift)：引入 `ThumbnailScrollController`（父视图 `@State` 持有、仅 `ThumbnailSliderBar` 订阅）与 `ThumbnailScrollBridge` 直驱底层 `NSScrollView`，消除每帧滚动触发整个 `LazyHStack` 重建与 `Array(items.enumerated())` 开销；`ThumbnailLoader` 接入 `withTaskCancellationHandler` + `CancelBox` 即时取消离屏排队解码；滚轮回调同步直驱滚动并移除滑块冗余隐式动画。
+  - [ViewerViews.swift](macos/Sources/ViewerViews.swift) 与 [ImageEngine.swift](macos/Sources/ImageEngine.swift)：`ThumbnailCell` 同步命中内存缓存避免占位闪烁并仅在选中/悬停时绘制阴影；静态初始化缩略图缓存上限至 `600` 张 / `96 MB`，小视频缩略图关键帧时间容差放宽为 `.positiveInfinity`。
+- **新增 macOS `.pkg` 下载更新后删除提示**：
+  - [UpdateChecker.swift](macos/Sources/UpdateChecker.swift)：在「安装包已就绪」（`.readyToInstall`）界面新增一键 **「删除安装包」** 按钮（删除后展示 `.packageDeleted` 提示），并在升级重启与版本检查时保留应用更新缓存目录内已过期/当前版本的 `.pkg`（自动清理 `.part` 等临时文件），于 `.whatsNew` 与 `.upToDate` 弹出 **删除提示卡片**（支持「删除安装包」「在访达中显示」「暂保留」）。
+- **回归验证与双端同步**：[SelfTest.swift](macos/Sources/SelfTest.swift) 补充 `ThumbnailLoader` 取消即时返回与残留 `.pkg` 检测/删除回归检查（总计 **288** 项通过，无新增警告）；同步 Windows 端至 `v1.11.27`。
+
 ## v1.11.26
 - **修复 macOS 端缩略图出现两条滑块的问题**：
   - [ThumbnailStripView.swift](macos/Sources/ThumbnailStripView.swift) 将共享缩略图列表（单图底栏与 A/B 对比选片条）由 `ScrollView(.horizontal)` + `.scrollIndicators(.hidden)` 改为 `ScrollView(.horizontal, showsIndicators: false)` + `.scrollIndicators(.never)`，彻底禁止外接鼠标或 legacy 滚动条策略（`preferredScrollerStyle == 0`）下生成系统原生 `NSScroller`（`17pt`）。
