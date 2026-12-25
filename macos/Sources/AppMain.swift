@@ -172,6 +172,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         } else if window === settingsWindow {
             settingsModel?.showSettings = false
             for vc in viewers { vc.model.showSettings = false }
+            window.contentView = nil
+            settingsWindow = nil
+            settingsModel = nil
             current?.focusCanvas()
         } else { pins.removeAll { $0 === window } }
     }
@@ -234,10 +237,13 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     func closeSettingsWindow() {
-        if let w = settingsWindow, w.isVisible {
-            w.close()
+        if let w = settingsWindow {
+            if w.isVisible { w.close() }
+            w.contentView = nil
         }
+        settingsWindow = nil
         settingsModel?.showSettings = false
+        settingsModel = nil
         for vc in viewers { vc.model.showSettings = false }
     }
     func showFileAccessGuide(automaticallyAskForFolder: Bool = false) {
@@ -294,7 +300,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let view = submenu("显示", root: root)
         add(view, "上一张", #selector(previous)); add(view, "下一张", #selector(next)); view.addItem(.separator())
         add(view, "适合窗口", #selector(fit)); add(view, "实际像素", #selector(actual)); add(view, "窗口适应图片", #selector(fitWindowAction)); view.addItem(.separator())
-        add(view, "缩略图", #selector(gallery)); add(view, "图片信息", #selector(info)); add(view, "识别文字", #selector(ocr)); add(view, "贴图置顶", #selector(pin)); add(view, "播放 / 暂停幻灯片", #selector(slideshow)); view.addItem(.separator())
+        add(view, "缩略图", #selector(gallery)); add(view, "A/B 对比", #selector(compare)); add(view, "图片信息", #selector(info)); add(view, "识别文字", #selector(ocr)); add(view, "贴图置顶", #selector(pin)); add(view, "播放 / 暂停幻灯片", #selector(slideshow)); view.addItem(.separator())
         add(view, "沉浸模式", #selector(immersive)); add(view, "全屏", #selector(fullscreen), key: "f", modifiers: [.command, .control])
         let windows = submenu("窗口", root: root); NSApp.windowsMenu = windows
         add(windows, "最小化", #selector(minimize), key: "m"); add(windows, "关闭所有贴图与便笺", #selector(closePins))
@@ -317,6 +323,9 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let imageOnly: [Selector] = [#selector(printImage), #selector(copyImage), #selector(rotate), #selector(flip), #selector(flipVertical), #selector(crop), #selector(subject), #selector(pin), #selector(ocr), #selector(fitWindowAction)]
         if imageOnly.contains(menuItem.action ?? #selector(about)) {
             return current?.hasImage == true && current?.loadingImage == false && current?.mediaKind != .video
+        }
+        if menuItem.action == #selector(compare) {
+            return current?.hasImage == true
         }
         if menuItem.action == #selector(undo) || menuItem.action == #selector(resetEdits) {
             return current?.edits.isEmpty == false && current?.loadingImage == false && current?.mediaKind != .video
@@ -355,6 +364,7 @@ final class AppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     @objc func actual() { current?.perform(.actual) }
     @objc func fitWindowAction() { if let current { fitWindow(current) } }
     @objc func gallery() { current?.perform(.gallery) }
+    @objc func compare() { current?.perform(.compare) }
     @objc func info() { current?.perform(.info) }
     @objc func ocr() { current?.perform(.ocr) }
     @objc func pin() { current?.pin() }

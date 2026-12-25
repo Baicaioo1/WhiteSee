@@ -16,13 +16,13 @@ enum WindowMode: String, CaseIterable, Identifiable {
 }
 
 enum ViewerAction: String, CaseIterable, Identifiable {
-    case next, previous, zoomIn, zoomOut, fit, actual, fullscreen, immersive, gallery, info, ocr, pin, crop, rotate, flip, slideshow
+    case next, previous, zoomIn, zoomOut, fit, actual, fullscreen, immersive, gallery, info, ocr, pin, crop, rotate, flip, slideshow, compare
     var id: String { rawValue }
     var title: String {
-        switch self { case .next: return "下一张"; case .previous: return "上一张"; case .zoomIn: return "放大"; case .zoomOut: return "缩小"; case .fit: return "适合窗口"; case .actual: return "实际像素"; case .fullscreen: return "全屏"; case .immersive: return "沉浸模式"; case .gallery: return "缩略图"; case .info: return "媒体信息"; case .ocr: return "文字识别"; case .pin: return "贴图置顶"; case .crop: return "裁剪"; case .rotate: return "顺时针旋转"; case .flip: return "水平翻转"; case .slideshow: return "幻灯片播放 / 暂停" }
+        switch self { case .next: return "下一张"; case .previous: return "上一张"; case .zoomIn: return "放大"; case .zoomOut: return "缩小"; case .fit: return "适合窗口"; case .actual: return "实际像素"; case .fullscreen: return "全屏"; case .immersive: return "沉浸模式"; case .gallery: return "缩略图"; case .info: return "媒体信息"; case .ocr: return "文字识别"; case .pin: return "贴图置顶"; case .crop: return "裁剪"; case .rotate: return "顺时针旋转"; case .flip: return "水平翻转"; case .slideshow: return "幻灯片播放 / 暂停"; case .compare: return "A/B 对比" }
     }
     var defaultKey: String {
-        switch self { case .next: return "\u{F703}"; case .previous: return "\u{F702}"; case .zoomIn: return "\u{F700}"; case .zoomOut: return "\u{F701}"; case .fit: return "0"; case .actual: return "1"; case .fullscreen: return "f"; case .immersive: return "\t"; case .gallery: return "g"; case .info: return "i"; case .ocr: return "t"; case .pin: return "p"; case .crop: return "c"; case .rotate: return "r"; case .flip: return "h"; case .slideshow: return " " }
+        switch self { case .next: return "\u{F703}"; case .previous: return "\u{F702}"; case .zoomIn: return "\u{F700}"; case .zoomOut: return "\u{F701}"; case .fit: return "0"; case .actual: return "1"; case .fullscreen: return "f"; case .immersive: return "\t"; case .gallery: return "g"; case .info: return "i"; case .ocr: return "t"; case .pin: return "p"; case .crop: return "c"; case .rotate: return "r"; case .flip: return "h"; case .slideshow: return " "; case .compare: return "b" }
     }
 }
 
@@ -85,6 +85,7 @@ final class ViewerSettings: ObservableObject {
     @Published var loop: Bool { didSet { defaults.set(loop, forKey: "loop") } }
     @Published var shuffle: Bool { didSet { defaults.set(shuffle, forKey: "shuffle") } }
     @Published var scrollMode: String { didSet { defaults.set(scrollMode, forKey: "scrollMode") } }
+    @Published var thumbnailWheelScroll: Bool { didSet { defaults.set(thumbnailWheelScroll, forKey: "thumbnailWheelScroll") } }
     @Published var keys: [String: String] { didSet { defaults.set(keys, forKey: "keys") } }
     @Published var windowMode: String { didSet { defaults.set(windowMode, forKey: "windowMode") } }
     @Published var doubleClick: String { didSet { defaults.set(doubleClick, forKey: "doubleClick") } }
@@ -131,6 +132,7 @@ final class ViewerSettings: ObservableObject {
         loop = defaults.object(forKey: "loop") as? Bool ?? true
         shuffle = defaults.bool(forKey: "shuffle")
         scrollMode = defaults.string(forKey: "scrollMode") ?? "zoom"
+        thumbnailWheelScroll = defaults.object(forKey: "thumbnailWheelScroll") as? Bool ?? true
         keys = defaults.dictionary(forKey: "keys") as? [String: String] ?? [:]
         windowMode = defaults.string(forKey: "windowMode") ?? WindowMode.fixedStretch.rawValue
         doubleClick = defaults.string(forKey: "doubleClick") ?? "fullscreen"

@@ -44,6 +44,7 @@ final class FileAssociations: ObservableObject {
     private let assign: (UTType) async throws -> Void
     private let appURL: URL
     private var applyTask: Task<Void, Never>?
+    private var applyToken: UUID?
 
     init(appURL: URL = Bundle.main.bundleURL,
          lookup: @escaping (UTType) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
@@ -81,6 +82,7 @@ final class FileAssociations: ObservableObject {
     func cancelApplying() {
         applyTask?.cancel()
         applyTask = nil
+        applyToken = nil
         if applying {
             applying = false
             message = "已取消剩余默认应用设置，已完成的更改会保留。"
@@ -92,11 +94,16 @@ final class FileAssociations: ObservableObject {
         refresh()
         let pending = ImageAssociation.formats.filter { selected.contains($0.id) }
         guard !pending.isEmpty else { return }
+        let token = UUID()
+        applyToken = token
         applying = true
         failed = false
         defer {
-            applying = false
-            applyTask = nil
+            if applyToken == token {
+                applying = false
+                applyTask = nil
+                applyToken = nil
+            }
         }
         // Wait for each macOS consent dialog and check the actual handler before proceeding.
         for (index, item) in pending.enumerated() {

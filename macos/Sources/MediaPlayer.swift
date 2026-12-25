@@ -33,13 +33,13 @@ enum LivePhotoDetector {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("WhiteSeeMotion", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let key = "\(imageURL.path)|\(size)|\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-        let safeName = String(abs(key.hashValue)) + ".mp4"
+        let safeName = String(key.hashValue.magnitude) + ".mp4"
         let cached = cacheDir.appendingPathComponent(safeName)
         if let cachedSize = (try? cached.resourceValues(forKeys: [.fileSizeKey]).fileSize), cachedSize > 4096 {
             return cached
         }
 
-        guard let data = try? Data(contentsOf: imageURL, options: .mappedIfSafe) else { return nil }
+        guard let data = try? Data(contentsOf: imageURL) else { return nil }
         var mp4Start: Int?
 
         let headLen = min(data.count, 512_000)
@@ -111,8 +111,10 @@ struct VideoMetadataInfo: Sendable {
     var gpsCoordinate = ""
 
     var totalFrames: Int {
-        guard duration > 0, fps > 0 else { return 0 }
-        return max(1, Int((duration * fps).rounded()))
+        guard duration.isFinite, fps.isFinite, duration > 0, fps > 0 else { return 0 }
+        let safeDur = min(86_400 * 30, duration)
+        let safeFPS = min(1000, fps)
+        return max(1, Int((safeDur * safeFPS).rounded()))
     }
 
     var shortSummary: String {
@@ -278,9 +280,10 @@ struct VideoMetadataInfo: Sendable {
 
     static func fpsLabel(_ fps: Double) -> String {
         guard fps.isFinite, fps > 0 else { return "—" }
-        let rounded = fps.rounded()
-        if abs(fps - rounded) < 0.05 { return "\(Int(rounded)) fps" }
-        return String(format: "%.2f fps", fps)
+        let safe = min(1000, fps)
+        let rounded = safe.rounded()
+        if abs(safe - rounded) < 0.05 { return "\(Int(rounded)) fps" }
+        return String(format: "%.2f fps", safe)
     }
 
     static func bitrateLabel(_ bps: Double) -> String {
@@ -291,12 +294,13 @@ struct VideoMetadataInfo: Sendable {
 
     static func durationLabel(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "00:00.00" }
-        let totalSec = Int(seconds)
+        let safe = min(86_400 * 365, seconds)
+        let totalSec = Int(safe)
         let h = totalSec / 3600
         let m = (totalSec % 3600) / 60
-        let rem = seconds - Double(h * 3600 + m * 60)
+        let rem = safe - Double(h * 3600 + m * 60)
         if h > 0 { return String(format: "%d:%02d:%05.2f", h, m, rem) }
-        return String(format: "%02d:%05.2f（%.2f 秒）", m, rem, seconds)
+        return String(format: "%02d:%05.2f（%.2f 秒）", m, rem, safe)
     }
 
     static func fourCCString(_ code: FourCharCode) -> String {
@@ -417,6 +421,7 @@ actor VideoCompatibilityBridge {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -426,7 +431,11 @@ actor VideoCompatibilityBridge {
             return nil
         }
         let killer = DispatchWorkItem { [weak process] in
-            if let p = process, p.isRunning { p.terminate() }
+            guard let p = process, p.isRunning else { return }
+            p.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [weak p] in
+                if let p, p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: killer)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -587,13 +596,14 @@ actor VideoCompatibilityBridge {
             defer { try? FileManager.default.removeItem(at: tmp) }
 
             let attempts: [[String]] = [
-                ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
-                ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path]
+                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
+                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
+                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
+                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path]
             ]
 
             for args in attempts {
+                try Task.checkCancellation()
                 try? FileManager.default.removeItem(at: tmp)
                 guard let res = Self.runProcess(ffmpeg, arguments: args, timeoutSeconds: 180),
                       res.status == 0,
@@ -695,6 +705,7 @@ final class VideoPlaybackController: ObservableObject {
     private var metadataTask: Task<Void, Never>?
     private var filmstripTask: Task<Void, Never>?
     private var previewLoopTask: Task<Void, Never>?
+    private var previewLoopID = UUID()
     private var refinePreviewTask: Task<Void, Never>?
     private var pendingPreviewTarget: (url: URL, seconds: Double, exact: Bool)?
     private var previewCache: [Int: NSImage] = [:]
@@ -707,13 +718,17 @@ final class VideoPlaybackController: ObservableObject {
     private let previewGenerator = LivePreviewGenerator()
 
     var currentFrame: Int {
-        guard duration > 0, fps > 0 else { return 1 }
-        return min(totalFrames, max(1, Int((currentTime * fps).rounded()) + 1))
+        guard duration.isFinite, fps.isFinite, duration > 0, fps > 0 else { return 1 }
+        let safeCur = min(86_400 * 30, max(0, currentTime.isFinite ? currentTime : 0))
+        let safeFPS = min(1000, fps)
+        return min(totalFrames, max(1, Int((safeCur * safeFPS).rounded()) + 1))
     }
 
     var totalFrames: Int {
-        guard duration > 0, fps > 0 else { return 1 }
-        return max(1, Int((duration * fps).rounded()))
+        guard duration.isFinite, fps.isFinite, duration > 0, fps > 0 else { return 1 }
+        let safeDur = min(86_400 * 30, duration)
+        let safeFPS = min(1000, fps)
+        return max(1, Int((safeDur * safeFPS).rounded()))
     }
 
     private var maxSeekableSecond: Double {
@@ -911,20 +926,24 @@ final class VideoPlaybackController: ObservableObject {
                 return CMTime(seconds: max(0, min(safeEnd, frac * duration)), preferredTimescale: 600)
             }
             var fallbackIndex = 0
-            for await result in gen.images(for: times) {
-                if Task.isCancelled { return }
-                switch result {
-                case .success(requestedTime: let reqTime, image: let cg, actualTime: _):
-                    let slot = times.firstIndex(where: { CMTimeCompare($0, reqTime) == 0 }) ?? fallbackIndex
-                    fallbackIndex += 1
-                    guard slot < count else { continue }
-                    await MainActor.run { [weak self] in
-                        guard let self, self.loadGeneration == token, slot < self.filmstrip.count else { return }
-                        self.filmstrip[slot] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            await withTaskCancellationHandler {
+                for await result in gen.images(for: times) {
+                    if Task.isCancelled { return }
+                    switch result {
+                    case .success(requestedTime: let reqTime, image: let cg, actualTime: _):
+                        let slot = times.firstIndex(where: { CMTimeCompare($0, reqTime) == 0 }) ?? fallbackIndex
+                        fallbackIndex += 1
+                        guard slot < count else { continue }
+                        await MainActor.run { [weak self] in
+                            guard let self, self.loadGeneration == token, slot < self.filmstrip.count else { return }
+                            self.filmstrip[slot] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                        }
+                    case .failure:
+                        fallbackIndex += 1
                     }
-                case .failure:
-                    fallbackIndex += 1
                 }
+            } onCancel: {
+                gen.cancelAllCGImageGeneration()
             }
         }
     }
@@ -1137,14 +1156,16 @@ final class VideoPlaybackController: ObservableObject {
         pendingPreviewTarget = (url, clamped, exact)
         if previewLoopTask == nil {
             let token = loadGeneration
+            let loopID = UUID()
+            previewLoopID = loopID
             let gen = previewGenerator
             previewLoopTask = Task { [weak self] in
-                while let self, !Task.isCancelled, self.loadGeneration == token {
+                while let self, !Task.isCancelled, self.loadGeneration == token, self.previewLoopID == loopID {
                     guard let next = self.pendingPreviewTarget else { break }
                     self.pendingPreviewTarget = nil
                     let dur = self.duration
                     let cg = await gen.frame(url: next.url, at: next.seconds, duration: dur, exact: next.exact)
-                    guard !Task.isCancelled, self.loadGeneration == token else { break }
+                    guard !Task.isCancelled, self.loadGeneration == token, self.previewLoopID == loopID else { break }
                     if let cg {
                         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                         let b = self.previewBucket(for: next.seconds)
@@ -1159,7 +1180,9 @@ final class VideoPlaybackController: ObservableObject {
                         self.scrubPreview = img
                     }
                 }
-                self?.previewLoopTask = nil
+                if let self, self.previewLoopID == loopID {
+                    self.previewLoopTask = nil
+                }
             }
         }
 
@@ -1279,10 +1302,12 @@ final class VideoPlaybackController: ObservableObject {
             if let natural = try? await videoTrack.load(.naturalSize),
                let transform = try? await videoTrack.load(.preferredTransform) {
                 let rect = CGRect(origin: .zero, size: natural).applying(transform)
-                info.width = Int(abs(rect.width).rounded())
-                info.height = Int(abs(rect.height).rounded())
+                if rect.width.isFinite, rect.height.isFinite, rect.width != 0, rect.height != 0 {
+                    info.width = Int(min(65536, abs(rect.width).rounded()))
+                    info.height = Int(min(65536, abs(rect.height).rounded()))
+                }
                 let angle = atan2(transform.b, transform.a) * 180.0 / .pi
-                info.rotationDegrees = (Int(angle.rounded()) % 360 + 360) % 360
+                info.rotationDegrees = angle.isFinite ? ((Int(angle.rounded()) % 360 + 360) % 360) : 0
             }
             if let rate = try? await videoTrack.load(.estimatedDataRate), rate.isFinite, rate > 0 {
                 info.videoBitrateBps = Double(rate)

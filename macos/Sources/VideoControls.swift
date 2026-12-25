@@ -370,7 +370,9 @@ private struct VideoScrubberView: View {
             .overlay(alignment: .topLeading) {
                 if let frac = previewFraction, player.duration > 0 {
                     let previewTime = frac * safeDuration
-                    let previewFrame = min(player.totalFrames, max(1, Int((previewTime * max(1, player.fps)).rounded()) + 1))
+                    let safePreviewTime = previewTime.isFinite ? min(86_400 * 30, max(0, previewTime)) : 0
+                    let safeFPS = player.fps.isFinite ? min(1000, max(1, player.fps)) : 30
+                    let previewFrame = min(player.totalFrames, max(1, Int((safePreviewTime * safeFPS).rounded()) + 1))
                     let cardW: CGFloat = scrubbing ? 224 : 180
                     let cardH: CGFloat = scrubbing ? 136 : 108
                     let rawX = CGFloat(frac) * width - cardW / 2

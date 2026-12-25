@@ -14,14 +14,17 @@ enum SortOrder: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     func sorted(_ urls: [URL], descending: Bool) -> [URL] {
         if self == .random { return urls.shuffled() }
-        var sizes: [URL: Int] = [:], dates: [URL: Date] = [:], names: [URL: String] = [:]
+        var sizes: [URL: Int64] = [:], dates: [URL: Date] = [:], names: [URL: String] = [:]
         for url in urls {
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
             switch self {
-            case .size: sizes[url] = values?.fileSize ?? 0
+            case .size: sizes[url] = Int64(values?.fileSize ?? 0)
             case .modified: dates[url] = values?.contentModificationDate ?? .distantPast
             case .created: dates[url] = values?.creationDate ?? .distantPast
-            case .pixels: let d = ImageEngine.details(url); sizes[url] = d.width * d.height
+            case .pixels:
+                let d = ImageEngine.details(url)
+                let (prod, overflow) = Int64(d.width).multipliedReportingOverflow(by: Int64(d.height))
+                sizes[url] = overflow ? Int64.max : max(0, prod)
             case .capture: names[url] = ImageEngine.details(url).captureDate
             case .kind: names[url] = url.pathExtension.lowercased()
             default: break
@@ -41,8 +44,8 @@ enum SortOrder: String, CaseIterable, Identifiable {
     }
 }
 
-private extension Int {
-    func compare(_ other: Int) -> ComparisonResult { self == other ? .orderedSame : (self < other ? .orderedAscending : .orderedDescending) }
+private extension Int64 {
+    func compare(_ other: Int64) -> ComparisonResult { self == other ? .orderedSame : (self < other ? .orderedAscending : .orderedDescending) }
 }
 
 struct FolderAccessRequest: Identifiable {
@@ -91,6 +94,8 @@ final class ViewerModel: ObservableObject {
     @Published var imageID = UUID()
     @Published var showGallery = ViewerSettings.shared.showThumbnails
     @Published var inspector: InspectorTab?
+    @Published var comparing = false
+    let compareModel = CompareModel()
     @Published var immersive = false
     @Published var barsPinned = false
     var canOverlayBars: Bool { hasImage && !cropping && accessRequest == nil }
@@ -163,6 +168,9 @@ final class ViewerModel: ObservableObject {
     private let folderWatcher = FolderWatcher()
     private var folderSyncTask: Task<Void, Never>?
     private var liveMetadataTask: Task<Void, Never>?
+    private var subjectTask: Task<Void, Never>?
+    private var batchExportTask: Task<Void, Never>?
+    private lazy var videoMenuTarget = VideoContextMenuTarget(model: self)
     nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
 
     init(imageLoader: ImageLoadService = .shared) {
@@ -183,6 +191,7 @@ final class ViewerModel: ObservableObject {
 
     deinit {
         folderWatcher.stop()
+        slideshowTimer?.invalidate()
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
         }
@@ -195,6 +204,10 @@ final class ViewerModel: ObservableObject {
             self.appActiveObserver = nil
         }
         liveMetadataTask?.cancel(); liveMetadataTask = nil
+        subjectTask?.cancel(); subjectTask = nil
+        batchExportTask?.cancel(); batchExportTask = nil
+        compareModel.teardown()
+        comparing = false
         mediaPlayer.teardown()
         clearAccessRequest()
         cancelTrashConfirmation()
@@ -299,8 +312,10 @@ final class ViewerModel: ObservableObject {
                 let added = scanned.filter { !keptSet.contains(canonical($0)) }
                 updated = kept + added
             } else {
-                updated = order.sorted(scanned, descending: descending)
+                updated = await Task.detached(priority: .utility) { order.sorted(scanned, descending: descending) }.value
             }
+            guard !Task.isCancelled, self.scanGeneration == token, self.folder == folder,
+                  !self.busy, !self.exporting, !self.presentingFileAction else { return }
 
             let current = self.displayedURL ?? self.requestedURL
             let currentPath = current.map(canonical)
@@ -749,7 +764,34 @@ final class ViewerModel: ObservableObject {
             exitLivePlaybackIfNeeded()
             addEdit(.flipHorizontal)
         case .slideshow: playing ? stopSlideshow() : startSlideshow()
+        case .compare:
+            if comparing { exitCompare() } else { enterCompare() }
         }
+    }
+
+    func enterCompare(with secondary: URL? = nil) {
+        let primary = currentURL ?? requestedURL
+        guard primary != nil || secondary != nil else { notify("请先打开图片或视频"); return }
+        stopSlideshow()
+        if cropping { cancelCrop() }
+        exitLivePlaybackIfNeeded()
+        mediaPlayer.pause()
+        let chosenSecondary: URL? = {
+            if let secondary, secondary != primary { return secondary }
+            if let primary, let idx = items.firstIndex(of: primary), items.count > 1 {
+                return items[(idx + 1) % items.count]
+            }
+            return items.first(where: { $0 != primary }) ?? primary
+        }()
+        comparing = true
+        compareModel.enter(primaryURL: primary, secondaryURL: chosenSecondary, window: window)
+    }
+
+    func exitCompare() {
+        guard comparing else { return }
+        compareModel.exit(window: window)
+        comparing = false
+        restoreCanvasFocus()
     }
 
     private func exitLivePlaybackIfNeeded() {
@@ -1013,21 +1055,26 @@ final class ViewerModel: ObservableObject {
     }
 
     func extractSubject() {
-        guard mediaKind.supportsSubjectExtraction, let cg = cgImage, !loadingImage else {
+        guard !busy, mediaKind.supportsSubjectExtraction, let cg = cgImage, !loadingImage else {
             if mediaKind == .video { notify("视频不支持直接提取主体，请先截帧") }
             return
         }
         exitLivePlaybackIfNeeded()
         busy = true; busyText = "正在提取主体…"
-        Task {
+        subjectTask?.cancel()
+        subjectTask = Task { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try ImageEngine.extractSubject(cg) }.value
+                guard !Task.isCancelled, let self else { return }
                 let ns = NSImage(cgImage: result, size: NSSize(width: result.width, height: result.height))
                 NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([ns])
-                AppCoordinator.shared.newViewer(image: result, title: title, purpose: .subject, source: self)
-                notify("主体已提取，也已复制到剪贴板")
-            } catch { self.error = error.localizedDescription }
-            busy = false
+                AppCoordinator.shared.newViewer(image: result, title: self.title, purpose: .subject, source: self)
+                self.notify("主体已提取，也已复制到剪贴板")
+            } catch {
+                if !Task.isCancelled { self?.error = error.localizedDescription }
+            }
+            self?.busy = false
+            self?.subjectTask = nil
         }
     }
 
@@ -1191,21 +1238,31 @@ final class ViewerModel: ObservableObject {
         let panel = NSOpenPanel(); panel.title = "选择批量导出的目标文件夹"; panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let output = panel.url else { return }
         exporting = true; batchProgress = "准备处理 \(urls.count) 张图片…"
-        Task {
+        batchExportTask?.cancel()
+        batchExportTask = Task { [weak self] in
             var failures: [String] = []
             for (i, url) in urls.enumerated() {
-                batchProgress = "\(i + 1) / \(urls.count) · \(url.lastPathComponent)"
+                if Task.isCancelled { break }
+                guard let self else { return }
+                self.batchProgress = "\(i + 1) / \(urls.count) · \(url.lastPathComponent)"
                 do {
                     try await Task.detached(priority: .utility) {
-                        let cg = try ImageEngine.baseImage(url)
-                        let dest = ImageEngine.uniqueURL(in: output, stem: url.deletingPathExtension().lastPathComponent + "-WhiteSee", ext: kind.ext)
-                        try ImageEngine.export(cg, to: dest, kind: kind, quality: quality, maxLength: maxLength)
+                        try autoreleasepool {
+                            let cg = try ImageEngine.baseImage(url)
+                            let dest = ImageEngine.uniqueURL(in: output, stem: url.deletingPathExtension().lastPathComponent + "-WhiteSee", ext: kind.ext)
+                            try ImageEngine.export(cg, to: dest, kind: kind, quality: quality, maxLength: maxLength)
+                        }
                     }.value
-                } catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
+                } catch {
+                    if Task.isCancelled { break }
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                }
             }
-            exporting = false; showBatch = false; batchProgress = ""
-            if failures.isEmpty { notify("已导出 \(urls.count) 张图片") }
-            else { error = "成功 \(urls.count - failures.count) 张，失败 \(failures.count) 张。\n\n" + failures.prefix(8).joined(separator: "\n") }
+            guard let self else { return }
+            self.exporting = false; self.showBatch = false; self.batchProgress = ""; self.batchExportTask = nil
+            if Task.isCancelled { return }
+            if failures.isEmpty { self.notify("已导出 \(urls.count) 张图片") }
+            else { self.error = "成功 \(urls.count - failures.count) 张，失败 \(failures.count) 张。\n\n" + failures.prefix(8).joined(separator: "\n") }
         }
     }
 
@@ -1272,7 +1329,7 @@ final class ViewerModel: ObservableObject {
 
     func videoContextMenu() -> NSMenu {
         let menu = NSMenu(); menu.autoenablesItems = false
-        let target = VideoContextMenuTarget.shared(for: self)
+        let target = videoMenuTarget
         let playItem = NSMenuItem(title: mediaPlayer.isPlaying ? "暂停播放" : "播放视频", action: #selector(VideoContextMenuTarget.togglePlay), keyEquivalent: "")
         playItem.target = target
         menu.addItem(playItem)
@@ -1299,12 +1356,16 @@ final class ViewerModel: ObservableObject {
         return menu
     }
 
-    private func resolveExportCGImage(preferVideoFrame: Bool = true) async throws -> CGImage {
+    private func resolveExportCGImage(preferVideoFrame: Bool = true) async throws -> (cg: CGImage, alreadyEdited: Bool) {
         if preferVideoFrame && isShowingVideoPlayer {
-            return try await mediaPlayer.captureCurrentFrame()
+            return (try await mediaPlayer.captureCurrentFrame(), false)
         }
-        if let cgImage { return cgImage }
-        if let currentURL { return try ImageEngine.baseImage(currentURL, page: page) }
+        if let cgImage { return (cgImage, true) }
+        if let currentURL {
+            let page = self.page
+            let raw = try await Task.detached(priority: .userInitiated) { try ImageEngine.baseImage(currentURL, page: page) }.value
+            return (raw, false)
+        }
         throw ViewerError.message("当前没有可导出的画面。")
     }
 
@@ -1322,7 +1383,8 @@ final class ViewerModel: ObservableObject {
             Task {
                 do {
                     guard let vid = videoSrc else { throw ViewerError.message("当前文件不包含实况或视频轨。") }
-                    let coverCG = try await resolveExportCGImage(preferVideoFrame: true)
+                    let resolved = try await resolveExportCGImage(preferVideoFrame: true)
+                    let coverCG = resolved.alreadyEdited ? resolved.cg : try ImageEngine.apply(edits, to: resolved.cg)
                     let saved = try await MediaConverter.exportLivePair(image: coverCG, videoURL: vid, folder: folder, stem: "\(stem)-实况", quality: quality, maxLength: maxLength)
                     showExport = false; notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
                 } catch { self.error = error.localizedDescription }
@@ -1339,27 +1401,28 @@ final class ViewerModel: ObservableObject {
         Task {
             do {
                 switch target {
-                case .png, .framePNG:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: true)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .png, quality: quality, maxLength: maxLength)
-                case .jpeg, .frameJPEG:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: true)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .jpeg, quality: quality, maxLength: maxLength)
-                case .heic:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .heic, quality: quality, maxLength: maxLength)
-                case .tiff:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .tiff, quality: quality, maxLength: maxLength)
-                case .bmp:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .bmp, quality: quality, maxLength: maxLength)
-                case .pdf:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
-                    try ImageEngine.export(try ImageEngine.apply(edits, to: cg), to: output, kind: .pdf, quality: quality, maxLength: maxLength)
+                case .png, .framePNG, .jpeg, .frameJPEG, .heic, .tiff, .bmp, .pdf:
+                    let preferFrame = (target == .png || target == .framePNG || target == .jpeg || target == .frameJPEG)
+                    let resolved = try await resolveExportCGImage(preferVideoFrame: preferFrame)
+                    let kind: ExportKind = {
+                        switch target {
+                        case .png, .framePNG: return .png
+                        case .jpeg, .frameJPEG: return .jpeg
+                        case .heic: return .heic
+                        case .tiff: return .tiff
+                        case .bmp: return .bmp
+                        default: return .pdf
+                        }
+                    }()
+                    try await Task.detached(priority: .userInitiated) {
+                        let rendered = resolved.alreadyEdited ? resolved.cg : try ImageEngine.apply(edits, to: resolved.cg)
+                        try ImageEngine.export(rendered, to: output, kind: kind, quality: quality, maxLength: maxLength)
+                    }.value
                 case .imageToMP4:
-                    let cg = try await resolveExportCGImage(preferVideoFrame: false)
-                    let rendered = try ImageEngine.apply(edits, to: cg)
+                    let resolved = try await resolveExportCGImage(preferVideoFrame: false)
+                    let rendered = resolved.alreadyEdited ? resolved.cg : try await Task.detached(priority: .userInitiated) {
+                        try ImageEngine.apply(edits, to: resolved.cg)
+                    }.value
                     try await MediaConverter.imageToMP4(image: rendered, destination: output, durationSeconds: duration, maxEdge: maxLength)
                 case .videoMP4:
                     guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
@@ -1399,7 +1462,8 @@ final class ViewerModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in if self?.toast == text { self?.toast = nil } }
     }
     func escape() {
-        if cropping { cancelCrop() }
+        if comparing { exitCompare() }
+        else if cropping { cancelCrop() }
         else if !selectedTextIDs.isEmpty { selectedTextIDs = [] }
         else if inspector == .text { inspector = nil }
         else if playing { stopSlideshow() }
@@ -1412,12 +1476,10 @@ final class ViewerModel: ObservableObject {
 
 @MainActor
 private final class VideoContextMenuTarget: NSObject {
-    private static var active = VideoContextMenuTarget()
     private weak var model: ViewerModel?
 
-    static func shared(for model: ViewerModel) -> VideoContextMenuTarget {
-        active.model = model
-        return active
+    init(model: ViewerModel) {
+        self.model = model
     }
 
     @objc func togglePlay() { model?.mediaPlayer.togglePlay() }

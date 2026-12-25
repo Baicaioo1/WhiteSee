@@ -34,8 +34,9 @@ MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 CURRENT_RELEASE_NOTES = (
-    "• 彻底修复 macOS 应用内更新输入管理员密码退出后仍为旧版的问题：改为退出前同步原子替换 + 磁盘版本实读校验 + posix_spawn 独立会话重启，修复 CACHE_DIR 定义顺序导致的日志路径报错，并移交所有权实现后续免密更新。\n"
-    "• 同步 Windows 端至 v1.11.23，延续 v1.11.22 的视频/实况流畅播放、工具栏可点击修复与视频页面自适应缩放优化。"
+    "• 新增 A/B 图片与视频对比模式（快捷键 B / 工具栏 / 缩略图右键）：支持方式一「左右平铺」与方式二「叠放滑块（卷帘对照）」，打开与切换模式时窗口自适应比例缩放（退出恢复原尺寸），支持同步缩放平移、A↔B 互换与双视频同步播控/音轨切换。\n"
+    "• 优化底栏与缩略图交互：收窄缩略图可见时的底边缩放热区避免冲突；新增按住拖动弹性微放大发光的缩略图滑块，并在设置中新增「缩略图区域鼠标滚轮前后滚动」开关（默认开启）。\n"
+    "• 双端稳定性与崩溃率专项修复：Windows 新增 crash.log / faulthandler / excepthook 崩溃诊断、QThread 安全退场防销毁崩溃、移除批导出 processEvents 重入、修复 64 位 ctypes 句柄截断与注册表死循环、消除图标引擎无限内存泄漏并补充动图/缩略图/撤销栈内存上限；同步 macOS v1.11.24 全部稳定性修复。"
 )
 
 
@@ -450,24 +451,29 @@ def _probe_fastest_routes(
         return [(label, u, expected_size, True)]
 
     winner: tuple[str, str, int, bool] | None = None
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=len(routes))
-    fut_map = {
-        ex.submit(_probe_route, label, u, is_setup, expected_size, probe_timeout): (label, u)
-        for label, u in routes
-    }
-    try:
-        for fut in concurrent.futures.as_completed(list(fut_map.keys()), timeout=probe_timeout + 1.0):
-            try:
-                res = fut.result()
-                winner = res
-                break
-            except Exception:
-                continue
-    except concurrent.futures.TimeoutError:
-        pass
-    finally:
-        # Critical: never block waiting for hanging mirrors to time out.
-        ex.shutdown(wait=False, cancel_futures=True)
+    winner_event = threading.Event()
+    res_lock = threading.Lock()
+    done_count = [0]
+
+    def _run_probe(label: str, u: str) -> None:
+        nonlocal winner
+        try:
+            res = _probe_route(label, u, is_setup, expected_size, probe_timeout)
+            with res_lock:
+                if winner is None:
+                    winner = res
+                    winner_event.set()
+        except Exception:
+            pass
+        finally:
+            with res_lock:
+                done_count[0] += 1
+                if done_count[0] >= len(routes):
+                    winner_event.set()
+
+    for label, u in routes:
+        threading.Thread(target=_run_probe, args=(label, u), daemon=True).start()
+    winner_event.wait(timeout=probe_timeout + 1.0)
 
     ordered: list[tuple[str, str, int, bool]] = []
     seen_labels: set[str] = set()

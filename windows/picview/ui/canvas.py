@@ -551,8 +551,11 @@ class ImageCanvas(QWidget):
 
         if is_animated and path:
             movie = QMovie(path)
-            movie.setCacheMode(QMovie.CacheMode.CacheAll)
             if movie.isValid() and movie.frameCount() > 1:
+                est_bytes = qimg.width() * qimg.height() * 4 * movie.frameCount()
+                movie.setCacheMode(
+                    QMovie.CacheMode.CacheAll if est_bytes <= 128 * 1024 * 1024 else QMovie.CacheMode.CacheNone
+                )
                 self._movie = movie
                 self._is_animated = True
                 self._anim_playing = True
@@ -677,7 +680,10 @@ class ImageCanvas(QWidget):
         if img.isNull():
             return
         self._undo_stack.append(img.copy())
-        if len(self._undo_stack) > self.MAX_UNDO_STEPS:
+        budget = 256 * 1024 * 1024
+        while len(self._undo_stack) > self.MAX_UNDO_STEPS or (
+            len(self._undo_stack) > 1 and sum(im.sizeInBytes() for im in self._undo_stack) > budget
+        ):
             self._undo_stack.pop(0)
 
     def can_undo(self) -> bool:

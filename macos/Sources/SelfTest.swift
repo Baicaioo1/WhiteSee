@@ -394,6 +394,73 @@ enum SelfTest {
                 try check(termReply == .terminateNow && !sw.isVisible,
                           "applicationShouldTerminate closes Settings and allows immediate restart")
 
+                // 9. Thumbnail wheel setting, slider math, A/B compare & stability regressions
+                let extraSuite = "local.baicai.yinglan.compare-wheel-test." + UUID().uuidString
+                if let extraDefaults = UserDefaults(suiteName: extraSuite) {
+                    defer { extraDefaults.removePersistentDomain(forName: extraSuite) }
+                    let s1 = ViewerSettings(defaults: extraDefaults)
+                    try check(s1.thumbnailWheelScroll, "Thumbnail wheel scrolling is enabled by default")
+                    s1.thumbnailWheelScroll = false
+                    let s2 = ViewerSettings(defaults: extraDefaults)
+                    try check(!s2.thumbnailWheelScroll, "Thumbnail wheel scroll preference persists")
+                }
+
+                let cw = ThumbnailScrollMath.contentWidth(itemCount: 30, barHeight: 110)
+                let geomStart = ThumbnailScrollMath.thumbGeometry(trackWidth: 400, contentWidth: cw, containerWidth: 400, offsetX: 0)
+                let geomEnd = ThumbnailScrollMath.thumbGeometry(trackWidth: 400, contentWidth: cw, containerWidth: 400, offsetX: cw)
+                let maxOff = ThumbnailScrollMath.maxOffset(contentWidth: cw, containerWidth: 400)
+                let dragMid = ThumbnailScrollMath.offsetForDrag(thumbX: (400 - geomStart.width) / 2, trackWidth: 400, thumbWidth: geomStart.width, maxOffset: maxOff)
+                try check(geomStart.visible && geomStart.width >= ThumbnailScrollMath.minThumbWidth && geomStart.x == 0 && abs(geomEnd.x + geomEnd.width - 400) < 0.5 && abs(dragMid - maxOff / 2) < 1.0,
+                          "Thumbnail slider proportional thumb width and drag mapping are bounded and accurate")
+                let noOverflow = ThumbnailScrollMath.thumbGeometry(trackWidth: 400, contentWidth: 300, containerWidth: 400, offsetX: 0)
+                try check(!noOverflow.visible, "Thumbnail slider hides cleanly when thumbnails fit without scrolling")
+
+                let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+                let cur = NSRect(x: 200, y: 150, width: 900, height: 600)
+                let sbs = CompareWindowGeometry.computeAdaptiveFrame(currentFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .sideBySide, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
+                let ovl = CompareWindowGeometry.computeAdaptiveFrame(currentFrame: cur, visibleFrame: screen, minSize: NSSize(width: 800, height: 530), mode: .overlaySlider, aspectA: 1.5, aspectB: 1.5, chromeHeight: 158)
+                try check(sbs.width > ovl.width && screen.contains(sbs) && screen.contains(ovl),
+                          "Compare adaptive window geometry expands wider for side-by-side than overlay and stays inside screen bounds")
+
+                let cmp = CompareModel()
+                let cmpWin = NSWindow(contentRect: cur, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                cmpWin.minSize = NSSize(width: 800, height: 530)
+                cmpWin.isReleasedWhenClosed = false
+                defer { cmp.teardown(); cmpWin.close() }
+                cmp.enter(primaryURL: n1, secondaryURL: n2, window: cmpWin)
+                let cmpWait = Date(timeIntervalSinceNow: 5)
+                while (cmp.slotA.loading || cmp.slotB.loading || cmp.slotA.image == nil || cmp.slotB.image == nil) && Date() < cmpWait {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                try check(cmp.slotA.image != nil && cmp.slotB.image != nil && !cmp.hasAnyVideo, "CompareModel loads both A and B images")
+                cmp.applyZoom(factor: 2.0, slot: .a)
+                try check(abs(cmp.zoomA - 2.0) < 0.01 && abs(cmp.zoomB - 2.0) < 0.01, "CompareModel syncs zoom across A and B")
+                cmp.setMode(.overlaySlider, window: cmpWin)
+                try check(cmp.mode == .overlaySlider && abs(cmp.zoomA - 1.0) < 0.01, "Switching compare mode resets zoom cleanly")
+                cmp.swap()
+                try check(cmp.slotA.url == n2 && cmp.slotB.url == n1, "CompareModel swaps A and B cleanly")
+                cmp.loadSlot(.a, url: mp4, autoAdapt: false)
+                let cmpVidWait = Date(timeIntervalSinceNow: 5)
+                while (cmp.slotA.loading || !cmp.hasAnyVideo || cmp.duration <= 0) && Date() < cmpVidWait {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                try check(cmp.hasAnyVideo && cmp.duration >= 0.8, "CompareModel supports mixed video and image comparison")
+                cmp.exit(window: cmpWin)
+
+                // Stability regressions
+                let safeURLs = UpdateChecker.safeReleaseURLs(tag: "v1.11.24 测试", version: "1.11.24 测试")
+                try check(safeURLs != nil, "UpdateChecker safely percent-encodes remote tags without force-unwrap crash")
+                var hugeMeta = VideoMetadataInfo()
+                hugeMeta.duration = 1e20; hugeMeta.fps = 1e12
+                try check(hugeMeta.totalFrames > 0 && !VideoMetadataInfo.fpsLabel(1e12).isEmpty && !VideoMetadataInfo.durationLabel(1e20).isEmpty,
+                          "VideoMetadataInfo clamps extreme finite values without Int overflow trap")
+                let fw = FolderWatcher()
+                for _ in 0..<20 {
+                    fw.watch(folder: watchDir, recursive: true) {}
+                    fw.stop()
+                }
+                try check(true, "FolderWatcher rapid watch/stop cycles without crashing")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

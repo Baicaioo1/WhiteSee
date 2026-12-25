@@ -45,7 +45,7 @@ final class BarDividerView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let active = hovering || start != nil
-        let pixel = 1 / (window?.backingScaleFactor ?? 1)
+        let pixel = 1 / max(1, window?.backingScaleFactor ?? 1)
         let y = (bounds.midY / pixel).rounded(.down) * pixel
         (active ? NSColor.controlAccentColor.withAlphaComponent(0.75) : NSColor.separatorColor).setFill()
         NSRect(x: 0, y: y, width: bounds.width, height: active ? 1 : pixel).fill()

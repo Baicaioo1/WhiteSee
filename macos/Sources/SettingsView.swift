@@ -62,7 +62,7 @@ struct SettingsView: View {
         _category = State(initialValue: category)
     }
 
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.23" }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.24" }
     private var isLight: Bool { settings.theme == "light" || (settings.theme == "system" && systemColorScheme == .light) }
 
     var body: some View {
@@ -240,6 +240,7 @@ struct SettingsView: View {
             GroupBox("鼠标操作") {
                 VStack(alignment: .leading, spacing: 16) {
                     Picker("滚轮操作", selection: $settings.scrollMode) { Text("缩放图片").tag("zoom"); Text("切换图片").tag("page"); Text("移动图片").tag("move") }
+                    Toggle("在缩略图区域使用鼠标滚轮前后滚动缩略图", isOn: $settings.thumbnailWheelScroll)
                     Picker("双击图片", selection: $settings.doubleClick) { Text("全屏").tag("fullscreen"); Text("适合 / 实际像素").tag("zoom"); Text("关闭窗口").tag("close"); Text("不操作").tag("none") }
                     Picker("拖动大图", selection: $settings.panButton) {
                         ForEach(PanButton.allCases) { button in Text(button.title).tag(button) }

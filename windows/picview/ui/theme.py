@@ -75,66 +75,14 @@ _ICON_PATHS: dict[str, str] = {
     "volume_off": '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>',
     "update": '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
     "film": '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="8" x2="7" y2="8"/><line x1="2" y1="16" x2="7" y2="16"/><line x1="17" y1="8" x2="22" y2="8"/><line x1="17" y1="16" x2="22" y2="16"/>',
+    "compare": '<rect x="2.5" y="4" width="19" height="16" rx="2"/><line x1="12" y1="2.5" x2="12" y2="21.5"/><polyline points="7.5 10 5.5 12 7.5 14"/><polyline points="16.5 10 18.5 12 16.5 14"/>',
     "check": '<polyline points="20 6 9 17 4 12"/>',
 }
-
-# Keep Python references alive so C++ QIcon never outlives Python QIconEngine wrapper
-_LIVE_ENGINES: list[QIconEngine] = []
-
-
-class VectorSvgIconEngine(QIconEngine):
-    """True resolution-independent vector QIconEngine.
-
-    Renders SVG vectors directly onto the target QPainter at exact physical device pixels
-    (100%, 125%, 150%, 175%, 200%, 250%, 300% DPI) with zero bitmap upscaling/downscaling blur.
-    """
-
-    def __init__(self, svg_bytes: bytes) -> None:
-        super().__init__()
-        self._svg_bytes = svg_bytes
-        self._renderer = QSvgRenderer(QByteArray(svg_bytes))
-
-    def clone(self) -> QIconEngine:
-        eng = VectorSvgIconEngine(self._svg_bytes)
-        _LIVE_ENGINES.append(eng)
-        return eng
-
-    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
-        if rect.isEmpty():
-            return
-        # Render vector paths directly onto the target painter to avoid DPR-mismatch bitmap blur/jaggies.
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        if mode == QIcon.Mode.Disabled:
-            painter.setOpacity(painter.opacity() * 0.45)
-        self._renderer.render(painter, QRectF(rect))
-        painter.restore()
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        return self.scaledPixmap(size, mode, state, 1.0)
-
-    def scaledPixmap(self, size: QSize, mode, state, scale: float) -> QPixmap:
-        if size.isEmpty():
-            return QPixmap()
-        dpr = max(1.0, float(scale))
-        px_w = max(1, int(round(size.width() * dpr)))
-        px_h = max(1, int(round(size.height() * dpr)))
-        pm = QPixmap(px_w, px_h)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        self._renderer.render(p, QRectF(0.0, 0.0, float(px_w), float(px_h)))
-        p.end()
-        # Match exact ratio so Qt never performs a secondary bilinear resample
-        pm.setDevicePixelRatio(px_w / max(1, size.width()))
-        return pm
 
 
 @lru_cache(maxsize=256)
 def get_icon(name: str, color: str = "#F1F5F9", size: int = 18) -> QIcon:
-    """Return a pure vector QIcon that renders razor-sharp at any DPI scale."""
+    """Return a crisp multi-DPI pre-rendered SVG QIcon without leaking C++ QIconEngine instances."""
     paths = _ICON_PATHS.get(name, _ICON_PATHS["image"])
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
@@ -142,9 +90,18 @@ def get_icon(name: str, color: str = "#F1F5F9", size: int = 18) -> QIcon:
         f'stroke-linecap="round" stroke-linejoin="round">'
         f"{paths}</svg>"
     ).encode("utf-8")
-    eng = VectorSvgIconEngine(svg)
-    _LIVE_ENGINES.append(eng)
-    return QIcon(eng)
+    renderer = QSvgRenderer(QByteArray(svg))
+    icon = QIcon()
+    for px in (16, 20, 24, 32, 40, 48, 64):
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        renderer.render(p, QRectF(0.0, 0.0, float(px), float(px)))
+        p.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 BLUE_MOUNTAIN_FALLBACK_SVG = b"""
@@ -201,9 +158,17 @@ def get_app_icon(size: int = 64) -> QIcon:
                 )
                 icon.addPixmap(QPixmap.fromImage(scaled))
             return icon
-    eng = VectorSvgIconEngine(BLUE_MOUNTAIN_FALLBACK_SVG)
-    _LIVE_ENGINES.append(eng)
-    return QIcon(eng)
+    renderer = QSvgRenderer(QByteArray(BLUE_MOUNTAIN_FALLBACK_SVG))
+    icon = QIcon()
+    for px in (16, 20, 24, 32, 48, 64, 128):
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        renderer.render(p, QRectF(0.0, 0.0, float(px), float(px)))
+        p.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 DARK_GLASS_QSS = """

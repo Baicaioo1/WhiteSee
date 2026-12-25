@@ -11,6 +11,7 @@ hiddenimports = [
     'picview.ui.crop_bar',
     'picview.ui.export_dialog',
     'picview.ui.video_bar',
+    'picview.ui.compare_view',
     'picview.ui.update_dialog',
     'PySide6.QtMultimedia',
     'pillow_heif',

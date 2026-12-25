@@ -51,7 +51,7 @@ private final class UpdateProgressCounter: @unchecked Sendable {
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
-    static let repo = "Baicaioo1/WhiteSee"
+    nonisolated static let repo = "Baicaioo1/WhiteSee"
     nonisolated static let pendingUpdatedKey = "pendingJustUpdatedVersion"
     nonisolated static let cacheMetaName = "cache_meta.json"
     nonisolated private static let mirrorPrefixes: [(label: String, prefix: String)] = [
@@ -61,9 +61,10 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 彻底修复 macOS 应用内更新输入管理员密码退出后仍为旧版的问题：将提权替换与直替重构为退出前同步原子替换（移除被 authtrampoline 中断的后台 nohup），并先于 LOG_DIR 定义 CACHE_DIR 消除只读根目录报错。
-    • 新增磁盘 Info.plist 版本实读校验与 Darwin posix_spawn(POSIX_SPAWN_SETSID) 用户会话重启：仅确认新版已落盘后才退出并重启，替换后自动移交当前用户所有权，后续升级免密码；异常时保留缓存包并唤起安装器不误退。
-    • 新增 SelfTest cwd=/ 真实替换执行回归测试，同步 Windows 端至 v1.11.23。
+    • 新增 A/B 图片与视频对比模式（快捷键 B / 工具栏 / 缩略图右键）：支持方式一「左右平铺」与方式二「叠放滑块（卷帘对照）」，打开与切换模式时窗口自适应比例缩放（退出恢复原尺寸）；支持同步缩放平移、A↔B 互换、外部选片、废纸篓选片淘汰，以及视频/实况双轨同步播控、逐帧与音轨切换（仅 A / 仅 B / 静音）。
+    • 移除最底栏窗口内拖动分隔线（底部状态栏高度改在设置内调整），彻底消除对缩略图滑块的遮挡冲突；Windows 端同步收窄缩略图可见时的底边缩放热区。
+    • 重构双端缩略图滚动滑块：支持轨道点击跳转、相对锚点拖动，悬停微抬、按住拖动弹性微放大并高亮微发光，拖动期间暂停自动隐藏；设置页新增「在缩略图区域使用鼠标滚轮前后滚动缩略图」开关（默认开启）。
+    • 双端稳定性与崩溃率专项修复：修复 macOS 更新器管道死锁与远端 tag 强解包崩溃、Sketch 解压超时阻塞队列、GIF 导出内存飙升、导出重复应用编辑、多窗口视频右键错删与 FD/设置窗泄漏；修复 Windows QThread 销毁崩溃、64 位 ctypes 句柄截断、注册表死循环、图标引擎泄漏与缺失崩溃日志等问题。
     """
 
     struct CacheMeta: Codable, Equatable {
@@ -799,6 +800,7 @@ final class UpdateChecker: ObservableObject {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
+        process.standardInput = FileHandle.nullDevice
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
@@ -808,8 +810,21 @@ final class UpdateChecker: ObservableObject {
         } catch {
             return (-1, "", error.localizedDescription)
         }
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        // Drain stdout and stderr concurrently so >64KB stderr output never deadlocks waitUntilExit().
+        let group = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.wait()
         process.waitUntilExit()
         return (
             process.terminationStatus,
@@ -1253,6 +1268,18 @@ final class UpdateChecker: ObservableObject {
         return "WhiteSee \(tag) 更新已发布。"
     }
 
+    internal nonisolated static func safeReleaseURLs(tag: String, version: String) -> (html: URL, pkg: URL, dmg: URL)? {
+        let safeTag = tag.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+        let safeVer = version.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+        guard !safeTag.isEmpty, !safeVer.isEmpty,
+              let html = URL(string: "https://github.com/\(Self.repo)/releases/tag/\(safeTag)"),
+              let pkg = URL(string: "https://github.com/\(Self.repo)/releases/download/\(safeTag)/WhiteSee-\(safeVer)-macOS-Universal.pkg"),
+              let dmg = URL(string: "https://github.com/\(Self.repo)/releases/download/\(safeTag)/WhiteSee-\(safeVer)-macOS-Universal.dmg") else {
+            return nil
+        }
+        return (html, pkg, dmg)
+    }
+
     private func fetchLatestRelease() async throws -> ReleaseInfo? {
         if let apiURL = URL(string: "https://api.github.com/repos/\(Self.repo)/releases/latest") {
             var req = URLRequest(url: apiURL)
@@ -1264,12 +1291,12 @@ final class UpdateChecker: ObservableObject {
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let tag = json["tag_name"] as? String {
                 let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                guard let fallbacks = Self.safeReleaseURLs(tag: tag, version: ver) else { return nil }
                 let rawBody = json["body"] as? String ?? ""
                 let notes = Self.cleanReleaseNotes(rawBody, tag: tag)
-                let htmlURL = (json["html_url"] as? String).flatMap(URL.init(string:))
-                    ?? URL(string: "https://github.com/\(Self.repo)/releases/tag/\(tag)")!
-                var pkgURL = URL(string: "https://github.com/\(Self.repo)/releases/download/\(tag)/WhiteSee-\(ver)-macOS-Universal.pkg")!
-                var dmgURL = URL(string: "https://github.com/\(Self.repo)/releases/download/\(tag)/WhiteSee-\(ver)-macOS-Universal.dmg")!
+                let htmlURL = (json["html_url"] as? String).flatMap(URL.init(string:)) ?? fallbacks.html
+                var pkgURL = fallbacks.pkg
+                var dmgURL = fallbacks.dmg
                 var pkgSize: Int64 = 0
                 var pkgSHA = ""
                 var dmgSize: Int64 = 0
@@ -1324,13 +1351,14 @@ final class UpdateChecker: ObservableObject {
             options: [.caseInsensitive]
         ) ?? ""
         let notes = Self.cleanReleaseNotes(frag, tag: tag)
+        guard let fallbacks = Self.safeReleaseURLs(tag: tag, version: ver) else { return nil }
         return ReleaseInfo(
             version: ver,
             tag: tag,
             notes: notes,
             htmlURL: finalURL,
-            pkgURL: URL(string: "https://github.com/\(Self.repo)/releases/download/\(tag)/WhiteSee-\(ver)-macOS-Universal.pkg")!,
-            dmgURL: URL(string: "https://github.com/\(Self.repo)/releases/download/\(tag)/WhiteSee-\(ver)-macOS-Universal.dmg")!
+            pkgURL: fallbacks.pkg,
+            dmgURL: fallbacks.dmg
         )
     }
 }

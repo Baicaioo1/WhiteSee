@@ -62,10 +62,56 @@ class _ConvertWorker(QThread):
     def __init__(self, kwargs: dict) -> None:
         super().__init__()
         self._kwargs = kwargs
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
-        ok, msg = convert_media(progress_cb=self.progress.emit, **self._kwargs)
-        self.done.emit(ok, msg)
+        ok, msg = convert_media(progress_cb=lambda v: None if self._cancelled else self.progress.emit(v), **self._kwargs)
+        if not self._cancelled:
+            self.done.emit(ok, msg)
+
+
+class _BatchConvertWorker(QThread):
+    progress = Signal(int, int, str)  # current, total, filename
+    done = Signal(int, int, str)      # ok_count, total, last_saved
+
+    def __init__(self, paths: list[str], out_dir: str, ext: str, quality: int, max_edge: int) -> None:
+        super().__init__()
+        self._paths = list(paths)
+        self._out_dir = out_dir
+        self._ext = ext
+        self._quality = quality
+        self._max_edge = max_edge
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        ok_cnt = 0
+        last_saved = ""
+        total = len(self._paths)
+        for i, src in enumerate(self._paths):
+            if self._cancelled or self.isInterruptionRequested():
+                break
+            self.progress.emit(i, total, os.path.basename(src))
+            dest = unique_output_path(self._out_dir, Path(src).stem, self._ext)
+            if self._ext == "mp4" or is_video_file(src):
+                ok, saved = convert_media(src, dest, self._ext, quality=self._quality, max_edge=self._max_edge)
+            else:
+                loaded = load_image_sync(src)
+                if not loaded.error and not loaded.qimage.isNull():
+                    ok, saved = save_exported_qimage(loaded.qimage, dest, self._ext, quality=self._quality, max_edge=self._max_edge)
+                else:
+                    ok, saved = False, ""
+            if ok:
+                ok_cnt += 1
+                last_saved = saved
+            self.progress.emit(i + 1, total, os.path.basename(src))
+        if not self._cancelled:
+            self.done.emit(ok_cnt, total, last_saved)
 
 
 class MediaConvertDialog(QDialog):
@@ -304,12 +350,30 @@ class MediaConvertDialog(QDialog):
             fps=self.spin_fps.value(),
             image_duration_sec=float(self.spin_dur.value()),
         )
+        from ..core.thread_utils import retire_qthread
+
+        retire_qthread(self._worker, wait_ms=200)
         self._worker = _ConvertWorker(kwargs)
         self._worker.progress.connect(self.progress.setValue)
         self._worker.done.connect(self._on_done)
         self._worker.start()
 
+    def reject(self) -> None:
+        from ..core.thread_utils import retire_qthread
+
+        retire_qthread(self._worker, wait_ms=200)
+        self._worker = None
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        from ..core.thread_utils import retire_qthread
+
+        retire_qthread(self._worker, wait_ms=200)
+        self._worker = None
+        super().closeEvent(event)
+
     def _on_done(self, ok: bool, msg: str) -> None:
+        self._worker = None
         self.btn_start.setEnabled(True)
         if ok:
             self.progress.setValue(100)
@@ -325,6 +389,7 @@ class BatchConvertDialog(QDialog):
     def __init__(self, image_paths: list[str], default_dir: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._paths = list(image_paths)
+        self._worker: _BatchConvertWorker | None = None
         self.setWindowTitle(f"WhiteSee - 批量转换与缩放（共 {len(self._paths)} 项）")
         self.setWindowIcon(get_app_icon(64))
         self.setFixedSize(520, 410)
@@ -469,6 +534,8 @@ class BatchConvertDialog(QDialog):
             self.edit_dir.setText(os.path.normpath(d))
 
     def _run_batch(self) -> None:
+        from ..core.thread_utils import retire_qthread
+
         out_dir = self.edit_dir.text().strip()
         if not out_dir:
             return
@@ -476,27 +543,35 @@ class BatchConvertDialog(QDialog):
         quality = self.slider_q.value()
         max_edge = self.spin_edge.value() if self.chk_resize.isChecked() else 0
 
+        retire_qthread(self._worker, wait_ms=200)
         self.btn_start.setEnabled(False)
-        ok_cnt = 0
-        last_saved = ""
-        for i, src in enumerate(self._paths):
-            self.lbl_status.setText(f"正在处理 ({i + 1}/{len(self._paths)}): {os.path.basename(src)}")
-            QApplication.processEvents()
-            dest = unique_output_path(out_dir, Path(src).stem, ext)
-            if ext == "mp4" or is_video_file(src):
-                ok, saved = convert_media(src, dest, ext, quality=quality, max_edge=max_edge)
-            else:
-                loaded = load_image_sync(src)
-                if not loaded.error and not loaded.qimage.isNull():
-                    ok, saved = save_exported_qimage(loaded.qimage, dest, ext, quality=quality, max_edge=max_edge)
-                else:
-                    ok, saved = False, ""
-            if ok:
-                ok_cnt += 1
-                last_saved = saved
-            self.progress.setValue(i + 1)
+        self._worker = _BatchConvertWorker(self._paths, out_dir, ext, quality, max_edge)
+        self._worker.progress.connect(self._on_batch_progress)
+        self._worker.done.connect(self._on_batch_done)
+        self._worker.start()
 
-        self.lbl_status.setText(f"✅ 批量导出完成：成功 {ok_cnt} / {len(self._paths)} 项")
+    def _on_batch_progress(self, idx: int, total: int, name: str) -> None:
+        self.progress.setValue(idx)
+        if idx < total:
+            self.lbl_status.setText(f"正在处理 ({idx + 1}/{total}): {name}")
+
+    def _on_batch_done(self, ok_cnt: int, total: int, last_saved: str) -> None:
+        self._worker = None
+        self.lbl_status.setText(f"✅ 批量导出完成：成功 {ok_cnt} / {total} 项")
         self.btn_start.setEnabled(True)
         if last_saved:
             reveal_in_explorer(last_saved)
+
+    def reject(self) -> None:
+        from ..core.thread_utils import retire_qthread
+
+        retire_qthread(self._worker, wait_ms=200)
+        self._worker = None
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        from ..core.thread_utils import retire_qthread
+
+        retire_qthread(self._worker, wait_ms=200)
+        self._worker = None
+        super().closeEvent(event)

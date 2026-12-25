@@ -121,6 +121,7 @@ def load_image_sync(path: str, max_svg_dim: int = 2048) -> LoadedImage:
             target = default_size.scaled(max_svg_dim, max_svg_dim, Qt.AspectRatioMode.KeepAspectRatio)
             if target.width() < 512 and target.height() < 512:
                 target = default_size.scaled(1024, 1024, Qt.AspectRatioMode.KeepAspectRatio)
+            target = QSize(max(1, target.width()), max(1, target.height()))
             qimg = QImage(target, QImage.Format.Format_ARGB32_Premultiplied)
             qimg.fill(Qt.GlobalColor.transparent)
             painter = QPainter(qimg)
@@ -207,7 +208,6 @@ def load_image_sync(path: str, max_svg_dim: int = 2048) -> LoadedImage:
         # 5. Fast Qt native C++ QImageReader (handles EXIF auto-transform, JPG, PNG, WebP, GIF, BMP, TIFF, ICO...)
         reader = QImageReader(norm_path)
         reader.setAutoTransform(True)
-        QImageReader.setAllocationLimit(1024)
 
         is_animated = False
         frame_count = 1
@@ -274,6 +274,7 @@ def load_thumbnail_sync(path: str, size: int = 220) -> QImage:
                 if d.isEmpty():
                     d = QSize(size, size)
                 scaled = d.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio)
+                scaled = QSize(max(1, scaled.width()), max(1, scaled.height()))
                 qimg = QImage(scaled, QImage.Format.Format_ARGB32_Premultiplied)
                 qimg.fill(Qt.GlobalColor.transparent)
                 p = QPainter(qimg)
@@ -350,7 +351,7 @@ def load_thumbnail_sync(path: str, size: int = 220) -> QImage:
 
 class _WorkerSignals(QObject):
     loaded = Signal(str, object)  # path, LoadedImage
-    thumb_loaded = Signal(str, QImage)
+    thumb_loaded = Signal(str, int, QImage)
 
 
 class _LoadTask(QRunnable):
@@ -379,7 +380,7 @@ class _ThumbTask(QRunnable):
     def run(self) -> None:
         qimg = load_thumbnail_sync(self.path, self.size)
         try:
-            self.signals.thumb_loaded.emit(self.path, qimg)
+            self.signals.thumb_loaded.emit(self.path, self.size, qimg)
         except RuntimeError:
             pass
 
@@ -485,16 +486,15 @@ class ImageCacheManager(QObject):
                     self._full_cache.popitem(last=False)
         self.image_ready.emit(norm, result)
 
-    def _on_thumb_loaded(self, path: str, qimg: QImage) -> None:
+    def _on_thumb_loaded(self, path: str, size: int, qimg: QImage) -> None:
         norm = os.path.normpath(path)
         pix = QPixmap.fromImage(qimg) if not qimg.isNull() else QPixmap()
+        exact_key = f"{norm}|{size}"
         with self._lock:
-            matched = [k for k in list(self._pending_thumb) if k.startswith(norm + "|")]
-            for k in matched:
-                self._pending_thumb.discard(k)
-                if not pix.isNull():
-                    self._thumb_cache[k] = pix
-                    self._thumb_cache.move_to_end(k)
+            self._pending_thumb.discard(exact_key)
+            if not pix.isNull():
+                self._thumb_cache[exact_key] = pix
+                self._thumb_cache.move_to_end(exact_key)
             while len(self._thumb_cache) > self._max_thumb:
                 self._thumb_cache.popitem(last=False)
         if not pix.isNull():

@@ -121,7 +121,7 @@ final class ImageCanvas: NSView {
         lastZoom = model.zoom
     }
 
-    private var backingScale: CGFloat { window?.backingScaleFactor ?? 2 }
+    private var backingScale: CGFloat { max(1, window?.backingScaleFactor ?? 2) }
 
     // Both layout and input use the current viewport, including during a full-screen resize.
     var currentPixelZoom: CGFloat? {

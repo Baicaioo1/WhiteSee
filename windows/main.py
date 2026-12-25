@@ -3,11 +3,63 @@
 from __future__ import annotations
 
 import ctypes
+import faulthandler
 import os
 import sys
+import threading
 
 SINGLE_INSTANCE_KEY = "WhiteSee_SingleInstance_IPC_v1"
 PIPE_PATH = rf"\\.\pipe\{SINGLE_INSTANCE_KEY}"
+
+
+def _install_crash_handlers() -> None:
+    """Enable rotating crash log for uncaught Python exceptions and C/C++ faults."""
+    try:
+        from picview.core.config import get_config_dir
+
+        log_path = get_config_dir() / "crash.log"
+        if log_path.exists() and log_path.stat().st_size > 1024 * 1024:
+            bak = log_path.with_suffix(".log.bak")
+            try:
+                if bak.exists():
+                    bak.unlink()
+                log_path.rename(bak)
+            except OSError:
+                pass
+        fp = open(log_path, "a", encoding="utf-8", buffering=1)
+        try:
+            faulthandler.enable(file=fp)
+        except Exception:
+            pass
+
+        orig_sys_hook = sys.excepthook
+
+        def _sys_hook(exc_type, exc_val, exc_tb) -> None:
+            import traceback
+
+            try:
+                fp.write("\n=== Uncaught Exception ===\n")
+                traceback.print_exception(exc_type, exc_val, exc_tb, file=fp)
+                fp.flush()
+            except Exception:
+                pass
+            orig_sys_hook(exc_type, exc_val, exc_tb)
+
+        sys.excepthook = _sys_hook
+
+        def _thread_hook(args: threading.ExceptHookArgs) -> None:
+            import traceback
+
+            try:
+                fp.write(f"\n=== Thread Exception ({getattr(args.thread, 'name', '')}) ===\n")
+                traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=fp)
+                fp.flush()
+            except Exception:
+                pass
+
+        threading.excepthook = _thread_hook
+    except Exception:
+        pass
 
 
 def _extract_initial_path(argv: list[str]) -> str | None:
@@ -29,9 +81,12 @@ def _has_running_instance() -> bool:
 
 
 def main() -> int:
+    _install_crash_handlers()
     if sys.platform == "win32":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WhiteSee.ImageViewer.1")
+            ctypes.windll.user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            ctypes.windll.user32.SetForegroundWindow.restype = ctypes.c_int
         except Exception:
             pass
 
@@ -49,9 +104,11 @@ def main() -> int:
     initial = _extract_initial_path(sys.argv)
     open_assoc_on_start = "--associate" in sys.argv
 
-    from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtGui import QFont, QGuiApplication
+    from PySide6.QtCore import QThreadPool, Qt, QTimer
+    from PySide6.QtGui import QFont, QGuiApplication, QImageReader
     from PySide6.QtWidgets import QApplication
+
+    QImageReader.setAllocationLimit(1024)
 
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -117,9 +174,10 @@ def main() -> int:
     def create_window(path: str | None = None) -> PicViewMainWindow:
         anchor = next((w for w in windows if w.isActiveWindow()), windows[-1] if windows else None)
         win = PicViewMainWindow(config_mgr, initial_path=path)
+        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         win.set_open_router(route_open_path)
         win.spawn_new_window.connect(lambda p: create_window(p or None))
-        win.destroyed.connect(lambda _o=None, w=win: windows.remove(w) if w in windows else None)
+        win.window_closed.connect(lambda w: windows.remove(w) if w in windows else None)
         if anchor is not None and not anchor.isFullScreen() and not anchor.isMaximized():
             screen = anchor.screen() or QGuiApplication.primaryScreen()
             avail = screen.availableGeometry() if screen else None
@@ -230,12 +288,17 @@ def main() -> int:
                 if raw and os.path.exists(raw):
                     route_open_path(raw)
             conn.close()
+            conn.deleteLater()
 
         server.newConnection.connect(_on_new_ipc_connection)
 
     QTimer.singleShot(50, _start_ipc_server)
 
-    return app.exec()
+    exit_code = app.exec()
+    pool = QThreadPool.globalInstance()
+    pool.clear()
+    pool.waitForDone(1500)
+    return exit_code
 
 
 if __name__ == "__main__":

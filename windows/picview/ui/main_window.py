@@ -210,6 +210,7 @@ class PicViewMainWindow(QWidget):
     """Frameless dark frosted-glass image viewer with instant startup and PotPlayer-style auto-hide toolbar."""
 
     spawn_new_window = Signal(str)
+    window_closed = Signal(object)
 
     RESIZE_MARGIN = 7
 
@@ -222,6 +223,11 @@ class PicViewMainWindow(QWidget):
 
         # Lazy-instantiated secondary panels (zero startup cost!)
         self._gallery: GalleryView | None = None
+        self._compare_view = None
+        self._compare_active: bool = False
+        self._pre_compare_geometry: QRect | None = None
+        self._filmstrip_slider_dragging: bool = False
+        self._closing: bool = False
         self._info_panel: InfoPanel | None = None
         self._filmstrip: FilmstripBar | None = None
         self._ocr_panel: OcrFloatingPanel | None = None
@@ -439,12 +445,121 @@ class PicViewMainWindow(QWidget):
             from .filmstrip import FilmstripBar
 
             self._filmstrip = FilmstripBar(self._cache, self._cfg.filmstrip_thumb_size, self)
+            self._filmstrip.set_wheel_scroll_enabled(self._cfg.filmstrip_wheel_scroll)
             self._filmstrip.hide()
             self._filmstrip.index_selected.connect(self._on_filmstrip_selected)
             self._filmstrip.thumb_context_requested.connect(self._show_thumb_context_menu)
             self._filmstrip.size_changed.connect(lambda _s: self._layout_overlays())
             self._filmstrip.size_committed.connect(self._on_filmstrip_size_committed)
+            self._filmstrip.slider_dragging_changed.connect(self._on_filmstrip_slider_dragging)
         return self._filmstrip
+
+    def _on_filmstrip_slider_dragging(self, active: bool) -> None:
+        self._filmstrip_slider_dragging = bool(active)
+        if active:
+            self._idle_timer.stop()
+
+    def _is_compare_visible(self) -> bool:
+        return bool(self._compare_active and self._compare_view is not None and self._compare_view.isVisibleTo(self))
+
+    def _ensure_compare_view(self):
+        if self._compare_view is None:
+            from .compare_view import CompareWorkspace
+
+            self._compare_view = CompareWorkspace(
+                self._cache,
+                wheel_scroll_enabled=self._cfg.filmstrip_wheel_scroll,
+                frame_converter=_video_frame_to_qimage,
+                parent=self,
+            )
+            self._compare_view.hide()
+            self._compare_view.exit_requested.connect(self.exit_compare)
+            self._compare_view.adapt_requested.connect(self._on_compare_adapt_requested)
+        return self._compare_view
+
+    def toggle_compare(self, secondary_path: str | None = None) -> None:
+        if self._is_compare_visible():
+            self.exit_compare()
+            return
+        primary = self._current_path
+        if not primary and not secondary_path:
+            self.show_toast("请先打开图片或视频")
+            return
+        if self.canvas.is_cropping() or self._is_crop_visible():
+            self._cancel_crop(relayout=False)
+        if self._is_gallery_visible():
+            self.toggle_gallery(False)
+        if self._slideshow_active:
+            self.toggle_slideshow()
+        if self._media_player is not None:
+            self._media_player.pause()
+        if not self._is_fullscreen and not self.isMaximized():
+            self._pre_compare_geometry = self.geometry()
+        else:
+            self._pre_compare_geometry = None
+        if secondary_path and os.path.normcase(os.path.normpath(secondary_path)) != os.path.normcase(os.path.normpath(primary or "")):
+            path_b = os.path.normpath(secondary_path)
+        elif primary and primary in self._image_list and len(self._image_list) > 1:
+            idx = self._image_list.index(primary)
+            path_b = self._image_list[(idx + 1) % len(self._image_list)]
+        else:
+            path_b = next((p for p in self._image_list if p != primary), primary or "")
+        path_a = os.path.normpath(primary) if primary else path_b
+        self._compare_active = True
+        cv = self._ensure_compare_view()
+        cv.set_wheel_scroll_enabled(self._cfg.filmstrip_wheel_scroll)
+        cv.show()
+        self.toolbar.hide()
+        if self._filmstrip is not None:
+            self._filmstrip.hide()
+        if self._video_bar is not None:
+            self._video_bar.hide()
+        if self._info_panel is not None:
+            self._info_panel.hide()
+        self.btn_edge_prev.hide()
+        self.btn_edge_next.hide()
+        cv.open_compare(self._image_list, path_a, path_b)
+        self._layout_overlays()
+
+    def exit_compare(self) -> None:
+        if not self._compare_active:
+            return
+        self._compare_active = False
+        if self._compare_view is not None:
+            self._compare_view.teardown()
+            self._compare_view.hide()
+        if self._pre_compare_geometry is not None and not self._is_fullscreen and not self.isMaximized():
+            self.setGeometry(self._pre_compare_geometry)
+            self._pre_compare_geometry = None
+        self._sync_filmstrip_state()
+        if self._active_video_path or self._live_video_path:
+            self.video_bar.show()
+        self._layout_overlays()
+        self.canvas.refit_if_auto()
+        self._focus_canvas()
+
+    def _on_compare_adapt_requested(self, mode: str, aspect_a: float, aspect_b: float, chrome_h: int) -> None:
+        if self._is_fullscreen or self.isMaximized():
+            return
+        from .compare_view import compute_compare_window_rect
+
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        avail = screen.availableGeometry()
+        cur = self.geometry()
+        tx, ty, tw, th = compute_compare_window_rect(
+            (cur.x(), cur.y(), cur.width(), cur.height()),
+            (avail.x(), avail.y(), avail.width(), avail.height()),
+            self.minimumWidth(),
+            self.minimumHeight(),
+            mode,
+            aspect_a,
+            aspect_b,
+            self.titlebar.height() + int(chrome_h),
+        )
+        self.setGeometry(tx, ty, tw, th)
+        self._layout_overlays()
 
     @property
     def ocr_panel(self) -> "OcrFloatingPanel":
@@ -627,6 +742,7 @@ class PicViewMainWindow(QWidget):
         self.toolbar.undo_clicked.connect(self.undo_edit)
         self.toolbar.pin_clicked.connect(self.pin_current_image)
         self.toolbar.ocr_clicked.connect(self.trigger_ocr)
+        self.toolbar.compare_clicked.connect(lambda: self.toggle_compare())
         self.toolbar.filmstrip_clicked.connect(self.toggle_filmstrip)
         self.toolbar.gallery_clicked.connect(self.toggle_gallery)
         self.toolbar.info_clicked.connect(self.toggle_info_panel)
@@ -707,6 +823,9 @@ class PicViewMainWindow(QWidget):
             )
         if self._filmstrip is not None:
             self._filmstrip.set_thumb_size(self._cfg.filmstrip_thumb_size, commit=False)
+            self._filmstrip.set_wheel_scroll_enabled(self._cfg.filmstrip_wheel_scroll)
+        if self._compare_view is not None:
+            self._compare_view.set_wheel_scroll_enabled(self._cfg.filmstrip_wheel_scroll)
         self._sync_filmstrip_state()
         self.toolbar.btn_info.set_active(self._info_panel_open)
         if not skip_recent:
@@ -819,9 +938,9 @@ class PicViewMainWindow(QWidget):
                         ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
                     except Exception:
                         pass
-                QTimer.singleShot(600, self.show_whats_new_dialog)
+                QTimer.singleShot(600, self, self.show_whats_new_dialog)
             if self._cfg.auto_check_updates and not self._cfg.mute_update_prompts:
-                QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
+                QTimer.singleShot(3500, self, lambda: self.check_for_updates(manual=False))
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -855,6 +974,8 @@ class PicViewMainWindow(QWidget):
         self.canvas.setGeometry(0, 0, canvas_w, canvas_h)
         if self._gallery is not None:
             self._gallery.setGeometry(0, 0, w, h)
+        if self._compare_view is not None:
+            self._compare_view.setGeometry(0, title_h, w, max(160, h - title_h))
         self.titlebar.setGeometry(0, 0, w, title_h)
 
         if self._is_info_visible():
@@ -862,7 +983,7 @@ class PicViewMainWindow(QWidget):
 
         if self._is_filmstrip_visible() and not self._is_gallery_visible():
             fw = max(240, w - 16)
-            self._filmstrip.setGeometry(8, h - self._filmstrip.height() - 4, fw, self._filmstrip.height())
+            self._filmstrip.setGeometry(8, h - self._filmstrip.height() - 8, fw, self._filmstrip.height())
 
         tb_w = min(self.toolbar.sizeHint().width(), canvas_w - 20)
         tb_h = self.toolbar.height()
@@ -896,6 +1017,8 @@ class PicViewMainWindow(QWidget):
         self.canvas.lower()
         if self._is_gallery_visible():
             self._gallery.raise_()
+        if self._is_compare_visible():
+            self._compare_view.raise_()
         if self._is_info_visible():
             self._info_panel.raise_()
         if self._is_filmstrip_visible():
@@ -919,6 +1042,11 @@ class PicViewMainWindow(QWidget):
         self._update_nav_button_visibility()
 
     def _update_nav_button_visibility(self) -> None:
+        if self._is_compare_visible():
+            self.btn_edge_prev.setVisible(False)
+            self.btn_edge_next.setVisible(False)
+            self.toolbar.setVisible(False)
+            return
         gal = self._is_gallery_visible()
         crop = self._is_crop_visible() or self.canvas.is_cropping()
         show_nav = len(self._image_list) > 1 and not gal and not crop and self.canvas.has_image()
@@ -978,7 +1106,7 @@ class PicViewMainWindow(QWidget):
             self._cursor_hide_timer.start(2200)
 
     def _is_mouse_over_chrome(self) -> bool:
-        if self._video_scrubbing:
+        if self._video_scrubbing or self._filmstrip_slider_dragging:
             return True
         gpos = self.mapFromGlobal(self.cursor().pos())
         candidates: list[QWidget | None] = [
@@ -1007,6 +1135,8 @@ class PicViewMainWindow(QWidget):
             not self._cfg.auto_hide_ui
             or self._temp_bar_pinned
             or self._video_scrubbing
+            or self._filmstrip_slider_dragging
+            or self._is_compare_visible()
             or self._is_crop_visible()
             or not self.canvas.has_image()
             or self._is_gallery_visible()
@@ -1133,11 +1263,16 @@ class PicViewMainWindow(QWidget):
                     QTimer.singleShot(0, self.pin_from_clipboard_global)
                     return True, 0
                 if msg.message == 0x0083 and getattr(self, "_native_dwm_frameless", False):  # WM_NCCALCSIZE
-                    if msg.wParam != 0 and ctypes.windll.user32.IsZoomed(msg.hWnd) and not self._is_fullscreen:
-                        hmon = ctypes.windll.user32.MonitorFromWindow(msg.hWnd, 2)
+                    if msg.wParam != 0 and msg.lParam and ctypes.windll.user32.IsZoomed(msg.hWnd) and not self._is_fullscreen:
+                        user32 = ctypes.windll.user32
+                        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                        user32.MonitorFromWindow.restype = ctypes.c_void_p
+                        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                        user32.GetMonitorInfoW.restype = ctypes.c_int
+                        hmon = user32.MonitorFromWindow(msg.hWnd, 2)
                         mi = _MONITORINFO()
                         mi.cbSize = ctypes.sizeof(_MONITORINFO)
-                        if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                        if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                             rc = ctypes.wintypes.RECT.from_address(int(msg.lParam))
                             rc.left = mi.rcWork.left
                             rc.top = mi.rcWork.top
@@ -1152,11 +1287,13 @@ class PicViewMainWindow(QWidget):
                     dpr = self.devicePixelRatioF()
                     b = max(6, int(round(7 * dpr)))
                     top_b = max(4, int(round(5 * dpr)))
+                    # Narrow bottom resize hit-strip when filmstrip slider is visible so dragging never resizes window.
+                    bot_b = max(3, int(round(4 * dpr))) if (self._is_filmstrip_visible() or self._is_compare_visible()) else b
 
                     on_left = rect.left <= x < rect.left + b
                     on_right = rect.right - b <= x <= rect.right
                     on_top = rect.top <= y < rect.top + top_b
-                    on_bottom = rect.bottom - b <= y <= rect.bottom
+                    on_bottom = rect.bottom - bot_b <= y <= rect.bottom
 
                     if on_top and on_left:
                         return True, 13
@@ -2745,6 +2882,8 @@ class PicViewMainWindow(QWidget):
             dlg.exec()
             return
 
+        if self._closing or not self.isVisible():
+            return
         if not self._cfg.auto_check_updates or self._cfg.mute_update_prompts:
             return
         if self._update_thread is not None and self._update_thread.isRunning():
@@ -2756,6 +2895,8 @@ class PicViewMainWindow(QWidget):
         self._update_thread.start()
 
     def _on_update_check_done(self, info, err: str) -> None:
+        if self._closing or not self.isVisible():
+            return
         if err or info is None or not getattr(info, "is_newer", False):
             return
         if self._cfg.mute_update_prompts or info.version == self._cfg.ignored_update_version:
@@ -2930,6 +3071,7 @@ class PicViewMainWindow(QWidget):
         norm = os.path.normpath(path)
         menu = QMenu(self)
         menu.addAction("查看此图", lambda: self._on_gallery_image_selected(norm))
+        menu.addAction("设为 A/B 对比对象", lambda: self.toggle_compare(secondary_path=norm))
         menu.addAction("在新窗口打开", lambda: self.spawn_new_window.emit(norm))
         menu.addSeparator()
         menu.addAction("复制图片", lambda: self._copy_image_from_path(norm))
@@ -2990,10 +3132,12 @@ class PicViewMainWindow(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         else:
             flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        self._unregister_global_hotkey()
         geo = self.geometry()
         self.setWindowFlags(flags)
         self.setGeometry(geo)
         self.show()
+        self._sync_global_hotkey()
         self._sync_window_backdrop()
         self.titlebar.set_always_on_top(self._cfg.always_on_top)
         self.show_toast("窗口已置顶" if self._cfg.always_on_top else "已取消窗口置顶")
@@ -3156,6 +3300,7 @@ class PicViewMainWindow(QWidget):
 
         panel_menu = menu.addMenu("面板与浏览")
         panel_menu.addAction("网格画廊 (G)", self.toggle_gallery)
+        panel_menu.addAction("A/B 图片与视频对比 (B)", lambda: self.toggle_compare())
         panel_menu.addAction(
             ("✓  " if self._cfg.show_filmstrip else "    ") + "底部胶片缩略图 (T)",
             self.toggle_filmstrip,
@@ -3225,6 +3370,25 @@ class PicViewMainWindow(QWidget):
             if key == Qt.Key.Key_Down:
                 self.canvas.nudge_crop(0, step)
                 return
+
+        if self._is_compare_visible():
+            if key in (Qt.Key.Key_Escape, Qt.Key.Key_B):
+                self.exit_compare()
+                return
+            if key == Qt.Key.Key_Space and self._compare_view is not None:
+                self._compare_view.toggle_play()
+                return
+            if key == Qt.Key.Key_BracketLeft and self._compare_view is not None:
+                self._compare_view.step_frames(-1)
+                return
+            if key == Qt.Key.Key_BracketRight and self._compare_view is not None:
+                self._compare_view.step_frames(1)
+                return
+            if key == Qt.Key.Key_X and self._compare_view is not None:
+                self._compare_view.swap_slots()
+                return
+            super().keyPressEvent(event)
+            return
 
         if key == Qt.Key.Key_Escape:
             if self._is_fullscreen:
@@ -3301,6 +3465,8 @@ class PicViewMainWindow(QWidget):
             self.toggle_filmstrip()
         elif key == Qt.Key.Key_G:
             self.toggle_gallery()
+        elif key == Qt.Key.Key_B:
+            self.toggle_compare()
         elif key == Qt.Key.Key_S:
             self.toggle_slideshow()
         elif key in (Qt.Key.Key_F, Qt.Key.Key_F11, Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -3330,17 +3496,33 @@ class PicViewMainWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
+        from ..core.thread_utils import retire_qthread
+
+        self._closing = True
         self._scan_gen += 1
         self._video_gen += 1
+        self._idle_timer.stop()
+        self._cursor_hide_timer.stop()
+        if hasattr(self, "_video_present_timer"):
+            self._video_present_timer.stop()
+        if hasattr(self, "_seek_throttle_timer"):
+            self._seek_throttle_timer.stop()
         self._hide_floating_tooltips()
+        if self._compare_view is not None:
+            self._compare_view.teardown()
         for worker in [
+            self._update_thread,
             self._scan_worker,
             *self._retired_scan_workers,
             self._video_compat_worker,
             *self._retired_compat_workers,
         ]:
-            if worker is not None and worker.isRunning():
-                worker.wait(1200)
+            retire_qthread(worker, wait_ms=250)
+        self._update_thread = None
+        self._scan_worker = None
+        self._retired_scan_workers.clear()
+        self._video_compat_worker = None
+        self._retired_compat_workers.clear()
         self._stop_video()
         if self._scrub_engine is not None:
             self._scrub_engine.shutdown()
@@ -3349,4 +3531,5 @@ class PicViewMainWindow(QWidget):
             self._cfg.window_width = self.width()
             self._cfg.window_height = self.height()
             self._cfg_mgr.save()
+        self.window_closed.emit(self)
         super().closeEvent(event)

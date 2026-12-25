@@ -396,6 +396,7 @@ class FloatingToolBar(QWidget):
     export_clicked = Signal()
     pin_clicked = Signal()
     ocr_clicked = Signal()
+    compare_clicked = Signal()
     filmstrip_clicked = Signal()
     gallery_clicked = Signal()
     info_clicked = Signal()
@@ -438,6 +439,7 @@ class FloatingToolBar(QWidget):
 
         self.btn_pin = IconButton("pin", "贴图/钉图到桌面 (P)", 32, 17)
         self.btn_ocr = IconButton("ocr", "离线 OCR 识字 (O)", 32, 17)
+        self.btn_compare = IconButton("compare", "A/B 图片与视频对比 (B)", 32, 17)
 
         self.btn_filmstrip = IconButton("filmstrip", "底部缩略图胶片条 (T)", 32, 17)
         self.btn_gallery = IconButton("gallery", "网格画廊浏览 (G)", 32, 17)
@@ -454,7 +456,7 @@ class FloatingToolBar(QWidget):
             self.btn_prev, self.btn_next, _div(),
             self.btn_zoom_out, self.btn_fit, self.btn_zoom_in, _div(),
             self.btn_rot_l, self.btn_rot_r, self.btn_flip, self.btn_crop, self.btn_undo, _div(),
-            self.btn_pin, self.btn_ocr, _div(),
+            self.btn_pin, self.btn_ocr, self.btn_compare, _div(),
             self.btn_filmstrip, self.btn_gallery, self.btn_info, self.btn_slide, _div(),
             self.btn_export, self.btn_copy, self.btn_trash, self.btn_full, self.btn_settings,
         ]
@@ -473,6 +475,7 @@ class FloatingToolBar(QWidget):
         self.btn_undo.clicked.connect(self.undo_clicked.emit)
         self.btn_pin.clicked.connect(self.pin_clicked.emit)
         self.btn_ocr.clicked.connect(self.ocr_clicked.emit)
+        self.btn_compare.clicked.connect(self.compare_clicked.emit)
         self.btn_filmstrip.clicked.connect(self.filmstrip_clicked.emit)
         self.btn_gallery.clicked.connect(self.gallery_clicked.emit)
         self.btn_info.clicked.connect(self.info_clicked.emit)

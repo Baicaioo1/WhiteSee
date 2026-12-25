@@ -65,7 +65,12 @@ def run_ocr_on_qimage(qimg: QImage, lang_tag: str = "auto") -> OcrResult:
     work_img = qimg
     max_dim = 4096
     if qimg.width() > max_dim or qimg.height() > max_dim:
-        work_img = qimg.scaled(max_dim, max_dim)
+        work_img = qimg.scaled(
+            max_dim,
+            max_dim,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
         scale_back = qimg.width() / max(1, work_img.width())
 
     rgba = work_img.convertToFormat(QImage.Format.Format_RGBA8888)

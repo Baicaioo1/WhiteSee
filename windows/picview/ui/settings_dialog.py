@@ -609,6 +609,10 @@ class SettingsDialog(QDialog):
         self.cmb_wheel.setCurrentIndex(0 if self._cfg.wheel_action == "zoom" else 1)
         cm_lay.addLayout(self._row("鼠标滚轮默认行为", self.cmb_wheel))
 
+        self.chk_filmstrip_wheel = QCheckBox("在缩略图区域使用鼠标滚轮前后滚动缩略图")
+        self.chk_filmstrip_wheel.setChecked(self._cfg.filmstrip_wheel_scroll)
+        cm_lay.addWidget(self.chk_filmstrip_wheel)
+
         self.cmb_pan = QComboBox()
         for lbl, val in (
             ("左键或中键（推荐，按住滚轮随时平移）", "both"),
@@ -1091,6 +1095,7 @@ class SettingsDialog(QDialog):
         self._cfg.window_strategy = self.cmb_strategy.currentData() or WindowStrategy.SMART_FIT
         self._cfg.double_click_action = self.cmb_dblclick.currentData() or DoubleClickAction.FULLSCREEN
         self._cfg.wheel_action = self.cmb_wheel.currentData() or "zoom"
+        self._cfg.filmstrip_wheel_scroll = self.chk_filmstrip_wheel.isChecked()
         self._cfg.pan_button = self.cmb_pan.currentData() or "both"
         self._cfg.auto_hide_ui = bool(self.cmb_toolbar.currentData())
         self._cfg.show_filmstrip = self.chk_show_filmstrip.isChecked()

@@ -65,7 +65,7 @@ enum MediaConverter {
 
     static func videoToGIF(source: URL, destination: URL, fps: Int = 12, maxEdge: Int = 640) async throws {
         let clampedFPS = max(2, min(24, fps))
-        let targetMax = maxEdge > 0 ? maxEdge : 640
+        let targetMax = maxEdge > 0 ? min(1280, maxEdge) : 640
         let playable = try await VideoCompatibilityBridge.shared.preparePlayableURL(for: source)
         let meta = await VideoPlaybackController.probeMetadata(url: playable)
         let dur = max(0.2, min(15.0, meta.duration > 0 ? meta.duration : 3.0))
@@ -82,26 +82,31 @@ enum MediaConverter {
             gen.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 20)
             gen.maximumSize = CGSize(width: targetMax, height: targetMax)
 
-            var frames: [CGImage] = []
-            for t in times {
-                if Task.isCancelled { throw CancellationError() }
-                if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
-                    frames.append(cg)
-                }
-            }
-            guard !frames.isEmpty else { throw ViewerError.message("无法从视频提取动画帧。") }
-            guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else {
+            let tempURL = destination.deletingLastPathComponent().appendingPathComponent(".whitesee-gif-\(UUID().uuidString).tmp")
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard let dest = CGImageDestinationCreateWithURL(tempURL as CFURL, UTType.gif.identifier as CFString, total, nil) else {
                 throw ViewerError.message("无法创建 GIF 文件。")
             }
             CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
             let delay = 1.0 / Double(clampedFPS)
             let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
-            for cg in frames {
-                CGImageDestinationAddImage(dest, cg, frameProps)
+            var written = 0
+            // Stream frames straight into CGImageDestination to avoid holding up to 150 uncompressed frames in RAM.
+            for t in times {
+                if Task.isCancelled { throw CancellationError() }
+                autoreleasepool {
+                    if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
+                        CGImageDestinationAddImage(dest, cg, frameProps)
+                        written += 1
+                    }
+                }
             }
+            guard written > 0 else { throw ViewerError.message("无法从视频提取动画帧。") }
             guard CGImageDestinationFinalize(dest) else {
                 throw ViewerError.message("保存 GIF 动图失败。")
             }
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: tempURL, to: destination)
         }.value
     }
 

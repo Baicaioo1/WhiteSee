@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QRectF, QSize, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QTransform, QWheelEvent
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate, QVBoxLayout, QWidget
 
@@ -74,8 +75,168 @@ class _FilmstripResizeGrip(QWidget):
             event.accept()
 
 
+def compute_filmstrip_thumb_rect(
+    track_w: float,
+    value: int,
+    minimum: int,
+    maximum: int,
+    page_step: int,
+    min_thumb_w: float = 38.0,
+) -> tuple[bool, float, float]:
+    """Return (visible, x, width) for the custom horizontal filmstrip slider thumb."""
+    span = max(0, int(maximum) - int(minimum))
+    if track_w <= 16.0 or span <= 0:
+        return False, 0.0, float(max(0.0, track_w))
+    page = max(1, int(page_step))
+    ratio = min(1.0, max(0.0, page / float(page + span)))
+    thumb_w = min(track_w, max(min_thumb_w, round(track_w * ratio)))
+    travel = max(0.0, track_w - thumb_w)
+    progress = min(1.0, max(0.0, (int(value) - int(minimum)) / float(span)))
+    return True, travel * progress, thumb_w
+
+
+class _FilmstripSlider(QWidget):
+    """Animated horizontal filmstrip scrollbar that enlarges smoothly while held and dragged."""
+
+    seek_value = Signal(int)
+    dragging_changed = Signal(bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(16)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._min = 0
+        self._max = 0
+        self._page = 1
+        self._val = 0
+        self._hovering = False
+        self._dragging = False
+        self._grab_offset = 0.0
+        self._scale_t = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(170)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim_val)
+
+    def _on_anim_val(self, v) -> None:
+        self._scale_t = float(v)
+        self.update()
+
+    def _animate_to(self, target: float) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._scale_t)
+        self._anim.setEndValue(float(target))
+        self._anim.start()
+
+    def sync_from_scrollbar(self, bar) -> None:
+        self._min = bar.minimum()
+        self._max = bar.maximum()
+        self._page = max(1, bar.pageStep())
+        self._val = bar.value()
+        self.update()
+
+    def _track_bounds(self) -> tuple[float, float]:
+        pad = 10.0
+        return pad, max(0.0, float(self.width()) - pad * 2.0)
+
+    def _value_for_thumb_x(self, thumb_x: float, track_w: float, thumb_w: float) -> int:
+        span = self._max - self._min
+        if span <= 0:
+            return self._min
+        travel = max(1.0, track_w - thumb_w)
+        progress = min(1.0, max(0.0, thumb_x / travel))
+        return int(round(self._min + progress * span))
+
+    def paintEvent(self, event) -> None:
+        pad, track_w = self._track_bounds()
+        visible, tx, tw = compute_filmstrip_thumb_rect(track_w, self._val, self._min, self._max, self._page)
+        if not visible:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cy = self.height() * 0.5
+        t = self._scale_t
+        track_h = 3.0 + 2.5 * t
+        thumb_h = 4.0 + 4.5 * t
+        expand_x = 3.0 * t
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, int(20 + 22 * t)))
+        p.drawRoundedRect(QRectF(pad, cy - track_h * 0.5, track_w, track_h), track_h * 0.5, track_h * 0.5)
+
+        rx = max(2.0, pad + tx - expand_x)
+        rw = min(float(self.width()) - 4.0 - rx + 2.0, tw + expand_x * 2.0)
+        rect = QRectF(rx, cy - thumb_h * 0.5, max(12.0, rw), thumb_h)
+        if self._dragging or t > 0.55:
+            glow_rect = rect.adjusted(-2.5, -2.5, 2.5, 2.5)
+            p.setBrush(QColor(10, 132, 255, int(52 * t)))
+            p.drawRoundedRect(glow_rect, glow_rect.height() * 0.5, glow_rect.height() * 0.5)
+        if self._dragging:
+            col = QColor("#38BDF8")
+        else:
+            alpha = int(115 + 85 * t)
+            col = QColor(226, 232, 240, alpha)
+        p.setBrush(col)
+        p.drawRoundedRect(rect, thumb_h * 0.5, thumb_h * 0.5)
+
+    def enterEvent(self, event) -> None:
+        self._hovering = True
+        if not self._dragging:
+            self._animate_to(0.42)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovering = False
+        if not self._dragging:
+            self._animate_to(0.0)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        pad, track_w = self._track_bounds()
+        visible, tx, tw = compute_filmstrip_thumb_rect(track_w, self._val, self._min, self._max, self._page)
+        if not visible:
+            event.accept()
+            return
+        lx = event.position().x() - pad
+        self._dragging = True
+        self._animate_to(1.0)
+        self.dragging_changed.emit(True)
+        if tx - 4.0 <= lx <= tx + tw + 4.0:
+            self._grab_offset = lx - tx
+        else:
+            self._grab_offset = tw * 0.5
+            new_tx = max(0.0, min(track_w - tw, lx - self._grab_offset))
+            self.seek_value.emit(self._value_for_thumb_x(new_tx, track_w, tw))
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self._dragging:
+            return
+        pad, track_w = self._track_bounds()
+        visible, _tx, tw = compute_filmstrip_thumb_rect(track_w, self._val, self._min, self._max, self._page)
+        if not visible:
+            return
+        lx = event.position().x() - pad
+        new_tx = max(0.0, min(track_w - tw, lx - self._grab_offset))
+        self.seek_value.emit(self._value_for_thumb_x(new_tx, track_w, tw))
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self._animate_to(0.42 if self._hovering else 0.0)
+            self.dragging_changed.emit(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class _FilmstripList(QListWidget):
-    """Horizontal list supporting hover glow, click without auto-scroll drift, and Ctrl+Wheel resize."""
+    """Horizontal list supporting hover glow, click without auto-scroll drift, and optional wheel scroll."""
 
     ctrl_wheel_step = Signal(int)
     row_clicked = Signal(int)
@@ -83,10 +244,14 @@ class _FilmstripList(QListWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._hover_row: int = -1
+        self._wheel_scroll_enabled: bool = True
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.setAutoScroll(False)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    def set_wheel_scroll_enabled(self, enabled: bool) -> None:
+        self._wheel_scroll_enabled = bool(enabled)
 
     def hover_row(self) -> int:
         return self._hover_row
@@ -155,6 +320,9 @@ class _FilmstripList(QListWidget):
             return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self.ctrl_wheel_step.emit(8 if delta > 0 else -8)
+            event.accept()
+            return
+        if not self._wheel_scroll_enabled:
             event.accept()
             return
         bar = self.horizontalScrollBar()
@@ -265,20 +433,35 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
             painter.setPen(QPen(QColor(255, 255, 255, 24), 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.drawPath(border_path)
 
+        badge = self._bar.badge_for_row(row)
+        if badge:
+            br = QRectF(card.left() + 4.0, card.top() + 4.0, 26.0 if len(badge) > 1 else 18.0, 16.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#0A84FF"))
+            painter.drawRoundedRect(br, 8.0, 8.0)
+            f = painter.font()
+            f.setPixelSize(9)
+            f.setBold(True)
+            painter.setFont(f)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
+
         painter.restore()
 
 
 class FilmstripBar(QWidget):
-    """Bottom docked/collapsible frosted-glass thumbnail filmstrip with adjustable thumb size."""
+    """Bottom docked/collapsible frosted-glass thumbnail filmstrip with animated slider and wheel toggle."""
 
     index_selected = Signal(int)
     thumb_context_requested = Signal(str, QPoint)
     size_changed = Signal(int)
     size_committed = Signal(int)
+    slider_dragging_changed = Signal(bool)
 
     DEFAULT_THUMB_SIZE = 68
     MIN_THUMB_SIZE = 44
     MAX_THUMB_SIZE = 160
+    MAX_RAW_THUMB_CACHE = 256
 
     def __init__(self, cache: ImageCacheManager, thumb_size: int = 68, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -286,15 +469,16 @@ class FilmstripBar(QWidget):
         self._thumb_size = max(self.MIN_THUMB_SIZE, min(self.MAX_THUMB_SIZE, int(thumb_size)))
         self._paths: list[str] = []
         self._path_to_row: dict[str, int] = {}
-        self._raw_thumbs: dict[int, QPixmap] = {}
+        self._raw_thumbs: OrderedDict[int, QPixmap] = OrderedDict()
+        self._badges: dict[str, str] = {}
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedHeight(self._thumb_size + 38)
+        self.setFixedHeight(self._thumb_size + 52)
         self.setObjectName("FilmstripBar")
         self.setStyleSheet("QWidget#FilmstripBar { background: transparent; border: none; }")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 2, 8, 5)
+        lay.setContentsMargins(8, 2, 8, 6)
         lay.setSpacing(2)
 
         self._grip = _FilmstripResizeGrip(self)
@@ -314,7 +498,7 @@ class FilmstripBar(QWidget):
         self.list_widget.setIconSize(QSize(self._thumb_size, self._thumb_size))
         self.list_widget.setGridSize(QSize(self._thumb_size + 16, self._thumb_size + 16))
         self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list_widget.setUniformItemSizes(True)
         self.list_widget.setStyleSheet("QListWidget { background: transparent; border: none; outline: none; }")
         self._delegate = _FilmstripItemDelegate(self)
@@ -322,14 +506,47 @@ class FilmstripBar(QWidget):
         self.list_widget.row_clicked.connect(self._on_row_clicked)
         self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list_widget.customContextMenuRequested.connect(self._on_context_menu)
-        self.list_widget.horizontalScrollBar().valueChanged.connect(self._request_visible_thumbs)
+        hbar = self.list_widget.horizontalScrollBar()
+        hbar.valueChanged.connect(self._on_hbar_changed)
+        hbar.rangeChanged.connect(lambda _a, _b: self._sync_slider())
         self.list_widget.ctrl_wheel_step.connect(
             lambda step: self.set_thumb_size(self._thumb_size + step, commit=True)
         )
         lay.addWidget(self.list_widget, 1)
 
+        self._slider = _FilmstripSlider(self)
+        self._slider.seek_value.connect(lambda val: self.list_widget.horizontalScrollBar().setValue(val))
+        self._slider.dragging_changed.connect(self.slider_dragging_changed.emit)
+        lay.addWidget(self._slider)
+
         self._cache.thumbnail_ready.connect(self._on_thumb_ready)
         self._suppress_signal = False
+
+    def set_wheel_scroll_enabled(self, enabled: bool) -> None:
+        self.list_widget.set_wheel_scroll_enabled(enabled)
+
+    def set_badges(self, badges: dict[str, str]) -> None:
+        self._badges = {os.path.normcase(os.path.normpath(k)): v for k, v in badges.items() if k}
+        self.list_widget.viewport().update()
+
+    def badge_for_row(self, row: int) -> str:
+        if 0 <= row < len(self._paths):
+            return self._badges.get(os.path.normcase(os.path.normpath(self._paths[row])), "")
+        return ""
+
+    def _on_hbar_changed(self, _val: int) -> None:
+        self._sync_slider()
+        self._request_visible_thumbs()
+
+    def _sync_slider(self) -> None:
+        self._slider.sync_from_scrollbar(self.list_widget.horizontalScrollBar())
+
+    def _store_raw_thumb(self, row: int, pix: QPixmap) -> None:
+        self._raw_thumbs[row] = pix
+        self._raw_thumbs.move_to_end(row)
+        while len(self._raw_thumbs) > self.MAX_RAW_THUMB_CACHE:
+            evicted_row, _ = self._raw_thumbs.popitem(last=False)
+            self._delegate.invalidate_row(evicted_row)
 
     def thumb_size(self) -> int:
         return self._thumb_size
@@ -342,7 +559,7 @@ class FilmstripBar(QWidget):
             return
         self._thumb_size = clamped
         self._delegate.clear_cache()
-        self.setFixedHeight(clamped + 38)
+        self.setFixedHeight(clamped + 52)
         self.list_widget.setIconSize(QSize(clamped, clamped))
         self.list_widget.setGridSize(QSize(clamped + 16, clamped + 16))
         hint = QSize(clamped + 14, clamped + 14)
@@ -425,7 +642,7 @@ class FilmstripBar(QWidget):
             p = self._paths[idx]
             pix = self._cache.request_thumbnail(p, size=req_sz)
             if pix is not None:
-                self._raw_thumbs[idx] = pix
+                self._store_raw_thumb(idx, pix)
                 self._delegate.invalidate_row(idx)
                 rect = self.list_widget.visualRect(self.list_widget.model().index(idx, 0))
                 if not rect.isEmpty():
@@ -434,7 +651,7 @@ class FilmstripBar(QWidget):
     def _on_thumb_ready(self, path: str, pix: QPixmap) -> None:
         row = self._path_to_row.get(os.path.normcase(os.path.normpath(path)))
         if row is not None and 0 <= row < self.list_widget.count():
-            self._raw_thumbs[row] = pix
+            self._store_raw_thumb(row, pix)
             self._delegate.invalidate_row(row)
             rect = self.list_widget.visualRect(self.list_widget.model().index(row, 0))
             if not rect.isEmpty():
@@ -467,8 +684,10 @@ class FilmstripBar(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._sync_slider()
         self._request_visible_thumbs()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._sync_slider()
         self._request_visible_thumbs()

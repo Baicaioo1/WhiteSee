@@ -326,10 +326,12 @@ def generate_video_thumbnail(path: str, max_size: int = 180) -> QImage:
     if qimg.isNull():
         return QImage()
     scaled = qimg.scaled(
-        QSize(max_size, max_size),
+        QSize(max(1, max_size), max(1, max_size)),
         Qt.AspectRatioMode.KeepAspectRatio,
         Qt.TransformationMode.SmoothTransformation,
     )
+    if scaled.isNull():
+        return QImage()
     out = scaled.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     s = min(out.width(), out.height())
     badge = max(20, min(34, int(s * 0.28)))
@@ -400,6 +402,7 @@ class VideoScrubEngine(QObject):
         self._alive = True
         self._container_idle = threading.Event()
         self._container_idle.set()
+        self._filmstrip_thread: threading.Thread | None = None
         self._worker = threading.Thread(target=self._preview_loop, name="WhiteSeeScrubWorker", daemon=True)
         self._worker.start()
 
@@ -424,6 +427,7 @@ class VideoScrubEngine(QObject):
                 name=f"WhiteSeeFilmstrip-{gen}",
                 daemon=True,
             )
+            self._filmstrip_thread = t
             t.start()
         return gen
 
@@ -462,6 +466,9 @@ class VideoScrubEngine(QObject):
             self._target = None
             self._cond.notify_all()
         self._worker.join(timeout=0.35)
+        ft = self._filmstrip_thread
+        if ft is not None and ft.is_alive():
+            ft.join(timeout=0.25)
 
     def _run_filmstrip(self, gen: int, path: str, duration_ms: int) -> None:
         # Yield briefly so initial QMediaPlayer buffering & UI presentation start smoothly without CPU/GIL contention

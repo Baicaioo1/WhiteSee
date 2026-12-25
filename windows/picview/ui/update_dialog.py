@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.config import AppConfig
+from ..core.thread_utils import retire_qthread
 from ..core.updater import (
     CURRENT_RELEASE_NOTES,
     GITHUB_REPO,
@@ -46,13 +47,19 @@ class UpdateCheckThread(QThread):
     def __init__(self, current_version: str, parent=None) -> None:
         super().__init__(parent)
         self._ver = current_version
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
         try:
             info = fetch_latest_release(self._ver)
-            self.result_ready.emit(info, "")
+            if not self._cancelled:
+                self.result_ready.emit(info, "")
         except Exception as exc:
-            self.result_ready.emit(None, str(exc))
+            if not self._cancelled:
+                self.result_ready.emit(None, str(exc))
 
 
 class _DownloadThread(QThread):
@@ -432,15 +439,24 @@ class UpdateDialog(QDialog):
             self.ignore_version_requested.emit(self._info.version)
         self.reject()
 
-    def _on_cancel(self) -> None:
+    def _cleanup_threads(self) -> None:
         self._closing = True
-        if self._dl_thread and self._dl_thread.isRunning():
-            self._dl_thread.cancel()
-            self._dl_thread.wait(800)
-        if self._check_thread and self._check_thread.isRunning():
-            self._check_thread.quit()
-            self._check_thread.wait(400)
+        retire_qthread(self._dl_thread, wait_ms=400)
+        self._dl_thread = None
+        retire_qthread(self._check_thread, wait_ms=250)
+        self._check_thread = None
+
+    def _on_cancel(self) -> None:
+        self._cleanup_threads()
         self.reject()
+
+    def reject(self) -> None:
+        self._cleanup_threads()
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_threads()
+        super().closeEvent(event)
 
     def _start_download(self) -> None:
         if self._info is None or not self._dl_url:

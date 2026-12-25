@@ -10,6 +10,7 @@ final class FolderWatcher: @unchecked Sendable {
     private var pendingWork: DispatchWorkItem?
     private var watchedPath: String?
     private var watchedRecursive = false
+    private var generation: UInt64 = 0
     private let maxDescriptors = 64
 
     deinit {
@@ -27,8 +28,18 @@ final class FolderWatcher: @unchecked Sendable {
 
         stop()
 
+        lock.lock()
+        generation &+= 1
+        let expectedGen = generation
+        lock.unlock()
+
         queue.async { [weak self] in
             guard let self else { return }
+            self.lock.lock()
+            let cancelledBeforeEnum = (self.generation != expectedGen)
+            self.lock.unlock()
+            if cancelledBeforeEnum { return }
+
             var directories: [URL] = [canonical]
             if recursive,
                let enumerator = FileManager.default.enumerator(
@@ -38,6 +49,10 @@ final class FolderWatcher: @unchecked Sendable {
                ) {
                 for case let child as URL in enumerator {
                     if directories.count >= self.maxDescriptors { break }
+                    self.lock.lock()
+                    let cancelled = (self.generation != expectedGen)
+                    self.lock.unlock()
+                    if cancelled { return }
                     if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                         directories.append(child)
                     }
@@ -46,6 +61,13 @@ final class FolderWatcher: @unchecked Sendable {
 
             var created: [DispatchSourceFileSystemObject] = []
             for dir in directories {
+                self.lock.lock()
+                let cancelled = (self.generation != expectedGen)
+                self.lock.unlock()
+                if cancelled {
+                    created.forEach { $0.cancel() }
+                    return
+                }
                 let fd = Darwin.open(dir.path, O_EVTONLY)
                 guard fd >= 0 else { continue }
                 let source = DispatchSource.makeFileSystemObjectSource(
@@ -64,6 +86,11 @@ final class FolderWatcher: @unchecked Sendable {
             }
 
             self.lock.lock()
+            guard self.generation == expectedGen else {
+                self.lock.unlock()
+                created.forEach { $0.cancel() }
+                return
+            }
             let stale = self.sources
             self.sources = created
             self.watchedPath = created.isEmpty ? nil : path
@@ -75,6 +102,7 @@ final class FolderWatcher: @unchecked Sendable {
 
     func stop() {
         lock.lock()
+        generation &+= 1
         let activeSources = sources
         sources.removeAll()
         let work = pendingWork

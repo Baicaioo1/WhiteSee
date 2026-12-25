@@ -211,7 +211,7 @@ enum ViewerInteractionTest {
         try SelfTest.check(abs(usedHeight - 269) <= 4, "Docked bars respect independent top, bottom and gallery heights")
         try await dragBar(.top, amount: 16, floating: false)
         try await dragBar(.thumbnails, amount: -18, floating: false)
-        try await dragBar(.bottom, amount: 16, floating: false)
+        try SelfTest.check(divider(.bottom, in: host) == nil, "Bottom status bar has no draggable divider interfering with thumbnail slider")
         window.contentView = nil
         let titled = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 700),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],

@@ -26,7 +26,7 @@ struct BarSettingsView: View {
                         }
                     }
                     HStack {
-                        Text("在看图窗口上下拖动分隔线可调节栏高，双击分隔线恢复该栏的默认高度。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("在看图窗口上下拖动顶部或缩略图分隔线可调节栏高，双击恢复默认；底部状态栏请在上方滑块调整，避免与缩略图滑块冲突。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("恢复默认高度") { settings.resetBarHeights() }
                             .disabled(ViewerBar.allCases.allSatisfy { settings[$0] == $0.standard })

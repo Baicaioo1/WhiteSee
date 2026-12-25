@@ -78,6 +78,7 @@ class AppConfig:
     sort_descending: bool = False
     recursive_scan: bool = False
     wheel_action: str = "zoom"  # "zoom" or "navigate"
+    filmstrip_wheel_scroll: bool = True
     pan_button: str = "both"  # "left", "middle", "both"
     auto_hide_ui: bool = True
     auto_hide_delay_ms: int = 1800

@@ -86,10 +86,10 @@ struct ViewerRoot: View {
     @State private var edgeNavSide: SideNavEdge?
     @State private var hoverLeftNav = false
     @State private var hoverRightNav = false
-    @State private var lastThumbnailClickIndex: Int?
+    @State private var draggingThumbnailSlider = false
     @StateObject private var reveal = BarReveal()
-    private var floating: Bool { settings.autoHideBars && model.canOverlayBars }
-    private var docked: Bool { !floating && !model.immersive }
+    private var floating: Bool { settings.autoHideBars && model.canOverlayBars && !model.comparing }
+    private var docked: Bool { !floating && !model.immersive && !model.comparing }
     private var hasGallery: Bool { model.showGallery && !model.items.isEmpty && !model.cropping }
     private var hasVideoBar: Bool { (model.isVideo || model.livePhotoVideoURL != nil) && !model.cropping }
     private var showTop: Bool { model.barsPinned || reveal.visible == .top }
@@ -103,6 +103,33 @@ struct ViewerRoot: View {
     }
 
     var body: some View {
+        Group {
+            if model.comparing {
+                CompareWorkspaceView(model: model, compare: model.compareModel)
+                    .background(Color(nsColor: settings.canvasBackgroundColor))
+            } else {
+                viewerBody
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .onAppear { syncWindowAppearance() }
+        .onChange(of: settings.theme) { _, _ in syncWindowAppearance() }
+        .onChange(of: model.showSettings) { _, shown in
+            if shown { AppCoordinator.shared.showSettings(for: model) }
+            else { AppCoordinator.shared.closeSettingsWindow(); model.focusCanvas() }
+        }
+        .onChange(of: model.showExport) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showBatch) { _, shown in if !shown { model.focusCanvas() } }
+        .onChange(of: model.showHelp) { _, shown in if !shown { model.focusCanvas() } }
+        .tint(accent)
+        .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
+        .sheet(isPresented: $model.showExport) { ExportView(model: model, batch: false) }
+        .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
+        .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
+        .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
+    }
+
+    private var viewerBody: some View {
         VStack(spacing: 0) {
             if docked { header.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true); barDivider(.top) }
             if let badge = model.windowPurpose.badge {
@@ -226,7 +253,7 @@ struct ViewerRoot: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if docked { barDivider(.bottom); footer.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
+            if docked { Divider().allowsHitTesting(false); footer.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
         }
         .background(Color(nsColor: settings.canvasBackgroundColor))
         .animation(barAnimation, value: hasGallery)
@@ -238,14 +265,10 @@ struct ViewerRoot: View {
                 bottomTrigger: hasVideoBar ? 48 : 96
             ) { point, size in
                 updateEdgeNav(point: point, in: size)
-                guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, !scrubbingVideo, model.canvas?.isPanning != true else { return }
+                guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, !scrubbingVideo, !draggingThumbnailSlider, model.canvas?.isPanning != true else { return }
                 reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 48 : 96)
             }
         }
-        // Extend top chrome cleanly behind the transparent titlebar in both docked and floating modes.
-        .ignoresSafeArea(.container, edges: .top)
-        .onAppear { syncWindowAppearance() }
-        .onChange(of: settings.theme) { _, _ in syncWindowAppearance() }
         .onChange(of: hasVideoBar) { _, active in if !active { hoveringVideoBar = false; scrubbingVideo = false } }
         .onChange(of: canShowSideNav) { _, canShow in if !canShow { edgeNavSide = nil; hoverLeftNav = false; hoverRightNav = false } }
         .onChange(of: floating) { _, _ in
@@ -270,19 +293,6 @@ struct ViewerRoot: View {
             if floating && !shown { reveal.scheduleHide() }
             if !shown { model.focusCanvas() }
         }
-        .onChange(of: model.showSettings) { _, shown in
-            if shown { AppCoordinator.shared.showSettings(for: model) }
-            else { AppCoordinator.shared.closeSettingsWindow(); model.focusCanvas() }
-        }
-        .onChange(of: model.showExport) { _, shown in if !shown { model.focusCanvas() } }
-        .onChange(of: model.showBatch) { _, shown in if !shown { model.focusCanvas() } }
-        .onChange(of: model.showHelp) { _, shown in if !shown { model.focusCanvas() } }
-        .tint(accent)
-        .preferredColorScheme(settings.theme == "system" ? nil : (settings.theme == "light" ? .light : .dark))
-        .sheet(isPresented: $model.showExport) { ExportView(model: model, batch: false) }
-        .sheet(isPresented: $model.showBatch) { ExportView(model: model, batch: true) }
-        .sheet(isPresented: $model.showHelp) { HelpView(model: model) }
-        .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
         .onChange(of: model.sortOrder) { _, _ in model.resort() }
         .onChange(of: model.descending) { _, _ in model.resort() }
         .onChange(of: settings.interval) { _, _ in if model.playing { model.startSlideshow() } }
@@ -400,7 +410,7 @@ struct ViewerRoot: View {
                                 }
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
-                            barDivider(.bottom)
+                            Divider().allowsHitTesting(false)
                             if compact {
                                 HStack(spacing: 4) {
                                     ToolButton(symbol: "chevron.left", help: "上一张 ←", tooltipPlacement: .above) { model.navigate(-1) }
@@ -464,9 +474,11 @@ struct ViewerRoot: View {
                         model.captureVideoFrame(.save)
                     }
                     .fixedSize().whiteseeTooltip("截取当前视频帧（点击保存，下拉复制或贴图）", placement: .below)
+                    ToolButton(symbol: "rectangle.split.2x1", help: "A/B 图片与视频对比 · B", active: model.comparing) { model.enterCompare() }
                     ToolButton(symbol: "square.and.arrow.up", help: "视频转换与截帧…") { model.showExport = true }
                     ToolButton(symbol: "info.circle", help: model.mediaKind.infoTooltip, active: model.inspector == .info) { model.perform(.info) }
                 } else {
+                    ToolButton(symbol: "rectangle.split.2x1", help: "A/B 图片与视频对比 · B", active: model.comparing) { model.enterCompare() }
                     ToolButton(symbol: "pin", help: "贴图置顶 · P") { model.pin() }
                     ToolButton(symbol: "text.viewfinder", help: model.textSelectionEnabled ? "原图选字已开启 · 拖选复制 · T 暂停" : "开启原图选字 · T", active: model.textSelectionEnabled) { model.perform(.ocr) }
                     if model.mediaKind.supportsSubjectExtraction {
@@ -517,30 +529,20 @@ struct ViewerRoot: View {
     }
     private func hint(_ key: String, _ title: String) -> some View { HStack(spacing: 6) { Text(key).font(.system(size: 10, weight: .medium, design: .monospaced)).padding(.horizontal, 6).padding(.vertical, 4).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous)); Text(title).font(.caption).foregroundStyle(.secondary) } }
     private var gallery: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 9) {
-                    ForEach(Array(model.items.enumerated()), id: \.element) { offset, url in
-                        ThumbnailCell(url: url, selected: offset == model.index, height: settings[.thumbnails] - 47) {
-                            lastThumbnailClickIndex = offset
-                            model.select(offset)
-                        }
-                            .contextMenu { ThumbnailContextMenu(model: model, url: url) }
-                            .id(url)
-                    }
-                }.padding(.horizontal, 16).padding(.vertical, 10)
-            }.frame(height: settings[.thumbnails]).scrollIndicators(.hidden)
-                .onAppear { if let url = model.requestedURL { proxy.scrollTo(url, anchor: .center) } }
-                .onChange(of: model.index) { _, newIndex in
-                    if lastThumbnailClickIndex == newIndex {
-                        lastThumbnailClickIndex = nil
-                        return
-                    }
-                    lastThumbnailClickIndex = nil
-                    if let url = model.requestedURL { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) } }
+        ThumbnailStripView(
+            items: model.items,
+            selectedIndex: model.index,
+            barHeight: settings[.thumbnails],
+            wheelScrollEnabled: settings.thumbnailWheelScroll,
+            onSelect: { offset, _ in model.select(offset) },
+            onDraggingSliderChanged: { active in
+                draggingThumbnailSlider = active
+                if floating && !active && !model.barsPinned {
+                    reveal.scheduleHide()
                 }
-                .onChange(of: model.items) { _, _ in if let url = model.requestedURL { proxy.scrollTo(url, anchor: .center) } }
-        }
+            },
+            contextMenuBuilder: { url in AnyView(ThumbnailContextMenu(model: model, url: url)) }
+        )
     }
     private var footer: some View {
         HStack(spacing: 9) {
@@ -577,7 +579,7 @@ struct ViewerRoot: View {
                     Divider(); ForEach([0.25, 0.5, 1, 2, 4], id: \.self) { value in Button("\(Int(value * 100))%") { model.setZoom(value) } }
                     Divider(); Button("窗口适应图片") { AppCoordinator.shared.fitWindow(model) }
                     Menu("10 种浏览布局") { ForEach(WindowMode.allCases) { mode in Button(mode.rawValue) { settings.windowMode = mode.rawValue } } }
-                } label: { Text("\(Int(model.effectiveZoom * 100))%").font(.system(size: 11, design: .monospaced)).frame(width: 46) }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("缩放比例与窗口布局", placement: .above)
+                } label: { Text("\(Int((model.effectiveZoom.isFinite ? model.effectiveZoom * 100 : 100).rounded()))%").font(.system(size: 11, design: .monospaced)).frame(width: 46) }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("缩放比例与窗口布局", placement: .above)
                 ToolButton(symbol: "plus", help: "放大图片 · ↑", tooltipPlacement: .above) { model.perform(.zoomIn) }
             }
             ToolButton(symbol: model.playing ? "pause.fill" : "play.fill", help: model.mediaKind == .video ? "自动切换幻灯片" : "幻灯片播放 / 暂停 · Space", active: model.playing, tooltipPlacement: .above) { model.perform(.slideshow) }.disabled(!model.hasImage)
@@ -621,6 +623,7 @@ struct ThumbnailContextMenu: View {
     let url: URL
     var body: some View {
         Button { model.viewFile(url) } label: { Label("查看大图", systemImage: "photo") }
+        Button { model.enterCompare(with: url) } label: { Label("设为 A/B 对比对象", systemImage: "rectangle.split.2x1") }
         Button { AppCoordinator.shared.newViewer(urls: [url], purpose: .imageReference, source: model) } label: { Label("在新窗口中打开", systemImage: "macwindow.badge.plus") }
         Divider()
         Button { model.copyFile(url) } label: { Label("复制文件", systemImage: "doc.on.doc") }
@@ -640,6 +643,7 @@ struct ThumbnailCell: View {
     let url: URL
     let selected: Bool
     let height: CGFloat
+    var badgeText: String? = nil
     private var width: CGFloat { max(58, (height * 86 / 63).rounded()) }
     private var isVideo: Bool { ImageEngine.isVideo(url) }
     private var isGIF: Bool { url.pathExtension.lowercased() == "gif" }
@@ -654,6 +658,17 @@ struct ThumbnailCell: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.045))
                     if let image { Image(nsImage: image).resizable().scaledToFit().padding(3) }
                     else { Image(systemName: isVideo ? "film" : "photo").foregroundStyle(.tertiary) }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let badgeText {
+                        Text(badgeText)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.accentColor, in: Capsule())
+                            .padding(4)
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if isVideo {
@@ -699,7 +714,7 @@ struct ThumbnailCell: View {
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .animation(.easeOut(duration: 0.12), value: selected)
-            .task(id: url) { let result = await Task.detached(priority: .utility) { ImageEngine.thumbnail(url) }.value; if !Task.isCancelled { image = result } }
+            .task(id: url) { let result = await ThumbnailLoader.shared.load(url); if !Task.isCancelled { image = result } }
     }
 }
 

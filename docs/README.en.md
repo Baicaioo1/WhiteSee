@@ -10,7 +10,7 @@
 
 [简体中文](../README.md) | **English (Current)**
 
-[![Version](https://img.shields.io/badge/version-v1.11.23-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.11.24-38BDF8?style=flat-square&labelColor=0F172A)](../CHANGELOG.md)
 [![Build](https://img.shields.io/badge/build-45-64748B?style=flat-square&labelColor=0F172A)](../macos/Info.plist)
 [![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#download)
 [![Formats](https://img.shields.io/badge/formats-47%2B%20img%20%C2%B7%2021%20vid-0EA5E9?style=flat-square&labelColor=0F172A)](#supported-formats)
@@ -49,7 +49,7 @@
     <tr>
       <th align="left">Platform</th>
       <th align="left">Requirements</th>
-      <th align="left">Direct Download (latest v1.11.23)</th>
+      <th align="left">Direct Download (latest v1.11.24)</th>
     </tr>
   </thead>
   <tbody>
@@ -57,16 +57,16 @@
       <td><strong>Windows</strong></td>
       <td>Windows 10 / 11 (x64)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.23/WhiteSee-1.11.23-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.23/WhiteSee-1.11.23-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.24/WhiteSee-1.11.24-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A" height="26" alt="Windows Setup x64"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.24/WhiteSee-1.11.24-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A" height="26" alt="Windows Portable x64"></a>
       </td>
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
       <td>macOS 15+ (Apple Silicon &amp; Intel)</td>
       <td>
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.23/WhiteSee-1.11.23-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
-        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.23/WhiteSee-1.11.23-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.24/WhiteSee-1.11.24-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;
+        <a href="https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.24/WhiteSee-1.11.24-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>
       </td>
     </tr>
   </tbody>
@@ -81,12 +81,15 @@
 
 ## What's New
 
-### v1.11.23 (Current · Build 45)
+### v1.11.24 (Current · Build 46)
 
-- **Fixed macOS In-App Updater Silently Staying on Old Version After Password Prompt**: Replaced backgrounded `nohup ... &` (killed by `authtrampoline` teardown) with two-phase synchronous atomic swap + direct disk `Info.plist` version verification + detached user-session `Darwin.posix_spawn(POSIX_SPAWN_SETSID)` relaunch; fixed `CACHE_DIR` ordering before `LOG_DIR` (read-only `/` failure), added `EXIT trap` log chown, and added real `cwd=/` swap test in `SelfTest` (277 checks). Synced Windows to `v1.11.23`.
+- **A/B Photo & Video Compare, Animated Thumbnail Slider, Wheel Scroll Setting & Stability Hardening**: Added dual-platform A/B comparison (`B` / toolbar / context menu) with adaptive window sizing, Side-by-Side and Overlay Curtain Slider modes, synchronized zoom/pan & dual video playback/audio switching; removed bottom status-bar drag divider on macOS (narrowed bottom resize strip on Windows) to prevent thumbnail slider conflicts; added spring-enlarging thumbnail slider with glow and a persistent thumbnail-area mouse wheel scroll toggle; fixed macOS updater pipe deadlock/force-unwrap, Sketch unzip timeout, streaming GIF export, bounded thumbnail loader, edit double-apply, per-window video context menu, FD/window leaks, and Windows `QThread` abort crashes, 64-bit `ctypes` handles, registry loop, `_LIVE_ENGINES` leak, RAM caps, and crash logging (`SelfTest`: 287 checks).
 
 <details>
 <summary>View previous 5 releases (full history in CHANGELOG.md)</summary>
+
+#### v1.11.23
+- Replaced backgrounded `nohup ... &` (killed by `authtrampoline` teardown) with two-phase synchronous atomic swap + direct disk `Info.plist` version verification + detached user-session `Darwin.posix_spawn(POSIX_SPAWN_SETSID)` relaunch; fixed `CACHE_DIR` ordering before `LOG_DIR` (read-only `/` failure), added `EXIT trap` log chown, and added real `cwd=/` swap test in `SelfTest` (277 checks). Synced Windows to `v1.11.23`.
 
 #### v1.11.22
 - Removed native child `QVideoWidget` on Windows (fixing video/Live Photo freeze, twitching, and toolbar click loss), restored alien `QVideoSink` → `ImageCanvas` pipeline with orientation correction & 10-bit HEVC transcode fallback, fixed Windows video adaptive scaling, and hardened macOS update scripts and Xcode 27.3 / Swift 6.4 build compatibility.
@@ -286,7 +289,7 @@ python -m venv .venv
 ```sh
 python scripts/sync_readme.py
 python scripts/sync_readme.py --check
-git tag v1.11.23 && git push origin v1.11.23
+git tag v1.11.24 && git push origin v1.11.24
 ```
 
 </details>

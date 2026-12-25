@@ -143,11 +143,23 @@ def apply_windows_dwm_style(
     try:
         if hide_caption_buttons:
             user32 = ctypes.windll.user32
+            user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+            ]
+            user32.SetWindowPos.restype = ctypes.c_int
             style = user32.GetWindowLongW(hwnd, _GWL_STYLE)
             if style & _WS_SYSMENU:
                 user32.SetWindowLongW(hwnd, _GWL_STYLE, style & ~_WS_SYSMENU)
-                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, _SWP_FRAME_FLAGS)
+                user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, _SWP_FRAME_FLAGS)
         dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+        dwmapi.DwmExtendFrameIntoClientArea.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        dwmapi.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
         dark = ctypes.c_int(1)
         dwmapi.DwmSetWindowAttribute(
             hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark), ctypes.sizeof(dark)
@@ -242,13 +254,17 @@ def _notify_shell_assoc_changed() -> None:
 
 def _delete_reg_tree(root: int, subkey: str) -> None:
     try:
+        children: list[str] = []
         with winreg.OpenKey(root, subkey, 0, winreg.KEY_ALL_ACCESS) as key:
+            idx = 0
             while True:
                 try:
-                    child = winreg.EnumKey(key, 0)
-                    _delete_reg_tree(root, f"{subkey}\\{child}")
+                    children.append(winreg.EnumKey(key, idx))
+                    idx += 1
                 except OSError:
                     break
+        for child in children:
+            _delete_reg_tree(root, f"{subkey}\\{child}")
         winreg.DeleteKey(root, subkey)
     except OSError:
         pass

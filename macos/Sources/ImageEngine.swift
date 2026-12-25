@@ -265,9 +265,9 @@ enum ImageEngine {
             var docRows: [(String, String)] = [("文档格式", ext.uppercased()), ("PDF 页数", "\(doc.pageCount) 页")]
             if let p = doc.page(at: min(max(0, page), max(0, doc.pageCount - 1))) {
                 let rect = p.bounds(for: .mediaBox)
-                result.width = Int(rect.width.rounded())
-                result.height = Int(rect.height.rounded())
-                if result.width > 0 && result.height > 0 {
+                if rect.width.isFinite, rect.height.isFinite, rect.width > 0, rect.height > 0 {
+                    result.width = Int(min(65536, rect.width.rounded()))
+                    result.height = Int(min(65536, rect.height.rounded()))
                     docRows.append(("当前页尺寸", "\(result.width) × \(result.height) pt"))
                 }
             }
@@ -377,16 +377,34 @@ enum ImageEngine {
         }
         if url.pathExtension.lowercased() == "sketch" {
             let process = Process(); let pipe = Pipe(); process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-p", url.path, "previews/preview.png"]; process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
+            process.arguments = ["-p", "-P", "", url.path, "previews/preview.png"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
             if (try? process.run()) != nil {
+                let timeoutWork = DispatchWorkItem { [weak process] in
+                    guard let p = process, p.isRunning else { return }
+                    p.terminate()
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak p] in
+                        if let p, p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                    }
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15, execute: timeoutWork)
                 var data = Data()
                 while true {
                     let chunk = pipe.fileHandleForReading.readData(ofLength: 1024 * 1024)
                     if chunk.isEmpty { break }
-                    if data.count + chunk.count > 96 * 1024 * 1024 { process.terminate(); pipe.fileHandleForReading.closeFile(); process.waitUntilExit(); throw ViewerError.message("Sketch 内嵌预览过大，无法安全载入。") }
+                    if data.count + chunk.count > 96 * 1024 * 1024 {
+                        timeoutWork.cancel()
+                        process.terminate()
+                        pipe.fileHandleForReading.closeFile()
+                        process.waitUntilExit()
+                        throw ViewerError.message("Sketch 内嵌预览过大，无法安全载入。")
+                    }
                     data.append(chunk)
                 }
                 process.waitUntilExit()
+                timeoutWork.cancel()
                 if process.terminationStatus == 0, let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0, let image = CGImageSourceCreateImageAtIndex(source, 0, nil) { return image }
             }
         }

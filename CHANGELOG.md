@@ -1,5 +1,19 @@
 # WhiteSee 更新日志
 
+## v1.11.24
+- **新增 A/B 图片与视频对比模式（快捷键 `B` / 工具栏 / 缩略图右键）**：
+  - 双端支持摄影选片级 A/B 对比，提供 **方式一：左右平铺** 与 **方式二：叠放滑块（卷帘对照）**；打开及切换模式时**窗口自适应媒体比例缩放**，退出自动恢复原尺寸与位置。
+  - 支持同步缩放/平移、`A↔B` 互换、外部选片、废纸篓快速淘汰及底部缩略图选片条（`选 A / 选 B`）；任一侧为视频或实况时自动启用同步视频控制条（播控、逐帧 `[` / `]`、倍速与音轨切换：仅 A / 仅 B / 静音）。
+- **移除最底栏窗口内拖拽调高冲突**：
+  - **macOS**：移除停靠与浮层模式下的底部拖动分隔线（`barDivider(.bottom)`），底部状态栏高度改为仅在设置页滑块中调整，彻底避免遮挡缩略图滑块。
+  - **Windows**：抬升底部缩略图条底边距，并在 `WM_NCHITTEST` 中当缩略图条或对比视图可见时收窄底边缩放热区（`4 * dpr`），防止抓取滑块误触窗口缩放。
+- **缩略图滑块按住拖动微放大动画与滚轮设置**：
+  - 双端新增自定义水平缩略图滑块（按比例显示滑块宽度、轨道点击跳转、相对锚点拖动）；悬停微抬、**按住拖动平滑弹性放大至 `8.5pt/px`、水平微扩 `+6` 并带强调色微发光**，拖动期间锁定自动隐藏栏。
+  - 双端设置页新增 **「在缩略图区域使用鼠标滚轮前后滚动缩略图」** 开关（默认开启；关闭时阻止垂直滚轮穿透缩放主图）。
+- **双端稳定性与崩溃率专项修复**：
+  - **macOS**：并发排空更新器 `stdout`/`stderr` 防 64KB 管道死锁、移除远端 tag 强解包 `URL(string:)!`；`.sketch` `unzip` 增 `nullDevice`/`-P ""`/15s 超时防队列阻塞；`videoToGIF` 限边 `<= 1280` 并流式写盘防内存飙升；`ThumbnailLoader` 有界并发队列替代裸 `Task.detached`；修复导出重复应用 `edits`、多窗口视频右键错删、`FolderWatcher` FD 竞态泄漏与设置窗释放泄漏；钳制 `backingScaleFactor` 与极端视频元数据防除零/`Int` 溢出（`SelfTest` 287 项全部通过）。
+  - **Windows**：新增 `retire_qthread` 安全退场并修复 `UpdateDialog`/`ExportDialog`/`PicViewMainWindow` 的 `QThread` 销毁崩溃与 `processEvents()` 重入；接入 `crash.log`（1MB 轮转）、`faulthandler` 与全局 `excepthook`；补齐 64 位 `ctypes` `argtypes`/`restype` 与 `msg.lParam` 守卫；修复 `_delete_reg_tree` 死循环与置顶切换后热键失效；移除 `_LIVE_ENGINES` 全局图标泄漏并新增 `QMovie`/缩略图/撤销栈内存上限。
+
 ## v1.11.23
 - **彻底修复 macOS 应用内更新输入密码退出后仍为旧版的问题**：
   - 重构 [UpdateChecker.swift](macos/Sources/UpdateChecker.swift) 为两阶段更新：**阶段 1** 在退出前同步执行原子替换（`osascript` 同步调用 `/bin/sh`，移除会被 macOS `authtrampoline` 立即终止的后台 `nohup ... &`），替换后自动 `chown -R` 移交当前用户所有权（后续升级无需再输密码）；**阶段 2** 直接从磁盘读取 `Contents/Info.plist` 确认新版本已落盘后，再通过 `Darwin.posix_spawn(POSIX_SPAWN_SETSID)` 启动独立用户会话重启脚本并退出；若授权取消或替换未生效则保留缓存包并打开系统安装器，绝不误退回旧版。
