@@ -504,19 +504,15 @@ def render_arch_svg(meta: RepoMeta, dark: bool) -> str:
 
 
 def build_badges_block(meta: RepoMeta) -> str:
-    ver = meta.version
-    build = meta.build
-    v_enc = urllib.parse.quote(f"v{ver}", safe="")
-    fmt_enc = urllib.parse.quote(f"{meta.image_count}+ img · {meta.video_count} vid", safe="")
+    v_enc = urllib.parse.quote(f"v{meta.version}", safe="")
     return "\n".join(
         [
-            f'[![Version](https://img.shields.io/badge/version-{v_enc}-38BDF8?style=flat-square&labelColor=0F172A)](CHANGELOG.md)',
-            f'[![Build](https://img.shields.io/badge/build-{build}-64748B?style=flat-square&labelColor=0F172A)](macos/Info.plist)',
-            '[![Platforms](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-2563EB?style=flat-square&labelColor=0F172A)](#直接下载)',
-            f'[![Formats](https://img.shields.io/badge/formats-{fmt_enc}-0EA5E9?style=flat-square&labelColor=0F172A)](#支持格式全清单)',
-            '[![Video](https://img.shields.io/badge/4K60-D3D11%20QRhi%20Zero--Copy-10B981?style=flat-square&labelColor=0F172A)](#4k-60fps-零拷贝性能实测)',
-            f'[![Releases](https://img.shields.io/github/downloads/{REPO_SLUG}/total?label=downloads&style=flat-square&color=F59E0B&labelColor=0F172A)](https://github.com/{REPO_SLUG}/releases)',
-            '[![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square&labelColor=0F172A)](LICENSE)',
+            "<p>",
+            f'  <a href="https://github.com/{REPO_SLUG}/releases/tag/v{meta.version}"><img src="https://img.shields.io/badge/release-{v_enc}-0A84FF?style=flat-square&labelColor=18181B" alt="Release v{meta.version}" /></a>',
+            '  <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-27272A?style=flat-square&labelColor=18181B" alt="Platform" />',
+            f'  <a href="https://github.com/{REPO_SLUG}/actions"><img src="https://img.shields.io/github/actions/workflow/status/{REPO_SLUG}/release.yml?branch=main&style=flat-square&label=CI&labelColor=18181B" alt="CI Status" /></a>',
+            '  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License" /></a>',
+            "</p>",
         ]
     )
 
@@ -527,63 +523,29 @@ def build_downloads_block(meta: RepoMeta) -> str:
     base = f"https://github.com/{REPO_SLUG}/releases/download/{tag}"
     return "\n".join(
         [
-            "<table>",
-            "  <thead>",
-            "    <tr>",
-            '      <th align="left">系统平台</th>',
-            '      <th align="left">系统要求</th>',
-            f'      <th align="left">直接下载（当前最新 {tag}）</th>',
-            "    </tr>",
-            "  </thead>",
-            "  <tbody>",
-            "    <tr>",
-            "      <td><strong>Windows</strong></td>",
-            "      <td>Windows 10 / 11 (x64)</td>",
-            "      <td>",
-            f'        <a href="{base}/WhiteSee-{ver}-Windows-x64-Setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2B7DA3?style=flat-square&labelColor=0F172A&logo={WIN_LOGO_DATA_URI}" height="26" alt="Windows Setup x64"></a>&nbsp;',
-            f'        <a href="{base}/WhiteSee-{ver}-Windows-x64-Portable.zip"><img src="https://img.shields.io/badge/Portable-x64-559EC4?style=flat-square&labelColor=0F172A&logo={WIN_LOGO_DATA_URI}" height="26" alt="Windows Portable x64"></a>',
-            "      </td>",
-            "    </tr>",
-            "    <tr>",
-            "      <td><strong>macOS</strong></td>",
-            "      <td>macOS 15+ (Apple Silicon &amp; Intel)</td>",
-            "      <td>",
-            f'        <a href="{base}/WhiteSee-{ver}-macOS-Universal.dmg"><img src="https://img.shields.io/badge/DMG-Universal-111827?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS DMG"></a>&nbsp;',
-            f'        <a href="{base}/WhiteSee-{ver}-macOS-Universal.pkg"><img src="https://img.shields.io/badge/PKG-Universal-0A84FF?style=flat-square&labelColor=0F172A&logo=apple&logoColor=white" height="26" alt="macOS PKG"></a>',
-            "      </td>",
-            "    </tr>",
-            "  </tbody>",
-            "</table>",
+            "| 平台 | 安装包 | 版本与要求 |",
+            "| :--- | :--- | :--- |",
+            f"| **macOS** | [PKG]({base}/WhiteSee-{ver}-macOS-Universal.pkg) · [DMG]({base}/WhiteSee-{ver}-macOS-Universal.dmg) | macOS 15+ · Apple Silicon / Intel |",
+            f"| **Windows** | [Setup]({base}/WhiteSee-{ver}-Windows-x64-Setup.exe) · [Portable]({base}/WhiteSee-{ver}-Windows-x64-Portable.zip) | Windows 10/11 (x64) |",
+            "",
+            f"<sub>当前版本：`{tag}` · 全部版本：[GitHub Releases](https://github.com/{REPO_SLUG}/releases)</sub>",
         ]
     )
 
 
 def build_whats_new_block(meta: RepoMeta) -> str:
     latest = meta.latest
-    parts = [
-        f"### {latest.tag}（当前版本 · Build {meta.build}）",
-        "",
-        latest.body,
-    ]
-    recent = meta.releases[1:5]
-    if recent:
-        parts.extend(
-            [
-                "",
-                "<details>",
-                f"<summary>展开查看近 {len(recent)} 个版本更新记录（完整日志见 CHANGELOG.md）</summary>",
-                "",
-            ]
-        )
-        for rel in recent:
-            parts.extend([f"#### {rel.tag}", "", rel.body, ""])
-        parts.extend(
-            [
-                f"→ [查看完整更新日志 CHANGELOG.md](CHANGELOG.md) · [前往全部 Releases](https://github.com/{REPO_SLUG}/releases)",
-                "</details>",
-            ]
-        )
-    return "\n".join(parts)
+    return "\n".join(
+        [
+            "<details>",
+            f"<summary><strong>最新更新 · {latest.tag}（Build {meta.build}）</strong></summary>",
+            "",
+            latest.body,
+            "",
+            "完整记录见 [CHANGELOG.md](CHANGELOG.md)。",
+            "</details>",
+        ]
+    )
 
 
 def _fmt_exts(exts: list[str]) -> str:
@@ -670,7 +632,8 @@ def sync(root: Path, check_only: bool = False) -> list[str]:
             changed.append(rel)
             if not check_only:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8", newline="\n")
+                with path.open("w", encoding="utf-8", newline="\n") as f:
+                    f.write(content)
     return changed
 
 
