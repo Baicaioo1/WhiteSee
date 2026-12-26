@@ -61,9 +61,10 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 优化 macOS 端缩略图滑动流畅度：通过 `ThumbnailScrollController` + `ThumbnailScrollBridge` 直驱底层 `NSScrollView` 实现滚动期间零父视图重绘，离屏缩略图解码支持即时取消（`withTaskCancellationHandler`），同步读取缓存避免闪烁，移除空闲单元格阴影合成开销，并将缩略图缓存上限提升至 600 张 / 96 MB、小视频关键帧容差放宽为 `.positiveInfinity`。
-    • 新增 macOS `.pkg` 下载更新后删除提示：在「安装包已就绪」界面新增一键「删除安装包」按钮，并在升级重启或检查更新时自动检测更新缓存目录内残留的旧版/当前版本 `.pkg`，弹出删除提示卡片（支持「删除安装包」「在访达中显示」「暂保留」）。
-    • 新增 `ThumbnailLoader` 取消与残留 `.pkg` 清理提示回归自检（`SelfTest` 288 项全部通过，无新增编译警告）。
+    • 修复 macOS 双视频 A/B 对比互换（swap）引发的 AVPlayerItem 多宿主崩溃，并加固异步切槽/seek 代际校验与原子提交顺序。
+    • 双端更新器升级为失败封闭（无 SHA-256 拒绝缓存/下载/安装），支持 SHA256SUMS.txt 回退校验与 prerelease semver 比较；Windows 端启用单句柄锁写、Content-Range 起始偏移校验与 robocopy /MIR /XD .config。
+    • 优化实况/动态照片与缓存：流式提取 Motion Photo、FNV-1a 稳定缓存键、512 MB 临时缓存 LRU 淘汰、FFmpeg 进程即时取消、APNG 不缓存及 Windows 256 MB 字节预算缓存。
+    • 新增 Windows 单元测试（8/8），macOS 自检扩充至 296 项，macOS 构建支持 --dev 与双架构并行编译。
     """
 
     struct CachedPackageItem: Equatable, Identifiable {
@@ -138,7 +139,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.27"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.28"
     }
 
     func presentWindow() {

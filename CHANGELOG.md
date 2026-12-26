@@ -1,5 +1,10 @@
 # WhiteSee 更新日志
 
+## v1.11.28
+- **修复双视频 A/B 对比互换崩溃与预读取消阻塞**：`CompareModel.swap()` 基于 `asset` 重建 `AVPlayerItem` 避免 `AVPlayerItem` 多宿主异常，并补齐 `attachVideo`/`seek` 代际校验；`ViewerModel` 在预读目标匹配时保留 `prefetchTask` 并将实况检测移至原子提交前。
+- **双端更新器失败封闭与校验清单合并**：macOS 与 Windows 统一强制 SHA-256 校验（支持 `SHA256SUMS.txt` 回退）与 prerelease semver 比较；Windows 改为单句柄锁写、`Content-Range` 起始偏移校验及 `robocopy /MIR /XD .config`；双端发布流自动合并维护同一份 `SHA256SUMS.txt`。
+- **媒体缓存、进程取消与测试**：流式提取 Motion Photo、FNV-1a 稳定缓存键、512 MB 临时缓存淘汰、FFmpeg 子进程即时取消、APNG 不缓存与 Windows 256 MB 字节预算缓存；关闭 PyInstaller UPX；新增 Windows 单元测试（8/8），macOS 自检扩充至 296 项，Universal 构建改为双架构并行。
+
 ## v1.11.27
 - **优化 macOS 端缩略图滑动流畅度（单图底栏与 A/B 对比选片条共用）**：
   - [ThumbnailStripView.swift](macos/Sources/ThumbnailStripView.swift)：引入 `ThumbnailScrollController`（父视图 `@State` 持有、仅 `ThumbnailSliderBar` 订阅）与 `ThumbnailScrollBridge` 直驱底层 `NSScrollView`，消除每帧滚动触发整个 `LazyHStack` 重建与 `Array(items.enumerated())` 开销；`ThumbnailLoader` 接入 `withTaskCancellationHandler` + `CancelBox` 即时取消离屏排队解码；滚轮回调同步直驱滚动并移除滑块冗余隐式动画。

@@ -8,7 +8,7 @@
 
 <!-- AUTO:BADGES:START -->
 <p>
-  <a href="https://github.com/Baicaioo1/WhiteSee/releases/tag/v1.11.27"><img src="https://img.shields.io/badge/release-v1.11.27-0A84FF?style=flat-square&labelColor=18181B" alt="Release v1.11.27" /></a>
+  <a href="https://github.com/Baicaioo1/WhiteSee/releases/tag/v1.11.28"><img src="https://img.shields.io/badge/release-v1.11.28-0A84FF?style=flat-square&labelColor=18181B" alt="Release v1.11.28" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-27272A?style=flat-square&labelColor=18181B" alt="Platform" />
   <a href="https://github.com/Baicaioo1/WhiteSee/actions"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhiteSee/release.yml?branch=main&style=flat-square&label=CI&labelColor=18181B" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
@@ -30,10 +30,10 @@
 <!-- AUTO:DOWNLOADS:START -->
 | 平台 | 安装包 | 版本与要求 |
 | :--- | :--- | :--- |
-| **macOS** | [PKG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.27/WhiteSee-1.11.27-macOS-Universal.pkg) · [DMG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.27/WhiteSee-1.11.27-macOS-Universal.dmg) | macOS 15+ · Apple Silicon / Intel |
-| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.27/WhiteSee-1.11.27-Windows-x64-Setup.exe) · [Portable](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.27/WhiteSee-1.11.27-Windows-x64-Portable.zip) | Windows 10/11 (x64) |
+| **macOS** | [PKG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-macOS-Universal.pkg) · [DMG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-macOS-Universal.dmg) | macOS 15+ · Apple Silicon / Intel |
+| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-Windows-x64-Setup.exe) · [Portable](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-Windows-x64-Portable.zip) | Windows 10/11 (x64) |
 
-<sub>当前版本：`v1.11.27` · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhiteSee/releases)</sub>
+<sub>当前版本：`v1.11.28` · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhiteSee/releases)</sub>
 <!-- AUTO:DOWNLOADS:END -->
 
 <a id="features"></a>
@@ -49,14 +49,11 @@
 
 <!-- AUTO:WHATS_NEW:START -->
 <details>
-<summary><strong>最新更新 · v1.11.27（Build 49）</strong></summary>
+<summary><strong>最新更新 · v1.11.28（Build 50）</strong></summary>
 
-- **优化 macOS 端缩略图滑动流畅度（单图底栏与 A/B 对比选片条共用）**：
-  - [ThumbnailStripView.swift](macos/Sources/ThumbnailStripView.swift)：引入 `ThumbnailScrollController`（父视图 `@State` 持有、仅 `ThumbnailSliderBar` 订阅）与 `ThumbnailScrollBridge` 直驱底层 `NSScrollView`，消除每帧滚动触发整个 `LazyHStack` 重建与 `Array(items.enumerated())` 开销；`ThumbnailLoader` 接入 `withTaskCancellationHandler` + `CancelBox` 即时取消离屏排队解码；滚轮回调同步直驱滚动并移除滑块冗余隐式动画。
-  - [ViewerViews.swift](macos/Sources/ViewerViews.swift) 与 [ImageEngine.swift](macos/Sources/ImageEngine.swift)：`ThumbnailCell` 同步命中内存缓存避免占位闪烁并仅在选中/悬停时绘制阴影；静态初始化缩略图缓存上限至 `600` 张 / `96 MB`，小视频缩略图关键帧时间容差放宽为 `.positiveInfinity`。
-- **新增 macOS `.pkg` 下载更新后删除提示**：
-  - [UpdateChecker.swift](macos/Sources/UpdateChecker.swift)：在「安装包已就绪」（`.readyToInstall`）界面新增一键 **「删除安装包」** 按钮（删除后展示 `.packageDeleted` 提示），并在升级重启与版本检查时保留应用更新缓存目录内已过期/当前版本的 `.pkg`（自动清理 `.part` 等临时文件），于 `.whatsNew` 与 `.upToDate` 弹出 **删除提示卡片**（支持「删除安装包」「在访达中显示」「暂保留」）。
-- **回归验证与双端同步**：[SelfTest.swift](macos/Sources/SelfTest.swift) 补充 `ThumbnailLoader` 取消即时返回与残留 `.pkg` 检测/删除回归检查（总计 **288** 项通过，无新增警告）；同步 Windows 端至 `v1.11.27`。
+- **修复双视频 A/B 对比互换崩溃与预读取消阻塞**：`CompareModel.swap()` 基于 `asset` 重建 `AVPlayerItem` 避免 `AVPlayerItem` 多宿主异常，并补齐 `attachVideo`/`seek` 代际校验；`ViewerModel` 在预读目标匹配时保留 `prefetchTask` 并将实况检测移至原子提交前。
+- **双端更新器失败封闭与校验清单合并**：macOS 与 Windows 统一强制 SHA-256 校验（支持 `SHA256SUMS.txt` 回退）与 prerelease semver 比较；Windows 改为单句柄锁写、`Content-Range` 起始偏移校验及 `robocopy /MIR /XD .config`；双端发布流自动合并维护同一份 `SHA256SUMS.txt`。
+- **媒体缓存、进程取消与测试**：流式提取 Motion Photo、FNV-1a 稳定缓存键、512 MB 临时缓存淘汰、FFmpeg 子进程即时取消、APNG 不缓存与 Windows 256 MB 字节预算缓存；关闭 PyInstaller UPX；新增 Windows 单元测试（8/8），macOS 自检扩充至 296 项，Universal 构建改为双架构并行。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 </details>
@@ -145,8 +142,8 @@ cd windows && python -m venv .venv
 
 <!-- AUTO:RELEASE_CMD:START -->
 ```sh
-git tag v1.11.27
-git push origin v1.11.27
+git tag v1.11.28
+git push origin v1.11.28
 ```
 <!-- AUTO:RELEASE_CMD:END -->
 

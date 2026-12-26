@@ -238,6 +238,37 @@ jobs:
           - **全格式关联、裁剪与离线识字**：图片与视频全格式右键及「打开方式」注册，8 手柄裁剪与去透明边（`C`）、桌面贴图（`P`）、本机离线 OCR 与透明棋盘格预览。
           EOF
 
+      - name: Merge SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TMP_SUMS="$(mktemp -d)"
+          gh release download "$TAG" -p SHA256SUMS.txt -D "$TMP_SUMS" >/dev/null 2>&1 || true
+          cp -f artifacts/SHA256SUMS.txt "$TMP_SUMS/new.txt" 2>/dev/null || true
+          python3 - "$TMP_SUMS/SHA256SUMS.txt" "$TMP_SUMS/new.txt" "artifacts/SHA256SUMS.txt" << 'PYEOF'
+          import pathlib, sys
+          entries = {}
+          for p in sys.argv[1:3]:
+              fp = pathlib.Path(p)
+              if not fp.is_file():
+                  continue
+              for raw in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                  parts = raw.strip().split(None, 1)
+                  if len(parts) == 2 and len(parts[0]) == 64:
+                      name = parts[1].lstrip("*").strip()
+                      if name and name != "SHA256SUMS.txt":
+                          entries[name] = parts[0].lower()
+          if entries:
+              pathlib.Path(sys.argv[3]).write_text(
+                  "\n".join(f"{entries[k]}  {k}" for k in sorted(entries)) + "\n",
+                  encoding="utf-8",
+              )
+          PYEOF
+          rm -rf "$TMP_SUMS"
+          cat artifacts/SHA256SUMS.txt
+
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:

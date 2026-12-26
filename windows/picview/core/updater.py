@@ -34,8 +34,8 @@ MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 CURRENT_RELEASE_NOTES = (
-    "• 同步双端版本至 v1.11.27，保持版本号与更新元数据一致。\n"
-    "• macOS 端优化缩略图滑动流畅度（直驱底层 NSScrollView 零父视图重绘、离屏解码即时取消、缓存扩容至 600 张/96 MB 与去除空闲阴影），并新增 .pkg 下载更新后的一键删除提示卡片。"
+    "• 同步双端版本至 v1.11.28，统一加固更新器与发布校验清单。\n"
+    "• 修复 macOS 双视频 A/B 对比互换崩溃与预读取消阻塞；双端更新器改为失败封闭 SHA-256 校验并支持 prerelease semver；优化流式 Motion Photo、512 MB 缓存淘汰、FFmpeg 即时取消与 Windows 256 MB 图像缓存。"
 )
 
 
