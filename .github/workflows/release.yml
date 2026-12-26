@@ -5,13 +5,23 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.11.28) for manual Windows publish'
+        required: false
+        default: ''
+      build_macos:
+        description: 'Also attempt cloud macOS build'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build-macos:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos == true
     name: Build macOS Universal (.dmg / .pkg)
     runs-on: macos-26
     env:
@@ -156,7 +166,7 @@ jobs:
     permissions:
       contents: write
     needs: [build-windows]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.build-windows.result == 'success'
+    if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -169,10 +179,12 @@ jobs:
           path: artifacts
 
       - name: Generate release notes with download badges
+        id: meta
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           BASE="https://github.com/Baicaioo1/WhiteSee/releases/download/${TAG}"
           WIN_LOGO='data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0wIDMuNDQ5TDkuNzUgMi4xdjkuNDUxSDBtMTAuOTQ5LTkuNjAyTDI0IDB2MTEuNEgxMC45NDlNMCAxMi42aDkuNzV2OS40NTFMMCAyMC42OTlNMTAuOTQ5IDEyLjZIMjRWMjRsLTEyLjktMS44MDEiLz48L3N2Zz4='
           export TAG
@@ -243,7 +255,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ steps.meta.outputs.tag }}"
           TMP_SUMS="$(mktemp -d)"
           gh release download "$TAG" -p SHA256SUMS.txt -D "$TMP_SUMS" >/dev/null 2>&1 || true
           cp -f artifacts/SHA256SUMS.txt "$TMP_SUMS/new.txt" 2>/dev/null || true
@@ -272,6 +284,7 @@ jobs:
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: WhiteSee ${{ github.ref_name }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: WhiteSee ${{ steps.meta.outputs.tag }}
           files: artifacts/*
           body_path: release_body.md

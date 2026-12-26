@@ -134,7 +134,6 @@ def _install_pyside6_stubs() -> None:
 _install_pyside6_stubs()
 
 from picview.core import folder_scanner, image_loader, media_engine, updater  # noqa: E402
-from PySide6.QtGui import QImage  # noqa: E402
 
 
 class TestFolderScanner(unittest.TestCase):
@@ -295,14 +294,24 @@ class TestMediaEngine(unittest.TestCase):
 
 class TestImageLoaderCache(unittest.TestCase):
     def test_byte_budget_and_stat_invalidation(self) -> None:
+        class _FakeImage:
+            def __init__(self, byte_size: int) -> None:
+                self._bytes = byte_size
+
+            def isNull(self) -> bool:
+                return False
+
+            def sizeInBytes(self) -> int:
+                return self._bytes
+
         mgr = image_loader.ImageCacheManager(max_full_items=10, max_full_bytes=16 * 1024 * 1024)
         with tempfile.TemporaryDirectory() as tmp:
             p1 = Path(tmp) / "a.png"
             p2 = Path(tmp) / "b.png"
             p1.write_bytes(b"1" * 10)
             p2.write_bytes(b"2" * 10)
-            img1 = image_loader.LoadedImage(str(p1), QImage(10 * 1024 * 1024), 100, 100, "PNG")
-            img2 = image_loader.LoadedImage(str(p2), QImage(10 * 1024 * 1024), 100, 100, "PNG")
+            img1 = image_loader.LoadedImage(str(p1), _FakeImage(10 * 1024 * 1024), 100, 100, "PNG")
+            img2 = image_loader.LoadedImage(str(p2), _FakeImage(10 * 1024 * 1024), 100, 100, "PNG")
             mgr.put_cached(str(p1), img1)
             self.assertIsNotNone(mgr.get_cached(str(p1)))
             mgr.put_cached(str(p2), img2)
