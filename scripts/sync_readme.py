@@ -158,6 +158,26 @@ def load_repo_meta(root: Path) -> RepoMeta:
         raise ValueError(f"Version mismatch: windows={win_ver}, macos={mac_ver}")
 
     releases = _parse_changelog(root / "CHANGELOG.md")
+    if releases:
+        latest_ver = releases[0].tag.lstrip("vV")
+        if latest_ver != win_ver:
+            raise ValueError(f"Version mismatch: __init__.py={win_ver}, CHANGELOG.md={latest_ver}")
+
+    ver_info_path = root / "windows" / "version_info.txt"
+    if ver_info_path.exists():
+        vi_text = ver_info_path.read_text(encoding="utf-8")
+        for key in ("FileVersion", "ProductVersion"):
+            vm = re.search(rf"StringStruct\('{key}',\s*'([^']+)'\)", vi_text)
+            if not vm or vm.group(1).strip() != win_ver:
+                raise ValueError(f"Version mismatch: __init__.py={win_ver}, version_info.txt {key}={vm.group(1) if vm else 'missing'}")
+
+    iss_path = root / "windows" / "packaging" / "WhiteSee.iss"
+    if iss_path.exists():
+        iss_text = iss_path.read_text(encoding="utf-8")
+        im = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_text)
+        if not im or im.group(1).strip() != win_ver:
+            raise ValueError(f"Version mismatch: __init__.py={win_ver}, WhiteSee.iss={im.group(1) if im else 'missing'}")
+
     exts = _parse_extensions(root / "windows" / "picview" / "core" / "folder_scanner.py")
     return RepoMeta(
         version=win_ver,

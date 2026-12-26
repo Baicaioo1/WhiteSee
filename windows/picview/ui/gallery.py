@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
@@ -41,6 +42,8 @@ class GalleryView(QWidget):
         self._all_paths: list[str] = []
         self._visible_paths: list[str] = []
         self._path_to_row: dict[str, int] = {}
+        self._loaded_icon_rows: OrderedDict[int, None] = OrderedDict()
+        self._placeholder_icon: QIcon | None = None
         self._thumb_size = max(110, min(320, thumb_size))
         self._descending = False
 
@@ -227,6 +230,8 @@ class GalleryView(QWidget):
 
     def _on_size_changed(self, value: int) -> None:
         self._thumb_size = value
+        self._placeholder_icon = None
+        self._loaded_icon_rows.clear()
         self._update_grid_metrics()
         self.thumb_size_changed.emit(value)
         self._request_visible_thumbs()
@@ -286,7 +291,9 @@ class GalleryView(QWidget):
             self._visible_paths = list(self._all_paths)
 
         self._path_to_row.clear()
+        self._loaded_icon_rows.clear()
         placeholder = self._make_placeholder()
+        self._placeholder_icon = placeholder
         sel_norm = os.path.normcase(os.path.normpath(select_path)) if select_path else None
         sel_row = -1
 
@@ -314,6 +321,19 @@ class GalleryView(QWidget):
 
         self._request_visible_thumbs()
 
+    def _set_row_icon_bounded(self, row: int, pix: QPixmap) -> None:
+        item = self.grid.item(row)
+        if not item:
+            return
+        item.setIcon(self._format_thumb(pix))
+        self._loaded_icon_rows[row] = None
+        self._loaded_icon_rows.move_to_end(row)
+        if len(self._loaded_icon_rows) > 300:
+            evict_row, _ = self._loaded_icon_rows.popitem(last=False)
+            evict_item = self.grid.item(evict_row)
+            if evict_item is not None and self._placeholder_icon is not None:
+                evict_item.setIcon(self._placeholder_icon)
+
     def _request_visible_thumbs(self) -> None:
         if not self.isVisible() or not self._visible_paths:
             return
@@ -329,16 +349,12 @@ class GalleryView(QWidget):
             p = self._visible_paths[i]
             pix = self._cache.request_thumbnail(p, size=260)
             if pix is not None:
-                item = self.grid.item(i)
-                if item:
-                    item.setIcon(self._format_thumb(pix))
+                self._set_row_icon_bounded(i, pix)
 
     def _on_thumb_ready(self, path: str, pix: QPixmap) -> None:
         row = self._path_to_row.get(os.path.normcase(os.path.normpath(path)))
         if row is not None and 0 <= row < self.grid.count():
-            item = self.grid.item(row)
-            if item:
-                item.setIcon(self._format_thumb(pix))
+            self._set_row_icon_bounded(row, pix)
 
     def _on_item_activated(self, item: QListWidgetItem) -> None:
         path = item.data(Qt.ItemDataRole.UserRole)

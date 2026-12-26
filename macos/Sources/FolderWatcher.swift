@@ -53,6 +53,11 @@ final class FolderWatcher: @unchecked Sendable {
                     let cancelled = (self.generation != expectedGen)
                     self.lock.unlock()
                     if cancelled { return }
+                    let name = child.lastPathComponent.lowercased()
+                    if name == "node_modules" || name == "__pycache__" || name == ".git" {
+                        enumerator.skipDescendants()
+                        continue
+                    }
                     if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                         directories.append(child)
                     }

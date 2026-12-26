@@ -16,7 +16,7 @@ version = info['CFBundleShortVersionString']
 assert info['CFBundleIdentifier'] == 'local.baicai.yinglan'
 output = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else project / 'dist'
 output.mkdir(parents=True, exist_ok=True)
-stem = 'WhiteSee-' + version + '-Mac通用版-内部测试'
+stem = 'WhiteSee-' + version + '-macOS-Universal'
 pkg = output / (stem + '.pkg')
 dmg = output / (stem + '.dmg')
 if pkg.exists() or dmg.exists():
@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix='yinglan-release-', dir=project / 'build
     image_root.mkdir()
     shutil.copy2(pkg, image_root / pkg.name)
     (image_root / '安装与授权说明.txt').write_text(readme, encoding='utf-8')
-    run('/usr/bin/hdiutil', 'create', '-volname', 'WhiteSee ' + version + ' 内部测试', '-srcfolder', image_root, '-fs', 'HFS+', '-format', 'UDZO', dmg)
+    run('/usr/bin/hdiutil', 'create', '-volname', 'WhiteSee ' + version + ' 内部测试', '-srcfolder', image_root, '-fs', 'HFS+', '-format', 'UDZO', '-imagekey', 'zlib-level=1', dmg)
 
 checksums = '\n'.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name for path in [dmg, pkg]) + '\n'
 (output / 'SHA256SUMS.txt').write_text(checksums, encoding='utf-8')

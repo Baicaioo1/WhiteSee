@@ -68,6 +68,38 @@ def _format_duration_text(ms: int) -> str:
     return f"{m:02d}:{s:05.2f}"
 
 
+def _prune_temp_cache(cache_dir: Path, max_bytes: int = 512 * 1024 * 1024) -> None:
+    """Evict oldest cached artifacts so temp dirs stay bounded below `max_bytes`."""
+    try:
+        entries: list[tuple[float, int, Path]] = []
+        total = 0
+        for p in cache_dir.iterdir():
+            if not p.is_file() or p.name.endswith((".tmp", ".tmp.mp4")):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            total += st.st_size
+            entries.append((st.st_mtime, st.st_size, p))
+        if total <= max_bytes:
+            return
+        entries.sort(key=lambda item: item[0])
+        for _mtime, sz, p in entries:
+            if total <= max_bytes:
+                break
+            try:
+                p.unlink(missing_ok=True)
+                total -= sz
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+_MP4_SIGNATURES = (b"ftypmp42", b"ftypisom", b"ftypmp41", b"ftypqt  ", b"ftypM4V ")
+
+
 def find_live_photo_video(image_path: str) -> str | None:
     """Detect companion video for Apple Live Photos (<stem>.mov) or Android/Pixel Motion Photos."""
     if not image_path or not os.path.exists(image_path):
@@ -77,7 +109,11 @@ def find_live_photo_video(image_path: str) -> str | None:
     if ext not in LIVE_STILL_EXTENSIONS:
         return None
 
-    # 1. Apple Live Photo pair: same directory, same case-insensitive stem + .mov
+    # 1. Apple Live Photo pair: direct sibling probe first before falling back to directory scan
+    for mov_ext in (".mov", ".MOV"):
+        cand = p.with_suffix(mov_ext)
+        if cand.is_file():
+            return os.path.normpath(str(cand))
     stem_low = p.stem.lower()
     try:
         with os.scandir(p.parent) as it:
@@ -90,44 +126,79 @@ def find_live_photo_video(image_path: str) -> str | None:
     except OSError:
         pass
 
-    # 2. Android / Google Motion Photo: embedded MP4 appended after JPEG EOI
+    # 2. Android / Google Motion Photo: bounded streaming extraction after JPEG EOI
     if ext in (".jpg", ".jpeg"):
         try:
-            fsize = os.path.getsize(image_path)
+            st = os.stat(image_path)
+            fsize = st.st_size
             if fsize < 8192 or fsize > 48 * 1024 * 1024:
                 return None
 
             cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeMotion"
             cache_dir.mkdir(parents=True, exist_ok=True)
-            st = os.stat(image_path)
-            digest = hashlib.sha1(f"{os.path.normpath(image_path)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:14]
+            digest = hashlib.sha1(f"{os.path.normpath(image_path)}|{fsize}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
             cached_mp4 = cache_dir / f"{digest}.mp4"
             if cached_mp4.exists() and cached_mp4.stat().st_size > 4096:
                 return str(cached_mp4)
 
-            data = p.read_bytes()
             mp4_start = -1
-            m = _MICRO_VIDEO_RE.search(data[:512_000])
-            if m:
-                offset = int(m.group(1))
-                cand = fsize - offset
-                if 4096 < cand < fsize - 16 and data[cand + 4 : cand + 8] == b"ftyp":
-                    mp4_start = cand
+            with open(image_path, "rb") as fp:
+                head = fp.read(512_000)
+                m = _MICRO_VIDEO_RE.search(head)
+                if m:
+                    offset = int(m.group(1))
+                    cand = fsize - offset
+                    if 4096 < cand < fsize - 16:
+                        fp.seek(cand + 4)
+                        if fp.read(4) == b"ftyp":
+                            mp4_start = cand
 
-            if mp4_start < 0:
-                eoi = data.find(b"\xff\xd9")
-                if eoi >= 0:
-                    for sig in (b"ftypmp42", b"ftypisom", b"ftypmp41", b"ftypqt  ", b"ftypM4V "):
-                        pos = data.find(sig, eoi)
-                        if pos >= 4:
-                            box_sz = int.from_bytes(data[pos - 4 : pos], "big")
-                            if 8 <= box_sz <= 64:
-                                mp4_start = pos - 4
-                                break
+                if mp4_start < 0:
+                    fp.seek(0)
+                    pos = 0
+                    seen_eoi = False
+                    tail = b""
+                    chunk_sz = 4 * 1024 * 1024
+                    while pos < fsize:
+                        chunk = fp.read(chunk_sz)
+                        if not chunk:
+                            break
+                        buf = tail + chunk
+                        buf_start = pos - len(tail)
+                        search_from = 0
+                        if not seen_eoi:
+                            eoi = buf.find(b"\xff\xd9")
+                            if eoi >= 0:
+                                seen_eoi = True
+                                search_from = eoi + 2
+                        if seen_eoi and search_from < len(buf):
+                            for sig in _MP4_SIGNATURES:
+                                hit = buf.find(sig, search_from)
+                                if hit >= 4:
+                                    box_sz = int.from_bytes(buf[hit - 4 : hit], "big")
+                                    if 8 <= box_sz <= 64:
+                                        mp4_start = buf_start + hit - 4
+                                        break
+                        if mp4_start >= 0:
+                            break
+                        pos += len(chunk)
+                        tail = buf[-16:] if len(buf) > 16 else buf
 
-            if mp4_start > 0 and fsize - mp4_start > 4096:
-                cached_mp4.write_bytes(data[mp4_start:])
-                return str(cached_mp4)
+                if mp4_start > 0 and fsize - mp4_start > 4096:
+                    tmp = cache_dir / f"{digest}.{threading.get_ident()}.tmp"
+                    try:
+                        fp.seek(mp4_start)
+                        with open(tmp, "wb") as out:
+                            while True:
+                                slice_buf = fp.read(1024 * 1024)
+                                if not slice_buf:
+                                    break
+                                out.write(slice_buf)
+                        os.replace(tmp, cached_mp4)
+                        _prune_temp_cache(cache_dir)
+                        return str(cached_mp4)
+                    except OSError:
+                        tmp.unlink(missing_ok=True)
         except Exception:
             pass
     return None
@@ -402,7 +473,7 @@ class VideoScrubEngine(QObject):
         self._alive = True
         self._container_idle = threading.Event()
         self._container_idle.set()
-        self._filmstrip_thread: threading.Thread | None = None
+        self._filmstrip_threads: list[threading.Thread] = []
         self._worker = threading.Thread(target=self._preview_loop, name="WhiteSeeScrubWorker", daemon=True)
         self._worker.start()
 
@@ -427,7 +498,9 @@ class VideoScrubEngine(QObject):
                 name=f"WhiteSeeFilmstrip-{gen}",
                 daemon=True,
             )
-            self._filmstrip_thread = t
+            with self._lock:
+                self._filmstrip_threads = [th for th in self._filmstrip_threads if th.is_alive()]
+                self._filmstrip_threads.append(t)
             t.start()
         return gen
 
@@ -466,9 +539,12 @@ class VideoScrubEngine(QObject):
             self._target = None
             self._cond.notify_all()
         self._worker.join(timeout=0.35)
-        ft = self._filmstrip_thread
-        if ft is not None and ft.is_alive():
-            ft.join(timeout=0.25)
+        with self._lock:
+            threads = list(self._filmstrip_threads)
+            self._filmstrip_threads.clear()
+        for ft in threads:
+            if ft.is_alive():
+                ft.join(timeout=0.35)
 
     def _run_filmstrip(self, gen: int, path: str, duration_ms: int) -> None:
         # Yield briefly so initial QMediaPlayer buffering & UI presentation start smoothly without CPU/GIL contention
@@ -1009,6 +1085,7 @@ def prepare_compatible_playback_mp4(path: str, force_transcode: bool = False) ->
                         return None
 
                 os.replace(tmp_mp4, target_mp4)
+                _prune_temp_cache(cache_dir)
                 return os.path.normpath(str(target_mp4))
             except Exception:
                 tmp_mp4.unlink(missing_ok=True)

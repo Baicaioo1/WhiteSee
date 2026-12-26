@@ -159,6 +159,8 @@ final class CompareModel: ObservableObject {
     nonisolated(unsafe) private var endObserverB: NSObjectProtocol?
     private var taskA: Task<Void, Never>?
     private var taskB: Task<Void, Never>?
+    private var attachTaskA: Task<Void, Never>?
+    private var attachTaskB: Task<Void, Never>?
     private var genA = UUID()
     private var genB = UUID()
     private var sessionID = UUID()
@@ -255,6 +257,8 @@ final class CompareModel: ObservableObject {
         sessionID = UUID()
         taskA?.cancel(); taskA = nil
         taskB?.cancel(); taskB = nil
+        attachTaskA?.cancel(); attachTaskA = nil
+        attachTaskB?.cancel(); attachTaskB = nil
         genA = UUID(); genB = UUID()
         teardownPlayersOnly()
         slotA = CompareMediaState()
@@ -346,19 +350,35 @@ final class CompareModel: ObservableObject {
     func swap() {
         let oldA = slotA
         let oldB = slotB
+        taskA?.cancel(); taskA = nil
+        taskB?.cancel(); taskB = nil
+        attachTaskA?.cancel(); attachTaskA = nil
+        attachTaskB?.cancel(); attachTaskB = nil
+        genA = UUID(); genB = UUID()
         slotA = oldB
         slotB = oldA
         let zA = zoomA; zoomA = zoomB; zoomB = zA
         let pA = panA; panA = panB; panB = pA
-        let itemA = playerA.currentItem
-        let itemB = playerB.currentItem
+        // AVPlayerItem stays permanently bound to its first AVPlayer; clone items from the loaded AVAsset on swap.
+        let assetA = playerA.currentItem?.asset
+        let assetB = playerB.currentItem?.asset
         let wasPlaying = isPlaying
         let t = currentTime
         playerA.pause(); playerB.pause()
-        playerA.replaceCurrentItem(with: itemB)
-        playerB.replaceCurrentItem(with: itemA)
+        playerA.replaceCurrentItem(with: assetB.map { AVPlayerItem(asset: $0) })
+        playerB.replaceCurrentItem(with: assetA.map { AVPlayerItem(asset: $0) })
         rebindEndObservers()
         applyAudioSource()
+        if oldB.loading, let u = oldB.url {
+            loadSlot(.a, url: u, autoAdapt: false)
+        } else if slotA.showingVideo, playerA.currentItem == nil, let u = slotA.liveActive ? slotA.liveVideoURL : slotA.url {
+            attachVideo(slot: .a, url: u)
+        }
+        if oldA.loading, let u = oldA.url {
+            loadSlot(.b, url: u, autoAdapt: false)
+        } else if slotB.showingVideo, playerB.currentItem == nil, let u = slotB.liveActive ? slotB.liveVideoURL : slotB.url {
+            attachVideo(slot: .b, url: u)
+        }
         if hasAnyVideo {
             seek(to: t, resumePlaying: wasPlaying)
         }
@@ -398,6 +418,8 @@ final class CompareModel: ObservableObject {
         if state.liveActive {
             attachVideo(slot: slot, url: liveURL)
         } else {
+            if slot == .a { genA = UUID(); attachTaskA?.cancel(); attachTaskA = nil }
+            else { genB = UUID(); attachTaskB?.cancel(); attachTaskB = nil }
             let player = slot == .a ? playerA : playerB
             player.pause(); player.replaceCurrentItem(with: nil)
             if slot == .a, let obs = endObserverA { NotificationCenter.default.removeObserver(obs); endObserverA = nil }
@@ -412,12 +434,14 @@ final class CompareModel: ObservableObject {
         if slot == .a {
             genA = token
             taskA?.cancel()
+            attachTaskA?.cancel(); attachTaskA = nil
             playerA.pause(); playerA.replaceCurrentItem(with: nil)
             if let obs = endObserverA { NotificationCenter.default.removeObserver(obs); endObserverA = nil }
             slotA = CompareMediaState(url: url, loading: true)
         } else {
             genB = token
             taskB?.cancel()
+            attachTaskB?.cancel(); attachTaskB = nil
             playerB.pause(); playerB.replaceCurrentItem(with: nil)
             if let obs = endObserverB { NotificationCenter.default.removeObserver(obs); endObserverB = nil }
             slotB = CompareMediaState(url: url, loading: true)
@@ -493,7 +517,9 @@ final class CompareModel: ObservableObject {
 
     private func attachVideo(slot: CompareSlot, url: URL) {
         let token = slot == .a ? genA : genB
-        Task { [weak self] in
+        let activeSession = sessionID
+        if slot == .a { attachTaskA?.cancel() } else { attachTaskB?.cancel() }
+        let task = Task { [weak self] in
             guard let self else { return }
             let ext = url.pathExtension.lowercased()
             let playable: URL
@@ -504,16 +530,16 @@ final class CompareModel: ObservableObject {
                 do {
                     playable = try await VideoCompatibilityBridge.shared.preparePlayableURL(for: url)
                 } catch {
-                    guard (slot == .a ? self.genA : self.genB) == token else { return }
+                    guard !Task.isCancelled, self.sessionID == activeSession, (slot == .a ? self.genA : self.genB) == token else { return }
                     self.compatibilityNotice = error.localizedDescription
                     return
                 }
-                guard (slot == .a ? self.genA : self.genB) == token else { return }
+                guard !Task.isCancelled, self.sessionID == activeSession, (slot == .a ? self.genA : self.genB) == token else { return }
                 self.compatibilityNotice = nil
             }
 
             let meta = await VideoPlaybackController.probeMetadata(url: playable)
-            guard !Task.isCancelled, (slot == .a ? self.genA : self.genB) == token else { return }
+            guard !Task.isCancelled, self.sessionID == activeSession, (slot == .a ? self.genA : self.genB) == token else { return }
             var st = slot == .a ? self.slotA : self.slotB
             if meta.duration.isFinite && meta.duration > 0 { st.duration = min(86_400 * 30, meta.duration) }
             if meta.fps.isFinite && meta.fps > 0 { st.fps = min(1000, meta.fps) }
@@ -529,11 +555,13 @@ final class CompareModel: ObservableObject {
             if self.currentTime > 0 {
                 let target = min(max(0, self.currentTime), max(0, st.duration - 0.05))
                 await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                guard !Task.isCancelled, self.sessionID == activeSession, (slot == .a ? self.genA : self.genB) == token else { return }
             }
             if self.isPlaying {
                 player.rate = self.rate
             }
         }
+        if slot == .a { attachTaskA = task } else { attachTaskB = task }
     }
 
     private func rebindEndObservers() {
@@ -621,20 +649,23 @@ final class CompareModel: ObservableObject {
         currentTime = target
         let shouldPlay = resumePlaying ?? isPlaying
         isPlaying = shouldPlay
+        let activeSession = sessionID
         if slotA.showingVideo {
+            let tokA = genA
             let tA = CMTime(seconds: min(target, max(0, slotA.duration - 0.03)), preferredTimescale: 600)
             playerA.seek(to: tA, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isPlaying, self.slotA.showingVideo else { return }
+                    guard let self, self.sessionID == activeSession, self.genA == tokA, self.isPlaying, self.slotA.showingVideo else { return }
                     self.playerA.rate = self.rate
                 }
             }
         }
         if slotB.showingVideo {
+            let tokB = genB
             let tB = CMTime(seconds: min(target, max(0, slotB.duration - 0.03)), preferredTimescale: 600)
             playerB.seek(to: tB, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isPlaying, self.slotB.showingVideo else { return }
+                    guard let self, self.sessionID == activeSession, self.genB == tokB, self.isPlaying, self.slotB.showingVideo else { return }
                     self.playerB.rate = self.rate
                 }
             }

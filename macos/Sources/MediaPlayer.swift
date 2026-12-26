@@ -7,14 +7,23 @@ import SwiftUI
 
 enum LivePhotoDetector {
     private static let microVideoRegex = try? NSRegularExpression(pattern: #"MicroVideoOffset\s*[=>]\s*"?(\d+)"?"#)
+    private static let mp4Signatures: [Data] = ["ftypmp42", "ftypisom", "ftypmp41", "ftypqt  ", "ftypM4V "].map { Data($0.utf8) }
 
     static func companionVideo(for imageURL: URL) -> URL? {
         let ext = imageURL.pathExtension.lowercased()
         guard ["heic", "heif", "jpg", "jpeg"].contains(ext) else { return nil }
 
-        // 1. Apple Live Photo pair: same directory, same case-insensitive stem + .mov
+        // 1. Apple Live Photo pair: direct sibling probe first before falling back to directory scan
+        let baseURL = imageURL.deletingPathExtension()
+        for movExt in ["mov", "MOV"] {
+            let candidate = baseURL.appendingPathExtension(movExt)
+            if FileManager.default.fileExists(atPath: candidate.path),
+               ((try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true) {
+                return candidate
+            }
+        }
         let folder = imageURL.deletingLastPathComponent()
-        let targetStem = imageURL.deletingPathExtension().lastPathComponent.lowercased()
+        let targetStem = baseURL.lastPathComponent.lowercased()
         if let children = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
             if let match = children.first(where: {
                 $0.pathExtension.lowercased() == "mov"
@@ -25,58 +34,96 @@ enum LivePhotoDetector {
             }
         }
 
-        // 2. Android / Google Motion Photo embedded MP4 after JPEG EOI
+        // 2. Android / Google Motion Photo embedded MP4 after JPEG EOI (bounded streaming scan)
         guard ext == "jpg" || ext == "jpeg" else { return nil }
         guard let values = try? imageURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
               let size = values.fileSize, size > 8192, size <= 48 * 1024 * 1024 else { return nil }
 
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("WhiteSeeMotion", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let key = "\(imageURL.path)|\(size)|\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-        let safeName = String(key.hashValue.magnitude) + ".mp4"
+        let safeName = VideoCompatibilityBridge.stableKey(for: imageURL) + ".mp4"
         let cached = cacheDir.appendingPathComponent(safeName)
         if let cachedSize = (try? cached.resourceValues(forKeys: [.fileSizeKey]).fileSize), cachedSize > 4096 {
             return cached
         }
 
-        guard let data = try? Data(contentsOf: imageURL) else { return nil }
-        var mp4Start: Int?
+        guard let fh = try? FileHandle(forReadingFrom: imageURL) else { return nil }
+        defer { try? fh.close() }
+        var mp4Start: Int64?
 
-        let headLen = min(data.count, 512_000)
-        if let headStr = String(data: data.prefix(headLen), encoding: .utf8),
+        let headLen = min(size, 512_000)
+        if let headData = try? fh.read(upToCount: headLen),
+           let headStr = String(data: headData, encoding: .utf8),
            let match = microVideoRegex?.firstMatch(in: headStr, range: NSRange(location: 0, length: headStr.utf16.count)),
            let range = Range(match.range(at: 1), in: headStr),
-           let offset = Int(headStr[range]) {
-            let cand = data.count - offset
-            if cand > 4096, cand + 8 < data.count, data.subdata(in: (cand + 4)..<(cand + 8)) == Data("ftyp".utf8) {
-                mp4Start = cand
-            }
-        }
-
-        if mp4Start == nil, let eoi = data.range(of: Data([0xFF, 0xD9])) {
-            for sig in ["ftypmp42", "ftypisom", "ftypmp41", "ftypqt  ", "ftypM4V "] {
-                if let range = data.range(of: Data(sig.utf8), in: eoi.upperBound..<data.count), range.lowerBound >= 4 {
-                    let b0 = range.lowerBound - 4
-                    if b0 >= 0 && b0 + 4 <= data.count {
-                        let boxSize = (UInt32(data[b0]) << 24)
-                            | (UInt32(data[b0 + 1]) << 16)
-                            | (UInt32(data[b0 + 2]) << 8)
-                            | UInt32(data[b0 + 3])
-                        if boxSize >= 8 && boxSize <= 64 {
-                            mp4Start = b0
-                            break
-                        }
-                    }
+           let offset = Int64(headStr[range]) {
+            let cand = Int64(size) - offset
+            if cand > 4096, cand + 8 < Int64(size) {
+                try? fh.seek(toOffset: UInt64(cand + 4))
+                if let tag = try? fh.read(upToCount: 4), tag == Data("ftyp".utf8) {
+                    mp4Start = cand
                 }
             }
         }
 
-        if let start = mp4Start, start >= 0, data.count - start > 4096 {
-            let slice = data.subdata(in: start..<data.count)
-            try? slice.write(to: cached, options: .atomic)
-            return cached
+        if mp4Start == nil {
+            let chunkSize = 4 * 1024 * 1024
+            let overlap = 16
+            var pos: Int64 = 0
+            var seenEOI = false
+            var tail = Data()
+            try? fh.seek(toOffset: 0)
+            while pos < Int64(size) {
+                guard let chunk = try? fh.read(upToCount: chunkSize), !chunk.isEmpty else { break }
+                let buf = tail.isEmpty ? chunk : (tail + chunk)
+                let bufStart = pos - Int64(tail.count)
+                var searchFrom = buf.startIndex
+                if !seenEOI {
+                    if let eoi = buf.range(of: Data([0xFF, 0xD9])) {
+                        seenEOI = true
+                        searchFrom = eoi.upperBound
+                    }
+                }
+                if seenEOI && searchFrom < buf.endIndex {
+                    for sig in mp4Signatures {
+                        if let r = buf.range(of: sig, in: searchFrom..<buf.endIndex), r.lowerBound >= 4 {
+                            let b0 = r.lowerBound - 4
+                            let boxSize = (UInt32(buf[b0]) << 24)
+                                | (UInt32(buf[b0 + 1]) << 16)
+                                | (UInt32(buf[b0 + 2]) << 8)
+                                | UInt32(buf[b0 + 3])
+                            if boxSize >= 8 && boxSize <= 64 {
+                                mp4Start = bufStart + Int64(b0)
+                                break
+                            }
+                        }
+                    }
+                }
+                if mp4Start != nil { break }
+                pos += Int64(chunk.count)
+                if buf.count > overlap { tail = Data(buf.suffix(overlap)) } else { tail = buf }
+            }
         }
-        return nil
+
+        guard let start = mp4Start, start >= 0, Int64(size) - start > 4096 else { return nil }
+        let tmp = cacheDir.appendingPathComponent("\(safeName).\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard FileManager.default.createFile(atPath: tmp.path, contents: nil),
+              let out = try? FileHandle(forWritingTo: tmp) else { return nil }
+        do {
+            try fh.seek(toOffset: UInt64(start))
+            while let slice = try fh.read(upToCount: 1024 * 1024), !slice.isEmpty {
+                try out.write(contentsOf: slice)
+            }
+            try out.close()
+            try? FileManager.default.removeItem(at: cached)
+            try FileManager.default.moveItem(at: tmp, to: cached)
+            VideoCompatibilityBridge.pruneTempCache(at: cacheDir)
+            return cached
+        } catch {
+            try? out.close()
+            return nil
+        }
     }
 }
 
@@ -131,7 +178,6 @@ struct VideoMetadataInfo: Sendable {
 
     func detailSections(for url: URL) -> ([DetailSection], [(String, String)]) {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
-        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let bytes = Int64(values?.fileSize ?? Int(fileSizeBytes))
 
         var basicRows: [(String, String)] = [
@@ -140,8 +186,8 @@ struct VideoMetadataInfo: Sendable {
             ("容器格式", container.isEmpty ? Self.containerLabel(for: url) : container),
             ("大小", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
         ]
-        if let date = values?.creationDate { basicRows.append(("创建时间", formatter.string(from: date))) }
-        if let date = values?.contentModificationDate { basicRows.append(("修改时间", formatter.string(from: date))) }
+        if let date = values?.creationDate { basicRows.append(("创建时间", ImageEngine.formatTimestamp(date))) }
+        if let date = values?.contentModificationDate { basicRows.append(("修改时间", ImageEngine.formatTimestamp(date))) }
 
         var videoRows: [(String, String)] = []
         if width > 0 && height > 0 {
@@ -375,8 +421,71 @@ struct VideoMetadataInfo: Sendable {
 actor VideoCompatibilityBridge {
     static let shared = VideoCompatibilityBridge()
 
+    private final class ProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+
+        func launch(_ p: Process) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { return false }
+            do {
+                try p.run()
+            } catch {
+                return false
+            }
+            process = p
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let p = process
+            lock.unlock()
+            guard let p, p.isRunning else { return }
+            p.terminate()
+            let pid = p.processIdentifier
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak p] in
+                if let p, p.isRunning { kill(pid, SIGKILL) }
+            }
+        }
+    }
+
+    private struct ActiveEntry {
+        let id: UUID
+        let task: Task<URL, Error>
+        var waiters: Set<UUID>
+    }
+
     private var cachedPlayable: [String: URL] = [:]
-    private var activeTasks: [String: Task<URL, Error>] = [:]
+    private var activeEntries: [String: ActiveEntry] = [:]
+
+    nonisolated static func pruneTempCache(at dir: URL, maxBytes: Int64 = 512 * 1024 * 1024) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var entries: [(url: URL, size: Int64, mtime: Date)] = []
+        var total: Int64 = 0
+        for u in urls where !u.lastPathComponent.hasSuffix(".tmp") && !u.lastPathComponent.hasSuffix(".tmp.mp4") {
+            guard let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+                  vals.isRegularFile == true else { continue }
+            let sz = Int64(vals.fileSize ?? 0)
+            total += sz
+            entries.append((u, sz, vals.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxBytes else { return }
+        entries.sort { $0.mtime < $1.mtime }
+        for item in entries {
+            guard total > maxBytes else { break }
+            try? fm.removeItem(at: item.url)
+            total -= item.size
+        }
+    }
 
     nonisolated static func findExecutable(_ name: String) -> URL? {
         var candidates: [String] = []
@@ -400,7 +509,7 @@ actor VideoCompatibilityBridge {
         return nil
     }
 
-    private nonisolated static func stableKey(for url: URL) -> String {
+    nonisolated static func stableKey(for url: URL) -> String {
         let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let size = vals?.fileSize ?? 0
         let mtime = Int64(((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000).rounded())
@@ -416,7 +525,8 @@ actor VideoCompatibilityBridge {
     private nonisolated static func runProcess(
         _ executable: URL,
         arguments: [String],
-        timeoutSeconds: TimeInterval
+        timeoutSeconds: TimeInterval,
+        cancelBox: ProcessBox? = nil
     ) -> (status: Int32, stdout: Data)? {
         let process = Process()
         process.executableURL = executable
@@ -425,10 +535,14 @@ actor VideoCompatibilityBridge {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return nil
+        if let cancelBox {
+            guard cancelBox.launch(process) else { return nil }
+        } else {
+            do {
+                try process.run()
+            } catch {
+                return nil
+            }
         }
         let killer = DispatchWorkItem { [weak process] in
             guard let p = process, p.isRunning else { return }
@@ -442,6 +556,21 @@ actor VideoCompatibilityBridge {
         process.waitUntilExit()
         killer.cancel()
         return (process.terminationStatus, data)
+    }
+
+    nonisolated static func runCancellableProcess(
+        _ executable: URL,
+        arguments: [String],
+        timeoutSeconds: TimeInterval
+    ) async -> (status: Int32, stdout: Data)? {
+        let box = ProcessBox()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .utility) {
+                runProcess(executable, arguments: arguments, timeoutSeconds: timeoutSeconds, cancelBox: box)
+            }.value
+        } onCancel: {
+            box.cancel()
+        }
     }
 
     private nonisolated static func parseFraction(_ text: String?) -> Double? {
@@ -581,52 +710,82 @@ actor VideoCompatibilityBridge {
             return dest
         }
 
-        if let existing = activeTasks[key] {
-            return try await existing.value
-        }
-
-        let ext = url.pathExtension.uppercased()
-        guard let ffmpeg = Self.findExecutable("ffmpeg") else {
-            throw ViewerError.message("当前格式（.\(ext.isEmpty ? "VIDEO" : ext)）需 FFmpeg 支持：请在终端执行 brew install ffmpeg")
-        }
-
-        let sourcePath = url.path
-        let task = Task.detached(priority: .userInitiated) { () async throws -> URL in
-            let tmp = cacheDir.appendingPathComponent("\(key).\(UUID().uuidString).tmp.mp4")
-            defer { try? FileManager.default.removeItem(at: tmp) }
-
-            let attempts: [[String]] = [
-                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
-                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path]
-            ]
-
-            for args in attempts {
-                try Task.checkCancellation()
-                try? FileManager.default.removeItem(at: tmp)
-                guard let res = Self.runProcess(ffmpeg, arguments: args, timeoutSeconds: 180),
-                      res.status == 0,
-                      let sz = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize), sz > 1024 else { continue }
-                let checkAsset = AVURLAsset(url: tmp)
-                if ((try? await checkAsset.load(.isPlayable)) ?? false) {
-                    try? FileManager.default.removeItem(at: dest)
-                    try FileManager.default.moveItem(at: tmp, to: dest)
-                    return dest
-                }
+        let entryID: UUID
+        let task: Task<URL, Error>
+        let waiterID = UUID()
+        if var existing = activeEntries[key] {
+            existing.waiters.insert(waiterID)
+            activeEntries[key] = existing
+            entryID = existing.id
+            task = existing.task
+        } else {
+            let ext = url.pathExtension.uppercased()
+            guard let ffmpeg = Self.findExecutable("ffmpeg") else {
+                throw ViewerError.message("当前格式（.\(ext.isEmpty ? "VIDEO" : ext)）需 FFmpeg 支持：请在终端执行 brew install ffmpeg")
             }
-            throw ViewerError.message("无法转换播放该视频格式（.\(ext.isEmpty ? "VIDEO" : ext)）。")
+
+            let sourcePath = url.path
+            let created = Task.detached(priority: .userInitiated) { () async throws -> URL in
+                let tmp = cacheDir.appendingPathComponent("\(key).\(UUID().uuidString).tmp.mp4")
+                defer { try? FileManager.default.removeItem(at: tmp) }
+
+                let attempts: [[String]] = [
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path]
+                ]
+
+                for args in attempts {
+                    try Task.checkCancellation()
+                    try? FileManager.default.removeItem(at: tmp)
+                    let box = ProcessBox()
+                    let res = await withTaskCancellationHandler {
+                        Self.runProcess(ffmpeg, arguments: args, timeoutSeconds: 180, cancelBox: box)
+                    } onCancel: {
+                        box.cancel()
+                    }
+                    try Task.checkCancellation()
+                    guard let res,
+                          res.status == 0,
+                          let sz = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize), sz > 1024 else { continue }
+                    let checkAsset = AVURLAsset(url: tmp)
+                    if ((try? await checkAsset.load(.isPlayable)) ?? false) {
+                        try? FileManager.default.removeItem(at: dest)
+                        try FileManager.default.moveItem(at: tmp, to: dest)
+                        Self.pruneTempCache(at: cacheDir)
+                        return dest
+                    }
+                }
+                throw ViewerError.message("无法转换播放该视频格式（.\(ext.isEmpty ? "VIDEO" : ext)）。")
+            }
+            entryID = UUID()
+            activeEntries[key] = ActiveEntry(id: entryID, task: created, waiters: [waiterID])
+            task = created
         }
 
-        activeTasks[key] = task
-        do {
+        defer {
+            releaseWaiter(key: key, entryID: entryID, waiterID: waiterID, cancelIfIdle: false)
+        }
+        return try await withTaskCancellationHandler {
             let result = try await task.value
-            activeTasks[key] = nil
             cachedPlayable[key] = result
             return result
-        } catch {
-            activeTasks[key] = nil
-            throw error
+        } onCancel: {
+            Task { await self.releaseWaiter(key: key, entryID: entryID, waiterID: waiterID, cancelIfIdle: true) }
+        }
+    }
+
+    private func releaseWaiter(key: String, entryID: UUID, waiterID: UUID, cancelIfIdle: Bool) {
+        guard var entry = activeEntries[key], entry.id == entryID else { return }
+        entry.waiters.remove(waiterID)
+        if entry.waiters.isEmpty {
+            activeEntries.removeValue(forKey: key)
+            if cancelIfIdle {
+                entry.task.cancel()
+            }
+        } else {
+            activeEntries[key] = entry
         }
     }
 }
@@ -1380,8 +1539,7 @@ final class VideoPlaybackController: ObservableObject {
 
         if let createdItem = try? await asset.load(.creationDate) {
             if let d = try? await createdItem.load(.dateValue) {
-                let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH:mm:ss"
-                info.captureDate = df.string(from: d)
+                info.captureDate = ImageEngine.formatTimestamp(d)
             } else if let s = try? await createdItem.load(.stringValue), !s.isEmpty {
                 info.captureDate = s
             }

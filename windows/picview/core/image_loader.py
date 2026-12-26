@@ -355,50 +355,71 @@ class _WorkerSignals(QObject):
 
 
 class _LoadTask(QRunnable):
-    def __init__(self, path: str, signals: _WorkerSignals) -> None:
+    def __init__(self, path: str, cache_key: tuple[str, int, int], expected_gen: int, gen_getter, signals: _WorkerSignals) -> None:
         super().__init__()
         self.path = path
+        self.cache_key = cache_key
+        self.expected_gen = expected_gen
+        self.gen_getter = gen_getter
         self.signals = signals
         self.setAutoDelete(True)
 
     def run(self) -> None:
+        if self.gen_getter() != self.expected_gen:
+            try:
+                self.signals.loaded.emit(self.path, LoadedImage(self.path, QImage(), 0, 0, "", error="__cancelled__"))
+            except RuntimeError:
+                pass
+            return
         result = load_image_sync(self.path)
         try:
-            self.signals.loaded.emit(self.path, result)
+            self.signals.loaded.emit(f"{self.cache_key[0]}|{self.cache_key[1]}|{self.cache_key[2]}", result)
         except RuntimeError:
             pass
 
 
 class _ThumbTask(QRunnable):
-    def __init__(self, path: str, size: int, signals: _WorkerSignals) -> None:
+    def __init__(self, path: str, size: int, cache_key: tuple[str, int, int, int], expected_gen: int, gen_getter, signals: _WorkerSignals) -> None:
         super().__init__()
         self.path = path
         self.size = size
+        self.cache_key = cache_key
+        self.expected_gen = expected_gen
+        self.gen_getter = gen_getter
         self.signals = signals
         self.setAutoDelete(True)
 
     def run(self) -> None:
+        if self.gen_getter() != self.expected_gen:
+            try:
+                self.signals.thumb_loaded.emit(f"{self.cache_key[0]}|{self.cache_key[2]}|{self.cache_key[3]}", self.size, QImage())
+            except RuntimeError:
+                pass
+            return
         qimg = load_thumbnail_sync(self.path, self.size)
         try:
-            self.signals.thumb_loaded.emit(self.path, self.size, qimg)
+            self.signals.thumb_loaded.emit(f"{self.cache_key[0]}|{self.cache_key[2]}|{self.cache_key[3]}", self.size, qimg)
         except RuntimeError:
             pass
 
 
 class ImageCacheManager(QObject):
-    """Thread-safe LRU cache with async image decoding and neighbor preloading."""
+    """Thread-safe byte-budgeted LRU cache keyed by (path, size, mtime_ns) with async decoding."""
 
     image_ready = Signal(str, object)  # path, LoadedImage
     thumbnail_ready = Signal(str, QPixmap)
 
-    def __init__(self, max_full_items: int = 12, max_thumb_items: int = 400) -> None:
+    def __init__(self, max_full_items: int = 12, max_thumb_items: int = 400, max_full_bytes: int = 256 * 1024 * 1024) -> None:
         super().__init__()
         self._max_full = max_full_items
+        self._max_full_bytes = max(16 * 1024 * 1024, int(max_full_bytes))
+        self._full_bytes = 0
         self._max_thumb = max_thumb_items
-        self._full_cache: OrderedDict[str, LoadedImage] = OrderedDict()
-        self._thumb_cache: OrderedDict[str, QPixmap] = OrderedDict()
-        self._pending_full: set[str] = set()
-        self._pending_thumb: set[str] = set()
+        self._full_cache: OrderedDict[tuple[str, int, int], tuple[LoadedImage, int]] = OrderedDict()
+        self._thumb_cache: OrderedDict[tuple[str, int, int, int], QPixmap] = OrderedDict()
+        self._pending_full: set[tuple[str, int, int]] = set()
+        self._pending_thumb: set[tuple[str, int, int, int]] = set()
+        self._gen = 0
         self._lock = threading.Lock()
 
         self._pool = QThreadPool.globalInstance()
@@ -406,90 +427,138 @@ class ImageCacheManager(QObject):
         self._signals.loaded.connect(self._on_full_loaded)
         self._signals.thumb_loaded.connect(self._on_thumb_loaded)
 
-    def get_cached(self, path: str) -> LoadedImage | None:
+    @staticmethod
+    def _stat_key(path: str) -> tuple[str, int, int]:
         norm = os.path.normpath(path)
+        try:
+            st = os.stat(norm)
+            return (norm, int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return (norm, 0, 0)
+
+    def _current_gen(self) -> int:
         with self._lock:
-            if norm in self._full_cache:
-                self._full_cache.move_to_end(norm)
-                return self._full_cache[norm]
+            return self._gen
+
+    def cancel_pending(self) -> None:
+        with self._lock:
+            self._gen += 1
+            self._pending_full.clear()
+            self._pending_thumb.clear()
+
+    def _evict_full_locked(self) -> None:
+        while self._full_cache and (len(self._full_cache) > self._max_full or self._full_bytes > self._max_full_bytes):
+            _k, (_img, b) = self._full_cache.popitem(last=False)
+            self._full_bytes = max(0, self._full_bytes - b)
+
+    def get_cached(self, path: str) -> LoadedImage | None:
+        key = self._stat_key(path)
+        with self._lock:
+            if key in self._full_cache:
+                self._full_cache.move_to_end(key)
+                return self._full_cache[key][0]
         return None
 
     def put_cached(self, path: str, loaded: LoadedImage) -> None:
-        norm = os.path.normpath(path)
         if loaded.error or loaded.qimage.isNull():
             return
+        cost = int(loaded.qimage.sizeInBytes())
+        if cost > self._max_full_bytes:
+            return
+        key = self._stat_key(path)
         with self._lock:
-            self._full_cache[norm] = loaded
-            self._full_cache.move_to_end(norm)
-            while len(self._full_cache) > self._max_full:
-                self._full_cache.popitem(last=False)
+            for old_k in [k for k in self._full_cache if k[0] == key[0] and k != key]:
+                _old_img, old_b = self._full_cache.pop(old_k)
+                self._full_bytes = max(0, self._full_bytes - old_b)
+            if key in self._full_cache:
+                self._full_bytes = max(0, self._full_bytes - self._full_cache[key][1])
+            self._full_cache[key] = (loaded, cost)
+            self._full_bytes += cost
+            self._full_cache.move_to_end(key)
+            self._evict_full_locked()
 
     def request_image(self, path: str) -> LoadedImage | None:
         """Return immediately if cached; otherwise dispatch async decode."""
-        norm = os.path.normpath(path)
-        cached = self.get_cached(norm)
-        if cached is not None:
-            return cached
-
+        key = self._stat_key(path)
         with self._lock:
-            if norm not in self._pending_full:
-                self._pending_full.add(norm)
-                task = _LoadTask(norm, self._signals)
+            if key in self._full_cache:
+                self._full_cache.move_to_end(key)
+                return self._full_cache[key][0]
+            if key not in self._pending_full:
+                self._pending_full.add(key)
+                gen = self._gen
+                task = _LoadTask(key[0], key, gen, self._current_gen, self._signals)
                 self._pool.start(task, priority=5)
         return None
 
     def preload(self, paths: list[str]) -> None:
         """Preload neighbor images at lower priority."""
         for p in paths:
-            norm = os.path.normpath(p)
+            key = self._stat_key(p)
             with self._lock:
-                if norm in self._full_cache or norm in self._pending_full:
+                if key in self._full_cache or key in self._pending_full:
                     continue
-                self._pending_full.add(norm)
-                task = _LoadTask(norm, self._signals)
+                self._pending_full.add(key)
+                gen = self._gen
+                task = _LoadTask(key[0], key, gen, self._current_gen, self._signals)
                 self._pool.start(task, priority=0)
 
     def request_thumbnail(self, path: str, size: int = 220) -> QPixmap | None:
-        norm = os.path.normpath(path)
-        key = f"{norm}|{size}"
+        norm, fsz, mtime = self._stat_key(path)
+        key = (norm, int(size), fsz, mtime)
         with self._lock:
             if key in self._thumb_cache:
                 self._thumb_cache.move_to_end(key)
                 return self._thumb_cache[key]
             if key not in self._pending_thumb:
                 self._pending_thumb.add(key)
-                task = _ThumbTask(norm, size, self._signals)
+                gen = self._gen
+                task = _ThumbTask(norm, size, key, gen, self._current_gen, self._signals)
                 self._pool.start(task, priority=-1)
         return None
 
     def invalidate(self, path: str) -> None:
         norm = os.path.normpath(path)
         with self._lock:
-            self._full_cache.pop(norm, None)
-            keys = [k for k in self._thumb_cache if k.startswith(norm + "|")]
-            for k in keys:
+            for k in [k for k in self._full_cache if k[0] == norm]:
+                _img, b = self._full_cache.pop(k)
+                self._full_bytes = max(0, self._full_bytes - b)
+            for k in [k for k in self._thumb_cache if k[0] == norm]:
                 self._thumb_cache.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:
+            self._gen += 1
             self._full_cache.clear()
+            self._full_bytes = 0
             self._thumb_cache.clear()
+            self._pending_full.clear()
+            self._pending_thumb.clear()
 
-    def _on_full_loaded(self, path: str, result: LoadedImage) -> None:
-        norm = os.path.normpath(path)
+    def _on_full_loaded(self, packed_key: str, result: LoadedImage) -> None:
+        parts = packed_key.rsplit("|", 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            key = (parts[0], int(parts[1]), int(parts[2]))
+            norm = parts[0]
+        else:
+            norm = os.path.normpath(packed_key)
+            key = self._stat_key(norm)
         with self._lock:
-            self._pending_full.discard(norm)
-            if not result.error and not result.qimage.isNull():
-                self._full_cache[norm] = result
-                self._full_cache.move_to_end(norm)
-                while len(self._full_cache) > self._max_full:
-                    self._full_cache.popitem(last=False)
+            self._pending_full.discard(key)
+        if result.error == "__cancelled__":
+            return
+        if not result.error and not result.qimage.isNull():
+            self.put_cached(norm, result)
         self.image_ready.emit(norm, result)
 
-    def _on_thumb_loaded(self, path: str, size: int, qimg: QImage) -> None:
-        norm = os.path.normpath(path)
+    def _on_thumb_loaded(self, packed_key: str, size: int, qimg: QImage) -> None:
+        parts = packed_key.rsplit("|", 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            norm, fsz, mtime = parts[0], int(parts[1]), int(parts[2])
+        else:
+            norm, fsz, mtime = self._stat_key(packed_key)
+        exact_key = (norm, int(size), fsz, mtime)
         pix = QPixmap.fromImage(qimg) if not qimg.isNull() else QPixmap()
-        exact_key = f"{norm}|{size}"
         with self._lock:
             self._pending_thumb.discard(exact_key)
             if not pix.isNull():

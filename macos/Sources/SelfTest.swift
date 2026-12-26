@@ -4,6 +4,8 @@ import PDFKit
 import SwiftUI
 
 enum SelfTest {
+    private static var activeFilter: String?
+
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
         guard condition() else { throw ViewerError.message(message) }; print("PASS \(message)")
     }
@@ -18,94 +20,109 @@ enum SelfTest {
         NSGraphicsContext.restoreGraphicsState(); return rep.cgImage!
     }
 
-    @MainActor static func run() throws {
+    private static func matchesGroup(_ name: String) -> Bool {
+        guard let filter = activeFilter else { return true }
+        return name.localizedCaseInsensitiveContains(filter)
+    }
+
+    @MainActor static func run(filter: String? = nil) throws {
+        activeFilter = filter?.isEmpty == true ? nil : filter
         let dir = URL(fileURLWithPath: "/private/tmp/yinglan-selftest-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         print("FIXTURES \(dir.path)")
         let base = fixture()
-        try ZoomStabilityTest.run(base)
-        let png = dir.appendingPathComponent("图片2.png"), ten = dir.appendingPathComponent("图片10.png")
-        try ImageEngine.export(base, to: png, kind: .png); try ImageEngine.export(base, to: ten, kind: .png)
-        let loaded = try ImageEngine.baseImage(png)
-        try check(loaded.width == 960 && loaded.height == 640, "PNG round trip preserves dimensions")
-        let rotate = try ImageEngine.apply([.rotate], to: loaded)
-        try check(rotate.width == 640 && rotate.height == 960, "90 degree rotation")
-        let crop = try ImageEngine.apply([.crop(CGRect(x: 0, y: 0, width: 0.5, height: 0.5))], to: loaded)
-        try check(crop.width == 480 && crop.height == 320, "Normalized crop dimensions")
-        let flip = try ImageEngine.apply([.flipHorizontal], to: loaded)
-        let a = NSBitmapImageRep(cgImage: loaded).colorAt(x: 20, y: 620)!.usingColorSpace(.sRGB)!
-        let b = NSBitmapImageRep(cgImage: flip).colorAt(x: 939, y: 620)!.usingColorSpace(.sRGB)!
-        try check(abs(a.redComponent - b.redComponent) < 0.02 && abs(a.blueComponent - b.blueComponent) < 0.02, "Horizontal flip moves pixels correctly")
-        let vertical = try ImageEngine.apply([.flipVertical], to: loaded)
-        let v = NSBitmapImageRep(cgImage: vertical).colorAt(x: 20, y: 19)!.usingColorSpace(.sRGB)!
-        try check(abs(a.redComponent - v.redComponent) < 0.02, "Vertical flip moves pixels correctly")
-        let resized = try ImageEngine.resized(loaded, maxLength: 240)
-        try check(resized.width == 240 && resized.height == 160, "Resize preserves aspect ratio")
-        let list = SortOrder.name.sorted(ImageEngine.files(in: dir, recursive: false), descending: false)
-        try check(list.first?.lastPathComponent == "图片2.png", "Natural numeric filename sorting")
-        let nested = dir.appendingPathComponent("子目录"); try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try ImageEngine.export(base, to: nested.appendingPathComponent("子图.png"), kind: .png)
-        try check(ImageEngine.files(in: dir, recursive: true).count == 3 && ImageEngine.files(in: dir, recursive: false).count == 2, "Recursive folder scan")
-        try check(ImageEngine.files(in: dir, recursive: true, filter: "jpeg").isEmpty, "Extension filter")
-        try check(ImageEngine.uniqueURL(in: dir, stem: "图片2", ext: "png").lastPathComponent == "图片2-2.png", "Export avoids filename collisions")
-        for kind in [ExportKind.jpeg, .heic, .tiff, .bmp, .pdf] {
-            let url = dir.appendingPathComponent("转换.\(kind.ext)")
-            try ImageEngine.export(loaded, to: url, kind: kind, maxLength: 320)
-            let decoded = try ImageEngine.baseImage(url, maxDimension: 320)
-            try check(max(decoded.width, decoded.height) == 320, "\(kind.rawValue) export / decode")
+        let png = dir.appendingPathComponent("图片2.png")
+        var text = ""
+        if matchesGroup("core") {
+            try ZoomStabilityTest.run(base)
+            let ten = dir.appendingPathComponent("图片10.png")
+            try ImageEngine.export(base, to: png, kind: .png); try ImageEngine.export(base, to: ten, kind: .png)
+            let loaded = try ImageEngine.baseImage(png)
+            try check(loaded.width == 960 && loaded.height == 640, "PNG round trip preserves dimensions")
+            let rotate = try ImageEngine.apply([.rotate], to: loaded)
+            try check(rotate.width == 640 && rotate.height == 960, "90 degree rotation")
+            let crop = try ImageEngine.apply([.crop(CGRect(x: 0, y: 0, width: 0.5, height: 0.5))], to: loaded)
+            try check(crop.width == 480 && crop.height == 320, "Normalized crop dimensions")
+            let flip = try ImageEngine.apply([.flipHorizontal], to: loaded)
+            let a = NSBitmapImageRep(cgImage: loaded).colorAt(x: 20, y: 620)!.usingColorSpace(.sRGB)!
+            let b = NSBitmapImageRep(cgImage: flip).colorAt(x: 939, y: 620)!.usingColorSpace(.sRGB)!
+            try check(abs(a.redComponent - b.redComponent) < 0.02 && abs(a.blueComponent - b.blueComponent) < 0.02, "Horizontal flip moves pixels correctly")
+            let vertical = try ImageEngine.apply([.flipVertical], to: loaded)
+            let v = NSBitmapImageRep(cgImage: vertical).colorAt(x: 20, y: 19)!.usingColorSpace(.sRGB)!
+            try check(abs(a.redComponent - v.redComponent) < 0.02, "Vertical flip moves pixels correctly")
+            let resized = try ImageEngine.resized(loaded, maxLength: 240)
+            try check(resized.width == 240 && resized.height == 160, "Resize preserves aspect ratio")
+            let list = SortOrder.name.sorted(ImageEngine.files(in: dir, recursive: false), descending: false)
+            try check(list.first?.lastPathComponent == "图片2.png", "Natural numeric filename sorting")
+            let nested = dir.appendingPathComponent("子目录"); try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try ImageEngine.export(base, to: nested.appendingPathComponent("子图.png"), kind: .png)
+            try check(ImageEngine.files(in: dir, recursive: true).count == 3 && ImageEngine.files(in: dir, recursive: false).count == 2, "Recursive folder scan")
+            try check(ImageEngine.files(in: dir, recursive: true, filter: "jpeg").isEmpty, "Extension filter")
+            try check(ImageEngine.uniqueURL(in: dir, stem: "图片2", ext: "png").lastPathComponent == "图片2-2.png", "Export avoids filename collisions")
+            for kind in [ExportKind.jpeg, .heic, .tiff, .bmp, .pdf] {
+                let url = dir.appendingPathComponent("转换.\(kind.ext)")
+                try ImageEngine.export(loaded, to: url, kind: kind, maxLength: 320)
+                let decoded = try ImageEngine.baseImage(url, maxDimension: 320)
+                try check(max(decoded.width, decoded.height) == 320, "\(kind.rawValue) export / decode")
+            }
+            let ai = dir.appendingPathComponent("矢量.ai")
+            try FileManager.default.copyItem(at: dir.appendingPathComponent("转换.pdf"), to: ai)
+            let aiImage = try ImageEngine.baseImage(ai, maxDimension: 320)
+            try check(aiImage.width == 320, "PDF-compatible Illustrator content")
+            let sketchFolder = dir.appendingPathComponent("sketch-source")
+            try FileManager.default.createDirectory(at: sketchFolder.appendingPathComponent("previews"), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: png, to: sketchFolder.appendingPathComponent("previews/preview.png"))
+            let sketch = dir.appendingPathComponent("设计.sketch")
+            let zip = Process(); zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip"); zip.currentDirectoryURL = sketchFolder; zip.arguments = ["-q", "-r", sketch.path, "previews"]; try zip.run(); zip.waitUntilExit()
+            let sketchImage = try ImageEngine.baseImage(sketch)
+            try check(sketchImage.width == 960 && sketchImage.height == 640, "Sketch embedded preview")
+            let multi = dir.appendingPathComponent("多页.tiff")
+            let destination = CGImageDestinationCreateWithURL(multi as CFURL, "public.tiff" as CFString, 2, nil)!
+            CGImageDestinationAddImage(destination, loaded, nil); CGImageDestinationAddImage(destination, rotate, nil); _ = CGImageDestinationFinalize(destination)
+            try check(ImageEngine.details(multi).pages == 2 && ImageEngine.details(multi, page: 1).width == 640, "Multi-page TIFF")
+            let oriented = dir.appendingPathComponent("方向.jpeg")
+            let jpeg = CGImageDestinationCreateWithURL(oriented as CFURL, "public.jpeg" as CFString, 1, nil)!
+            CGImageDestinationAddImage(jpeg, loaded, [kCGImagePropertyOrientation: 6] as CFDictionary); _ = CGImageDestinationFinalize(jpeg)
+            let normalized = try ImageEngine.baseImage(oriented)
+            try check(normalized.width == 640 && normalized.height == 960, "EXIF orientation is applied")
+            let gifURL = dir.appendingPathComponent("动画.gif")
+            let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, "com.compuserve.gif" as CFString, 2, nil)!
+            let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]] as CFDictionary
+            CGImageDestinationAddImage(gif, loaded, frameProperties); CGImageDestinationAddImage(gif, try ImageEngine.apply([.flipHorizontal], to: loaded), frameProperties); _ = CGImageDestinationFinalize(gif)
+            let animated = try ImageEngine.load(gifURL)
+            try check(animated.displayImage.representations.contains { ($0 as? NSBitmapImageRep)?.value(forProperty: .frameCount) as? Int == 2 }, "Animated GIF retains frames")
+            let invalid = dir.appendingPathComponent("损坏.jpg"); try Data("invalid image".utf8).write(to: invalid)
+            var rejected = false
+            do { _ = try ImageEngine.baseImage(invalid) } catch { rejected = true }
+            try check(rejected, "Corrupt image is rejected")
+            text = try ImageEngine.recognize(loaded)
+            try check(text.localizedCaseInsensitiveContains("YINGLAN") && text.contains("2026"), "OCR recognizes known fixture text")
+            let grayContext = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            grayContext.setFillColor(gray: 0.5, alpha: 1); grayContext.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+            let gray = try ImageEngine.apply([.rotate], to: grayContext.makeImage()!)
+            try check(gray.width == 100 && gray.height == 200, "Grayscale image editing")
+            let model = ViewerModel(); model.loadMemory(loaded, name: "test"); model.addEdit(.rotate)
+            try check(model.cgImage?.width == 640 && model.edits.count == 1, "Viewer preview edit uses production pipeline")
+            model.undo()
+            try check(model.cgImage?.width == 960 && model.edits.isEmpty, "Viewer undo restores original preview")
+            let unchanged = try ImageEngine.baseImage(png)
+            try check(unchanged.width == 960 && unchanged.height == 640, "Original file is unchanged")
         }
-        let ai = dir.appendingPathComponent("矢量.ai")
-        try FileManager.default.copyItem(at: dir.appendingPathComponent("转换.pdf"), to: ai)
-        let aiImage = try ImageEngine.baseImage(ai, maxDimension: 320)
-        try check(aiImage.width == 320, "PDF-compatible Illustrator content")
-        let sketchFolder = dir.appendingPathComponent("sketch-source")
-        try FileManager.default.createDirectory(at: sketchFolder.appendingPathComponent("previews"), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: png, to: sketchFolder.appendingPathComponent("previews/preview.png"))
-        let sketch = dir.appendingPathComponent("设计.sketch")
-        let zip = Process(); zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip"); zip.currentDirectoryURL = sketchFolder; zip.arguments = ["-q", "-r", sketch.path, "previews"]; try zip.run(); zip.waitUntilExit()
-        let sketchImage = try ImageEngine.baseImage(sketch)
-        try check(sketchImage.width == 960 && sketchImage.height == 640, "Sketch embedded preview")
-        let multi = dir.appendingPathComponent("多页.tiff")
-        let destination = CGImageDestinationCreateWithURL(multi as CFURL, "public.tiff" as CFString, 2, nil)!
-        CGImageDestinationAddImage(destination, loaded, nil); CGImageDestinationAddImage(destination, rotate, nil); _ = CGImageDestinationFinalize(destination)
-        try check(ImageEngine.details(multi).pages == 2 && ImageEngine.details(multi, page: 1).width == 640, "Multi-page TIFF")
-        let oriented = dir.appendingPathComponent("方向.jpeg")
-        let jpeg = CGImageDestinationCreateWithURL(oriented as CFURL, "public.jpeg" as CFString, 1, nil)!
-        CGImageDestinationAddImage(jpeg, loaded, [kCGImagePropertyOrientation: 6] as CFDictionary); _ = CGImageDestinationFinalize(jpeg)
-        let normalized = try ImageEngine.baseImage(oriented)
-        try check(normalized.width == 640 && normalized.height == 960, "EXIF orientation is applied")
-        let gifURL = dir.appendingPathComponent("动画.gif")
-        let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, "com.compuserve.gif" as CFString, 2, nil)!
-        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]] as CFDictionary
-        CGImageDestinationAddImage(gif, loaded, frameProperties); CGImageDestinationAddImage(gif, try ImageEngine.apply([.flipHorizontal], to: loaded), frameProperties); _ = CGImageDestinationFinalize(gif)
-        let animated = try ImageEngine.load(gifURL)
-        try check(animated.displayImage.representations.contains { ($0 as? NSBitmapImageRep)?.value(forProperty: .frameCount) as? Int == 2 }, "Animated GIF retains frames")
-        let invalid = dir.appendingPathComponent("损坏.jpg"); try Data("invalid image".utf8).write(to: invalid)
-        var rejected = false
-        do { _ = try ImageEngine.baseImage(invalid) } catch { rejected = true }
-        try check(rejected, "Corrupt image is rejected")
-        let text = try ImageEngine.recognize(loaded)
-        try check(text.localizedCaseInsensitiveContains("YINGLAN") && text.contains("2026"), "OCR recognizes known fixture text")
-        let grayContext = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
-        grayContext.setFillColor(gray: 0.5, alpha: 1); grayContext.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
-        let gray = try ImageEngine.apply([.rotate], to: grayContext.makeImage()!)
-        try check(gray.width == 100 && gray.height == 200, "Grayscale image editing")
-        let model = ViewerModel(); model.loadMemory(loaded, name: "test"); model.addEdit(.rotate)
-        try check(model.cgImage?.width == 640 && model.edits.count == 1, "Viewer preview edit uses production pipeline")
-        model.undo()
-        try check(model.cgImage?.width == 960 && model.edits.isEmpty, "Viewer undo restores original preview")
-        let unchanged = try ImageEngine.baseImage(png)
-        try check(unchanged.width == 960 && unchanged.height == 640, "Original file is unchanged")
-        try CanvasAppearanceTest.run(directory: dir)
-        try ContinueBrowsingTest.run(directory: dir)
-        try FolderAccessTest.run(directory: dir)
-        try NavigationPerformanceTest.run(directory: dir)
-        try FileActionTest.run(directory: dir)
-        try CropTest.run(directory: dir)
-        try TextRecognitionTest.run(directory: dir)
-        try ViewerInteractionTest.run(directory: dir, image: base, file: png)
-        try runMediaAndWatchTests(directory: dir, image: base)
-        print("OCR \(text)")
+        if matchesGroup("canvas") { try CanvasAppearanceTest.run(directory: dir) }
+        if matchesGroup("continue") { try ContinueBrowsingTest.run(directory: dir) }
+        if matchesGroup("folder") { try FolderAccessTest.run(directory: dir) }
+        if matchesGroup("nav") { try NavigationPerformanceTest.run(directory: dir) }
+        if matchesGroup("file") { try FileActionTest.run(directory: dir) }
+        if matchesGroup("crop") { try CropTest.run(directory: dir) }
+        if matchesGroup("ocr") { try TextRecognitionTest.run(directory: dir) }
+        if matchesGroup("interaction") {
+            if !FileManager.default.fileExists(atPath: png.path) {
+                try ImageEngine.export(base, to: png, kind: .png)
+            }
+            try ViewerInteractionTest.run(directory: dir, image: base, file: png)
+        }
+        if matchesGroup("media") { try runMediaAndWatchTests(directory: dir, image: base) }
+        if !text.isEmpty { print("OCR \(text)") }
         print("ALL TESTS PASSED")
     }
 
@@ -468,6 +485,81 @@ enum SelfTest {
                     fw.stop()
                 }
                 try check(true, "FolderWatcher rapid watch/stop cycles without crashing")
+
+                // 10. Extreme regressions: CompareModel 5x video swap, process cancellation, fail-closed updater, semver, stableKey, APNG cache bypass
+                let mp4B = watchDir.appendingPathComponent("clipB.mp4")
+                try await MediaConverter.imageToMP4(image: image, destination: mp4B, durationSeconds: 1.0, maxEdge: 320)
+                let cmp2 = CompareModel()
+                defer { cmp2.teardown() }
+                cmp2.enter(primaryURL: mp4, secondaryURL: mp4B, window: nil)
+                let waitBothVid = Date(timeIntervalSinceNow: 5)
+                while (cmp2.slotA.loading || cmp2.slotB.loading || cmp2.playerA.currentItem == nil || cmp2.playerB.currentItem == nil) && Date() < waitBothVid {
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                }
+                for _ in 0..<5 {
+                    cmp2.swap()
+                    try await Task.sleep(nanoseconds: 15_000_000)
+                }
+                try check(cmp2.slotA.url == mp4B && cmp2.slotB.url == mp4 && cmp2.hasAnyVideo,
+                          "CompareModel swaps two live video players 5x without AVPlayerItem crash")
+                cmp2.loadSlot(.b, url: n2, autoAdapt: false)
+                let waitMix = Date(timeIntervalSinceNow: 5)
+                while cmp2.slotB.loading && Date() < waitMix {
+                    try await Task.sleep(nanoseconds: 15_000_000)
+                }
+                cmp2.swap()
+                cmp2.swap()
+                try check(cmp2.slotA.url == mp4B && cmp2.slotB.url == n2 && cmp2.hasAnyVideo,
+                          "CompareModel swaps video+image safely after repeated toggles")
+
+                let tCancel0 = CFAbsoluteTimeGetCurrent()
+                let sleepTask = Task {
+                    await VideoCompatibilityBridge.runCancellableProcess(
+                        URL(fileURLWithPath: "/bin/sleep"),
+                        arguments: ["30"],
+                        timeoutSeconds: 30
+                    )
+                }
+                try await Task.sleep(nanoseconds: 120_000_000)
+                sleepTask.cancel()
+                _ = await sleepTask.value
+                let cancelElapsed = CFAbsoluteTimeGetCurrent() - tCancel0
+                try check(cancelElapsed < 3.0, "VideoCompatibilityBridge cancels child process promptly without hanging")
+
+                let failClosedDir = directory.appendingPathComponent("update-failclosed-test", isDirectory: true)
+                try FileManager.default.createDirectory(at: failClosedDir, withIntermediateDirectories: true)
+                let fcPkg = failClosedDir.appendingPathComponent(pkgName)
+                try fakeBytes.write(to: fcPkg)
+                try JSONEncoder().encode(UpdateChecker.CacheMeta(version: "9.9.1", assetName: pkgName, size: Int64(fakeBytes.count), sha256: fakeSHA))
+                    .write(to: failClosedDir.appendingPathComponent(UpdateChecker.cacheMetaName))
+                try check(UpdateChecker.findCachedPackage(version: "9.9.1", assetName: pkgName, expectedSize: Int64(fakeBytes.count), expectedSHA256: "", in: failClosedDir) == nil,
+                          "UpdateChecker fails closed when expected SHA-256 is empty")
+                try check(UpdateChecker.parseSHA256Manifest("deadbeef  \(pkgName)\n", assetName: pkgName).isEmpty
+                    && UpdateChecker.parseSHA256Manifest("\(fakeSHA) *\(pkgName)\n", assetName: pkgName) == fakeSHA,
+                          "UpdateChecker manifest parser accepts valid 64-hex SHA-256 and rejects truncated digests")
+                try check(!UpdateChecker.isNewer(remote: "1.12.0-beta.1", current: "1.12.0")
+                    && UpdateChecker.isNewer(remote: "1.12.0", current: "1.12.0-beta.1")
+                    && UpdateChecker.isNewer(remote: "1.12.0-beta.2", current: "1.12.0-beta.1")
+                    && !UpdateChecker.isNewer(remote: "1.12.0+build.9", current: "1.12.0"),
+                          "UpdateChecker prerelease semver compares release > prerelease and ignores build metadata")
+
+                let k1 = VideoCompatibilityBridge.stableKey(for: n1)
+                let k2 = VideoCompatibilityBridge.stableKey(for: n1)
+                try check(k1 == k2 && k1.count == 16, "VideoCompatibilityBridge stableKey returns deterministic 16-hex FNV-1a key")
+
+                let apngURL = directory.appendingPathComponent("动画.png")
+                if let apngDest = CGImageDestinationCreateWithURL(apngURL as CFURL, "public.png" as CFString, 2, nil) {
+                    let pngProps = [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.2]] as CFDictionary
+                    CGImageDestinationAddImage(apngDest, image, pngProps)
+                    CGImageDestinationAddImage(apngDest, try ImageEngine.apply([.flipHorizontal], to: image), pngProps)
+                    if CGImageDestinationFinalize(apngDest) {
+                        let apngDet = ImageEngine.details(apngURL)
+                        let isoLoader = ImageLoadService()
+                        let apngLoaded = try await isoLoader.load(apngURL, page: 0, priority: .foreground)
+                        try check(apngDet.isAnimated && apngLoaded.details.isAnimated && isoLoader.cacheUsage.count == 0,
+                                  "APNG is marked animated and skipped by ImageLoadService cache")
+                    }
+                }
 
                 outcome = .success(())
             } catch {

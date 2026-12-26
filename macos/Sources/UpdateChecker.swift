@@ -291,6 +291,17 @@ final class UpdateChecker: ObservableObject {
     }
 
     func downloadAndInstall(_ info: ReleaseInfo) {
+        switch state {
+        case .downloading, .installing:
+            return
+        default:
+            break
+        }
+        let expectedSHA = Self.normalizeSHA256(info.pkgSHA256)
+        guard !expectedSHA.isEmpty else {
+            state = .failed("发布包缺少可信 SHA-256 校验值，已拒绝自动下载与安装。请前往 GitHub 发布页核验后手动下载。")
+            return
+        }
         state = .downloading(0, "正在校验本地缓存安装包…")
         Task { [weak self] in
             guard let self else { return }
@@ -306,7 +317,7 @@ final class UpdateChecker: ObservableObject {
                         version: info.version,
                         assetName: assetName,
                         expectedSize: info.pkgSize,
-                        expectedSHA256: info.pkgSHA256,
+                        expectedSHA256: expectedSHA,
                         in: cacheDir
                     )
                 }.value
@@ -327,7 +338,9 @@ final class UpdateChecker: ObservableObject {
                 }
 
                 let validPkg = await Task.detached(priority: .userInitiated) { () -> Bool in
-                    guard Self.validateDownloadedPackage(at: pkgDest) else { return false }
+                    guard Self.validateDownloadedPackage(at: pkgDest),
+                          let actualSHA = try? Self.sha256Hex(of: pkgDest),
+                          actualSHA == expectedSHA else { return false }
                     Self.clearQuarantineAttribute(at: pkgDest)
                     return true
                 }.value
@@ -438,11 +451,11 @@ final class UpdateChecker: ObservableObject {
         if expectedSize > 0 && actualSize != expectedSize { return nil }
         let metaSHA = normalizeSHA256(meta.sha256)
         let expSHA = normalizeSHA256(expectedSHA256)
-        guard !metaSHA.isEmpty, (expSHA.isEmpty || metaSHA == expSHA) else { return nil }
+        guard !expSHA.isEmpty, !metaSHA.isEmpty, metaSHA == expSHA else { return nil }
         guard hasValidPkgHeader(dest),
               let actualSHA = try? sha256Hex(of: dest),
               actualSHA == metaSHA,
-              (expSHA.isEmpty || actualSHA == expSHA) else {
+              actualSHA == expSHA else {
             return nil
         }
         return dest
@@ -756,6 +769,17 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    private nonisolated static func downloadSingleStream(from url: URL, to tmpURL: URL) async throws {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60.0)
+        req.setValue("WhiteSee-Updater", forHTTPHeaderField: "User-Agent")
+        let (tempDownloaded, resp) = try await URLSession.shared.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tempDownloaded) }
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            throw NSError(domain: "WhiteSeeUpdate", code: 29, userInfo: [NSLocalizedDescriptionKey: "下载响应状态异常"])
+        }
+        try FileManager.default.moveItem(at: tempDownloaded, to: tmpURL)
+    }
+
     private nonisolated static func downloadPackageAccelerated(
         info: ReleaseInfo,
         dest: URL,
@@ -763,6 +787,9 @@ final class UpdateChecker: ObservableObject {
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
         let expSHA = normalizeSHA256(info.pkgSHA256)
+        guard !expSHA.isEmpty else {
+            throw NSError(domain: "WhiteSeeUpdate", code: 33, userInfo: [NSLocalizedDescriptionKey: "缺少可信 SHA-256 校验值，已拒绝下载。"])
+        }
         let routes = buildRoutes(for: info.pkgURL, expectedSHA256: expSHA)
         let ordered = await probeFastestRoutes(routes, expectedSize: info.pkgSize)
         let tmpURL = dest.appendingPathExtension("part")
@@ -785,16 +812,10 @@ final class UpdateChecker: ObservableObject {
                         )
                     } catch {
                         try? fm.removeItem(at: tmpURL)
-                        var req = URLRequest(url: route.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60.0)
-                        req.setValue("WhiteSee-Updater", forHTTPHeaderField: "User-Agent")
-                        let (tempDownloaded, _) = try await URLSession.shared.download(for: req)
-                        try fm.moveItem(at: tempDownloaded, to: tmpURL)
+                        try await downloadSingleStream(from: route.url, to: tmpURL)
                     }
                 } else {
-                    var req = URLRequest(url: route.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60.0)
-                    req.setValue("WhiteSee-Updater", forHTTPHeaderField: "User-Agent")
-                    let (tempDownloaded, _) = try await URLSession.shared.download(for: req)
-                    try fm.moveItem(at: tempDownloaded, to: tmpURL)
+                    try await downloadSingleStream(from: route.url, to: tmpURL)
                 }
 
                 let attrs = try fm.attributesOfItem(atPath: tmpURL.path)
@@ -806,7 +827,7 @@ final class UpdateChecker: ObservableObject {
                     throw NSError(domain: "WhiteSeeUpdate", code: 31, userInfo: [NSLocalizedDescriptionKey: "安装包格式校验失败"])
                 }
                 let actualSHA = try sha256Hex(of: tmpURL)
-                if !expSHA.isEmpty && actualSHA != expSHA {
+                guard actualSHA == expSHA else {
                     throw NSError(domain: "WhiteSeeUpdate", code: 32, userInfo: [NSLocalizedDescriptionKey: "SHA-256 完整性校验失败"])
                 }
 
@@ -901,19 +922,84 @@ final class UpdateChecker: ObservableObject {
 
     // MARK: - Version & Release Note Parsing
 
+    nonisolated static func parseSHA256Manifest(_ text: String, assetName: String) -> String {
+        let target = assetName.lowercased()
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2 else { continue }
+            let name = parts[1].trimmingCharacters(in: .whitespaces).drop(while: { $0 == "*" })
+            if name.lowercased() == target {
+                return normalizeSHA256(String(parts[0]))
+            }
+        }
+        return ""
+    }
+
+    private nonisolated static func fetchSHA256Sums(tag: String) async -> String {
+        let safeTag = tag.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+        guard !safeTag.isEmpty,
+              let url = URL(string: "https://github.com/\(Self.repo)/releases/download/\(safeTag)/SHA256SUMS.txt") else {
+            return ""
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
+        req.setValue("WhiteSee-Updater", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            return ""
+        }
+        return String(decoding: data.prefix(65_536), as: UTF8.self)
+    }
+
     nonisolated static func isNewer(remote: String, current: String) -> Bool {
-        let a = parseVersion(remote), b = parseVersion(current)
-        let n = max(a.count, b.count)
+        let a = parseSemver(remote), b = parseSemver(current)
+        let n = max(a.core.count, b.core.count)
         for i in 0..<n {
-            let av = i < a.count ? a[i] : 0
-            let bv = i < b.count ? b[i] : 0
+            let av = i < a.core.count ? a.core[i] : 0
+            let bv = i < b.core.count ? b.core[i] : 0
             if av != bv { return av > bv }
+        }
+        if a.pre.isEmpty != b.pre.isEmpty {
+            return a.pre.isEmpty // release > prerelease
+        }
+        let pn = max(a.pre.count, b.pre.count)
+        for i in 0..<pn {
+            if i >= a.pre.count { return false }
+            if i >= b.pre.count { return true }
+            let ap = a.pre[i], bp = b.pre[i]
+            if ap == bp { continue }
+            let ai = Int(ap), bi = Int(bp)
+            switch (ai, bi) {
+            case let (.some(x), .some(y)): return x > y
+            case (.some, .none): return false
+            case (.none, .some): return true
+            case (.none, .none): return ap > bp
+            }
         }
         return false
     }
 
+    nonisolated static func parseSemver(_ text: String) -> (core: [Int], pre: [String]) {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
+        let coreStr: String
+        let preStr: String
+        if let dash = s.firstIndex(of: "-") {
+            coreStr = String(s[..<dash])
+            preStr = String(s[s.index(after: dash)...])
+        } else {
+            coreStr = s
+            preStr = ""
+        }
+        let core = coreStr.split(separator: ".").compactMap { Int($0.filter(\.isNumber)) }
+        let pre = preStr.isEmpty ? [] : preStr.split(separator: ".").map { $0.lowercased() }
+        return (core.isEmpty ? [0] : core, pre)
+    }
+
     nonisolated static func parseVersion(_ text: String) -> [Int] {
-        text.split { !$0.isNumber }.compactMap { Int($0) }
+        parseSemver(text).core
     }
 
     private nonisolated static func firstCapture(_ text: String, pattern: String, options: NSRegularExpression.Options = []) -> String? {
@@ -1041,6 +1127,13 @@ final class UpdateChecker: ObservableObject {
                         }
                     }
                 }
+                if pkgSHA.isEmpty || dmgSHA.isEmpty {
+                    let sums = await Self.fetchSHA256Sums(tag: tag)
+                    if !sums.isEmpty {
+                        if pkgSHA.isEmpty { pkgSHA = Self.parseSHA256Manifest(sums, assetName: pkgURL.lastPathComponent) }
+                        if dmgSHA.isEmpty { dmgSHA = Self.parseSHA256Manifest(sums, assetName: dmgURL.lastPathComponent) }
+                    }
+                }
                 return ReleaseInfo(
                     version: ver,
                     tag: tag,
@@ -1074,13 +1167,18 @@ final class UpdateChecker: ObservableObject {
         ) ?? ""
         let notes = Self.cleanReleaseNotes(frag, tag: tag)
         guard let fallbacks = Self.safeReleaseURLs(tag: tag, version: ver) else { return nil }
+        let sums = await Self.fetchSHA256Sums(tag: tag)
+        let pkgSHA = Self.parseSHA256Manifest(sums, assetName: fallbacks.pkg.lastPathComponent)
+        let dmgSHA = Self.parseSHA256Manifest(sums, assetName: fallbacks.dmg.lastPathComponent)
         return ReleaseInfo(
             version: ver,
             tag: tag,
             notes: notes,
             htmlURL: finalURL,
             pkgURL: fallbacks.pkg,
-            dmgURL: fallbacks.dmg
+            dmgURL: fallbacks.dmg,
+            pkgSHA256: pkgSHA,
+            dmgSHA256: dmgSHA
         )
     }
 }

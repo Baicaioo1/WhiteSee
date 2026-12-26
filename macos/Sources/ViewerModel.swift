@@ -155,8 +155,10 @@ final class ViewerModel: ObservableObject {
     private var lastWindowMode: WindowMode?
     private let imageLoader: ImageLoadService
     private var imageTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
     private var indicatorTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private var prefetchedURLs: Set<URL> = []
     private var displayedURL: URL?
     private var displayedIndex: Int?
     private var requestedPage = 0
@@ -204,6 +206,7 @@ final class ViewerModel: ObservableObject {
             self.appActiveObserver = nil
         }
         liveMetadataTask?.cancel(); liveMetadataTask = nil
+        scanTask?.cancel(); scanTask = nil
         subjectTask?.cancel(); subjectTask = nil
         batchExportTask?.cancel(); batchExportTask = nil
         compareModel.teardown()
@@ -280,23 +283,49 @@ final class ViewerModel: ObservableObject {
         guard let folder, !busy, !exporting, !presentingFileAction, accessRequest == nil else { return }
         let token = scanGeneration
         let recursive = self.recursive, filter = extensionFilter, order = sortOrder, descending = self.descending
+        let oldItemsSnapshot = items
         folderSyncTask?.cancel()
         folderSyncTask = Task { [weak self] in
-            let outcome = await Task.detached(priority: .utility) {
-                Result { try ImageEngine.readableFiles(in: folder, recursive: recursive, filter: filter) }
+            let diffOutcome = await Task.detached(priority: .utility) { () -> Result<([URL], Bool, String, String), Error> in
+                do {
+                    let scanned = try ImageEngine.readableFiles(in: folder, recursive: recursive, filter: filter)
+                    let rawRoot = folder.standardizedFileURL.path
+                    let canonRoot = folder.standardizedFileURL.resolvingSymlinksInPath().path
+                    let fastCanonical: (URL) -> String = { url in
+                        let p = url.standardizedFileURL.path
+                        if p.hasPrefix(canonRoot) { return p }
+                        if p.hasPrefix(rawRoot) {
+                            return canonRoot + p.dropFirst(rawRoot.count)
+                        }
+                        return url.standardizedFileURL.resolvingSymlinksInPath().path
+                    }
+                    let oldSet = Set(oldItemsSnapshot.map(fastCanonical))
+                    let newSet = Set(scanned.map(fastCanonical))
+                    return .success((scanned, oldSet == newSet, rawRoot, canonRoot))
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard !Task.isCancelled, let self, self.scanGeneration == token, self.folder == folder,
                   !self.busy, !self.exporting, !self.presentingFileAction else { return }
-            guard case .success(let scanned) = outcome else { return }
+            guard case .success(let (scanned, unchanged, rawRoot, canonRoot)) = diffOutcome else { return }
 
-            let canonical: (URL) -> String = { $0.standardizedFileURL.resolvingSymlinksInPath().path }
-            let oldSet = Set(self.items.map(canonical))
-            let newSet = Set(scanned.map(canonical))
+            let canonical: (URL) -> String = { url in
+                let p = url.standardizedFileURL.path
+                if p.hasPrefix(canonRoot) { return p }
+                if p.hasPrefix(rawRoot) {
+                    return canonRoot + p.dropFirst(rawRoot.count)
+                }
+                return url.standardizedFileURL.resolvingSymlinksInPath().path
+            }
 
-            if oldSet == newSet {
+            if unchanged {
                 // Still check if a companion MOV arrived for the currently displayed still photo.
-                if !self.isVideo, self.livePhotoVideoURL == nil, let current = self.displayedURL,
-                   let live = LivePhotoDetector.companionVideo(for: current) {
+                if !self.isVideo, self.livePhotoVideoURL == nil, let current = self.displayedURL {
+                    let live = await Task.detached(priority: .utility) {
+                        LivePhotoDetector.companionVideo(for: current)
+                    }.value
+                    guard !Task.isCancelled, self.scanGeneration == token, self.displayedURL == current, let live else { return }
                     self.livePhotoVideoURL = live
                     self.mediaKind = .livePhoto
                     self.probeLiveMetadata(live)
@@ -326,11 +355,16 @@ final class ViewerModel: ObservableObject {
                 if self.displayedURL != nil {
                     self.displayedIndex = newPos
                 }
-                if !self.isVideo, self.livePhotoVideoURL == nil,
-                   let live = LivePhotoDetector.companionVideo(for: updated[newPos]) {
-                    self.livePhotoVideoURL = live
-                    self.mediaKind = .livePhoto
-                    self.probeLiveMetadata(live)
+                if !self.isVideo, self.livePhotoVideoURL == nil {
+                    let target = updated[newPos]
+                    let live = await Task.detached(priority: .utility) {
+                        LivePhotoDetector.companionVideo(for: target)
+                    }.value
+                    if !Task.isCancelled, self.scanGeneration == token, self.displayedURL == target, let live {
+                        self.livePhotoVideoURL = live
+                        self.mediaKind = .livePhoto
+                        self.probeLiveMetadata(live)
+                    }
                 }
                 if !self.loadingImage { self.preloadNeighbors() }
             } else if updated.isEmpty {
@@ -435,6 +469,7 @@ final class ViewerModel: ObservableObject {
 
     func scan(_ folderURL: URL, selected: URL?, includeSelected: Bool = false, afterConfirmation: Bool = false, notifyIndexedCount: Bool = false) {
         clearAccessRequest()
+        scanTask?.cancel(); scanTask = nil
         cancelImageLoading()
         stopWatchingFolder()
         let token = UUID(); scanGeneration = token
@@ -442,34 +477,34 @@ final class ViewerModel: ObservableObject {
         FolderAccessStore.shared.activateRememberedAccess(to: folderURL)
         busy = true; busyText = "正在读取文件夹…"
         if selected == nil && recursive {
-            Task {
+            scanTask = Task { [weak self] in
                 let firstOutcome = await Task.detached(priority: .userInitiated) {
                     Result { try ImageEngine.firstReadableMedia(in: folderURL, recursive: true, filter: filter) }
                 }.value
-                guard token == scanGeneration else { return }
+                guard !Task.isCancelled, let self, token == self.scanGeneration else { return }
                 guard case .success(let maybeFirst) = firstOutcome else {
                     if case .failure(let problem) = firstOutcome {
-                        handleScanFailure(problem, folderURL: folderURL, selected: nil, afterConfirmation: afterConfirmation)
+                        self.handleScanFailure(problem, folderURL: folderURL, selected: nil, afterConfirmation: afterConfirmation)
                     }
                     return
                 }
                 guard let first = maybeFirst else {
-                    image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); mediaKind = .none; title = folderURL.lastPathComponent; imageID = UUID()
+                    self.image = nil; self.cgImage = nil; self.memoryImage = nil; self.displayedURL = nil; self.displayedIndex = nil; self.details = ImageDetails(); self.mediaKind = .none; self.title = folderURL.lastPathComponent; self.imageID = UUID()
                     self.folder = folderURL; self.items = []; self.index = 0
                     self.startWatchingFolder(folderURL)
-                    busy = false; notify("文件夹及子文件夹里没有符合筛选条件的图片或视频")
+                    self.busy = false; self.notify("文件夹及子文件夹里没有符合筛选条件的图片或视频")
                     ViewerSettings.shared.rememberBrowsingFolder(folderURL)
                     return
                 }
                 self.folder = folderURL; self.items = [first]; self.index = 0; self.busy = false
-                requestImage(first, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
+                self.requestImage(first, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
                 ViewerSettings.shared.rememberBrowsingFolder(folderURL)
-                restoreCanvasFocus()
+                self.restoreCanvasFocus()
 
                 let fullOutcome = await Task.detached(priority: .utility) {
                     Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: true, filter: filter), descending: descending) }
                 }.value
-                guard token == scanGeneration, self.folder == folderURL else { return }
+                guard !Task.isCancelled, token == self.scanGeneration, self.folder == folderURL else { return }
                 guard case .success(var files) = fullOutcome else {
                     self.startWatchingFolder(folderURL)
                     return
@@ -494,18 +529,18 @@ final class ViewerModel: ObservableObject {
                 self.updateWindowTitle()
                 self.preloadNeighbors()
                 if notifyIndexedCount && files.count > 1 {
-                    notify("已索引共 \(files.count) 个媒体文件（含子文件夹）")
+                    self.notify("已索引共 \(files.count) 个媒体文件（含子文件夹）")
                 }
             }
             return
         }
 
-        Task {
+        scanTask = Task { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) { Result { order.sorted(try ImageEngine.readableFiles(in: folderURL, recursive: recursive, filter: filter), descending: descending) } }.value
-            guard token == scanGeneration else { return }
+            guard !Task.isCancelled, let self, token == self.scanGeneration else { return }
             guard case .success(var files) = outcome else {
                 if case .failure(let problem) = outcome {
-                    handleScanFailure(problem, folderURL: folderURL, selected: selected, afterConfirmation: afterConfirmation)
+                    self.handleScanFailure(problem, folderURL: folderURL, selected: selected, afterConfirmation: afterConfirmation)
                 }
                 return
             }
@@ -520,13 +555,13 @@ final class ViewerModel: ObservableObject {
             self.folder = folderURL; self.items = files; self.index = selected.flatMap { files.firstIndex(of: $0) } ?? 0
             self.startWatchingFolder(folderURL)
             if files.isEmpty {
-                image = nil; cgImage = nil; memoryImage = nil; displayedURL = nil; displayedIndex = nil; details = ImageDetails(); mediaKind = .none; title = folderURL.lastPathComponent; imageID = UUID()
-                busy = false; notify("文件夹里没有符合筛选条件的图片或视频")
+                self.image = nil; self.cgImage = nil; self.memoryImage = nil; self.displayedURL = nil; self.displayedIndex = nil; self.details = ImageDetails(); self.mediaKind = .none; self.title = folderURL.lastPathComponent; self.imageID = UUID()
+                self.busy = false; self.notify("文件夹里没有符合筛选条件的图片或视频")
             } else {
-                busy = false
-                if let url = requestedURL {
-                    requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
-                    restoreCanvasFocus()
+                self.busy = false
+                if let url = self.requestedURL {
+                    self.requestImage(url, page: 0, edits: [], resetView: true, afterConfirmation: afterConfirmation)
+                    self.restoreCanvasFocus()
                 }
             }
             ViewerSettings.shared.rememberBrowsingFolder(folderURL)
@@ -601,6 +636,9 @@ final class ViewerModel: ObservableObject {
         cancelCrop()
         let folderPromptWasShown = accessRequest != nil
         imageTask?.cancel(); indicatorTask?.cancel()
+        if !prefetchedURLs.contains(url) {
+            prefetchTask?.cancel(); prefetchTask = nil; prefetchedURLs.removeAll()
+        }
         let token = UUID(); generation = token
         requestedPage = targetPage; loadingImage = true; showImageLoadingIndicator = false
         cancelTextRecognition()
@@ -623,13 +661,16 @@ final class ViewerModel: ObservableObject {
                     }.value
                 }
                 try Task.checkCancellation()
+                let vid = ImageEngine.isVideo(url)
+                let live: URL? = vid ? nil : await Task.detached(priority: .utility) {
+                    LivePhotoDetector.companionVideo(for: url)
+                }.value
+                try Task.checkCancellation()
                 guard let self, token == self.generation else { return }
                 // Commit image identity, metadata and view reset together; keep the old canvas stable until now.
                 self.image = result.displayImage; self.cgImage = result.cgImage; self.details = result.details; self.memoryImage = nil
                 self.displayedURL = url; self.displayedIndex = self.items.firstIndex(of: url); self.page = targetPage; self.edits = targetEdits
                 self.title = url.lastPathComponent; self.cancelTextRecognition()
-                let vid = ImageEngine.isVideo(url)
-                let live = vid ? nil : LivePhotoDetector.companionVideo(for: url)
                 self.isVideo = vid; self.livePhotoVideoURL = live; self.livePlaybackActive = false
                 self.mediaKind = self.resolveMediaKind(details: result.details, isVideo: vid, liveURL: live, hasContent: true)
                 if vid {
@@ -678,7 +719,7 @@ final class ViewerModel: ObservableObject {
         cancelCrop()
         cancelTextRecognition()
         generation = UUID(); imageTask?.cancel(); imageTask = nil
-        prefetchTask?.cancel(); prefetchTask = nil
+        prefetchTask?.cancel(); prefetchTask = nil; prefetchedURLs.removeAll()
         finishImageLoading()
     }
 
@@ -691,6 +732,7 @@ final class ViewerModel: ObservableObject {
             if items.indices.contains(position), position != index, !neighbors.contains(items[position]) { neighbors.append(items[position]) }
         }
         let loader = imageLoader
+        prefetchedURLs = Set(neighbors)
         prefetchTask = Task {
             for url in neighbors {
                 guard !Task.isCancelled else { return }
@@ -1219,16 +1261,17 @@ final class ViewerModel: ObservableObject {
         if output.standardizedFileURL == currentURL?.standardizedFileURL { error = "请选择新的文件名，保留原图。"; return }
         let url = currentURL, edits = self.edits, page = self.page, memory = memoryImage
         exporting = true
-        Task {
+        Task { [weak self] in
             do {
                 try await Task.detached(priority: .userInitiated) {
                     let base = try url.map { try ImageEngine.baseImage($0, page: page) } ?? memory ?? preview
                     let rendered = try ImageEngine.apply(edits, to: base)
                     try ImageEngine.export(rendered, to: output, kind: kind, quality: quality, maxLength: maxLength)
                 }.value
-                showExport = false; notify("已导出：\(output.lastPathComponent)")
-            } catch { self.error = error.localizedDescription }
-            exporting = false
+                guard let self else { return }
+                self.showExport = false; self.notify("已导出：\(output.lastPathComponent)")
+            } catch { self?.error = error.localizedDescription }
+            self?.exporting = false
         }
     }
 
@@ -1294,32 +1337,33 @@ final class ViewerModel: ObservableObject {
     }
 
     func captureVideoFrame(_ action: FrameCaptureAction) {
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 let rawCG: CGImage
-                if isShowingVideoPlayer {
-                    rawCG = try await mediaPlayer.captureCurrentFrame()
-                } else if let cg = cgImage {
+                if self.isShowingVideoPlayer {
+                    rawCG = try await self.mediaPlayer.captureCurrentFrame()
+                } else if let cg = self.cgImage {
                     rawCG = cg
                 } else { return }
-                let finalCG = try ImageEngine.apply(edits, to: rawCG)
+                let finalCG = try ImageEngine.apply(self.edits, to: rawCG)
                 let nsImg = NSImage(cgImage: finalCG, size: NSSize(width: finalCG.width, height: finalCG.height))
                 switch action {
                 case .copy:
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.writeObjects([nsImg])
-                    notify("已复制当前画面帧到剪贴板")
+                    self.notify("已复制当前画面帧到剪贴板")
                 case .pin:
-                    AppCoordinator.shared.pinImage(nsImg, title: "\(title) · 截帧")
-                    notify("已将当前画面帧贴图置顶")
+                    AppCoordinator.shared.pinImage(nsImg, title: "\(self.title) · 截帧")
+                    self.notify("已将当前画面帧贴图置顶")
                 case .save:
-                    let folder = currentURL?.deletingLastPathComponent()
+                    let folder = self.currentURL?.deletingLastPathComponent()
                         ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
                         ?? FileManager.default.homeDirectoryForCurrentUser
-                    let stem = currentURL?.deletingPathExtension().lastPathComponent ?? title
-                    let dest = ImageEngine.uniqueURL(in: folder, stem: "\(stem)-帧\(mediaPlayer.currentFrame)", ext: "png")
+                    let stem = self.currentURL?.deletingPathExtension().lastPathComponent ?? self.title
+                    let dest = ImageEngine.uniqueURL(in: folder, stem: "\(stem)-帧\(self.mediaPlayer.currentFrame)", ext: "png")
                     try ImageEngine.export(finalCG, to: dest, kind: .png)
-                    notify("已截取当前帧：\(dest.lastPathComponent)")
+                    self.notify("已截取当前帧：\(dest.lastPathComponent)")
                 }
             } catch {
                 self.error = error.localizedDescription
@@ -1380,15 +1424,16 @@ final class ViewerModel: ObservableObject {
             panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let folder = panel.url else { return }
             exporting = true
-            Task {
+            Task { [weak self] in
+                guard let self else { return }
                 do {
                     guard let vid = videoSrc else { throw ViewerError.message("当前文件不包含实况或视频轨。") }
-                    let resolved = try await resolveExportCGImage(preferVideoFrame: true)
+                    let resolved = try await self.resolveExportCGImage(preferVideoFrame: true)
                     let coverCG = resolved.alreadyEdited ? resolved.cg : try ImageEngine.apply(edits, to: resolved.cg)
                     let saved = try await MediaConverter.exportLivePair(image: coverCG, videoURL: vid, folder: folder, stem: "\(stem)-实况", quality: quality, maxLength: maxLength)
-                    showExport = false; notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
+                    self.showExport = false; self.notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
                 } catch { self.error = error.localizedDescription }
-                exporting = false
+                self.exporting = false
             }
             return
         }
@@ -1398,12 +1443,13 @@ final class ViewerModel: ObservableObject {
         panel.nameFieldStringValue = "\(stem)-WhiteSee.\(target.ext)"
         guard panel.runModal() == .OK, let output = panel.url else { return }
         exporting = true
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 switch target {
                 case .png, .framePNG, .jpeg, .frameJPEG, .heic, .tiff, .bmp, .pdf:
                     let preferFrame = (target == .png || target == .framePNG || target == .jpeg || target == .frameJPEG)
-                    let resolved = try await resolveExportCGImage(preferVideoFrame: preferFrame)
+                    let resolved = try await self.resolveExportCGImage(preferVideoFrame: preferFrame)
                     let kind: ExportKind = {
                         switch target {
                         case .png, .framePNG: return .png
@@ -1419,7 +1465,7 @@ final class ViewerModel: ObservableObject {
                         try ImageEngine.export(rendered, to: output, kind: kind, quality: quality, maxLength: maxLength)
                     }.value
                 case .imageToMP4:
-                    let resolved = try await resolveExportCGImage(preferVideoFrame: false)
+                    let resolved = try await self.resolveExportCGImage(preferVideoFrame: false)
                     let rendered = resolved.alreadyEdited ? resolved.cg : try await Task.detached(priority: .userInitiated) {
                         try ImageEngine.apply(edits, to: resolved.cg)
                     }.value
@@ -1436,9 +1482,9 @@ final class ViewerModel: ObservableObject {
                 case .livePair:
                     break
                 }
-                showExport = false; notify("转换成功：\(output.lastPathComponent)")
+                self.showExport = false; self.notify("转换成功：\(output.lastPathComponent)")
             } catch { self.error = error.localizedDescription }
-            exporting = false
+            self.exporting = false
         }
     }
 

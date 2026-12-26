@@ -54,10 +54,57 @@ class UpdateInfo:
     portable_sha256: str = ""
 
 
+def parse_semver(tag: str) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """Parse semver tag into (core_ints, prerelease_parts), ignoring +build metadata."""
+    s = (tag or "").strip().lstrip("vV")
+    if "+" in s:
+        s = s.split("+", 1)[0]
+    if "-" in s:
+        core_str, pre_str = s.split("-", 1)
+    else:
+        core_str, pre_str = s, ""
+    core = tuple(int(x) for x in re.findall(r"\d+", core_str)) or (0,)
+    pre = tuple(p.lower() for p in pre_str.split(".") if p) if pre_str else ()
+    return core, pre
+
+
 def parse_version(tag: str) -> tuple[int, ...]:
-    """Parse 'v1.11.0' or '1.11.0' into a comparable tuple of ints."""
-    nums = [int(x) for x in re.findall(r"\d+", tag or "")]
-    return tuple(nums) if nums else (0,)
+    """Parse 'v1.11.0' or '1.11.0' core numeric tuple (use is_newer_version for prerelease semantics)."""
+    return parse_semver(tag)[0]
+
+
+def compare_versions(a: str, b: str) -> int:
+    """Return -1 if a < b, 0 if equal, 1 if a > b with semver prerelease ordering."""
+    ca, pa = parse_semver(a)
+    cb, pb = parse_semver(b)
+    n = max(len(ca), len(cb))
+    for i in range(n):
+        va = ca[i] if i < len(ca) else 0
+        vb = cb[i] if i < len(cb) else 0
+        if va != vb:
+            return 1 if va > vb else -1
+    if bool(pa) != bool(pb):
+        return -1 if pa else 1  # prerelease < release
+    pn = max(len(pa), len(pb))
+    for i in range(pn):
+        if i >= len(pa):
+            return -1
+        if i >= len(pb):
+            return 1
+        xa, xb = pa[i], pb[i]
+        if xa == xb:
+            continue
+        ia, ib = xa.isdigit(), xb.isdigit()
+        if ia and ib:
+            return 1 if int(xa) > int(xb) else -1
+        if ia != ib:
+            return -1 if ia else 1
+        return 1 if xa > xb else -1
+    return 0
+
+
+def is_newer_version(remote: str, current: str) -> bool:
+    return compare_versions(remote, current) > 0
 
 
 def _parse_sha256_digest(raw: object) -> str:
@@ -65,6 +112,40 @@ def _parse_sha256_digest(raw: object) -> str:
     if s.startswith("sha256:"):
         s = s[7:].strip()
     return s if re.fullmatch(r"[0-9a-f]{64}", s) else ""
+
+
+def parse_sha256_manifest(text: str, asset_name: str) -> str:
+    """Extract a 64-hex SHA-256 digest matching `asset_name` from SHA256SUMS.txt content."""
+    target = (asset_name or "").strip().lower()
+    if not target or not text:
+        return ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest = _parse_sha256_digest(parts[0])
+        name = parts[1].strip().lstrip("*").lower()
+        if digest and name == target:
+            return digest
+    return ""
+
+
+def _fetch_sha256_sums(tag: str, timeout: float = 8.0) -> str:
+    safe_tag = (tag or "").strip()
+    if not safe_tag:
+        return ""
+    sums_url = f"https://github.com/{GITHUB_REPO}/releases/download/{safe_tag}/SHA256SUMS.txt"
+    try:
+        req = urllib.request.Request(sums_url, headers={"User-Agent": "WhiteSee-Updater"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return ""
+            return resp.read(65_536).decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
 
 
 def _format_changelog_lines(text: str) -> str:
@@ -150,6 +231,7 @@ def _check_via_web_redirect(current_version: str, timeout: float) -> UpdateInfo 
     )
     raw_notes = frag_m.group(1) if frag_m else ""
     notes = extract_clean_release_notes(raw_notes, tag=tag)
+    sums_text = _fetch_sha256_sums(tag, timeout=timeout)
     return UpdateInfo(
         version=ver,
         tag=tag,
@@ -157,7 +239,9 @@ def _check_via_web_redirect(current_version: str, timeout: float) -> UpdateInfo 
         html_url=final_url,
         setup_url=setup_url,
         portable_url=portable_url,
-        is_newer=parse_version(ver) > parse_version(current_version),
+        is_newer=is_newer_version(ver, current_version),
+        setup_sha256=parse_sha256_manifest(sums_text, setup_url.rsplit("/", 1)[-1]),
+        portable_sha256=parse_sha256_manifest(sums_text, portable_url.rsplit("/", 1)[-1]),
     )
 
 
@@ -196,6 +280,13 @@ def fetch_latest_release(current_version: str, timeout: float = 8.0) -> UpdateIn
                     portable_url = dl or portable_url
                     portable_size = size
                     portable_sha256 = sha
+            if not setup_sha256 or not portable_sha256:
+                sums_text = _fetch_sha256_sums(tag, timeout=timeout)
+                if sums_text:
+                    if not setup_sha256:
+                        setup_sha256 = parse_sha256_manifest(sums_text, setup_url.rsplit("/", 1)[-1])
+                    if not portable_sha256:
+                        portable_sha256 = parse_sha256_manifest(sums_text, portable_url.rsplit("/", 1)[-1])
             raw_body = str(payload.get("body") or "")
             info = UpdateInfo(
                 version=ver,
@@ -204,7 +295,7 @@ def fetch_latest_release(current_version: str, timeout: float = 8.0) -> UpdateIn
                 html_url=str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/{tag}"),
                 setup_url=setup_url,
                 portable_url=portable_url,
-                is_newer=parse_version(ver) > parse_version(current_version),
+                is_newer=is_newer_version(ver, current_version),
                 setup_size=setup_size,
                 setup_sha256=setup_sha256,
                 portable_size=portable_size,
@@ -338,13 +429,14 @@ def find_cached_package(
         return None
     meta_sha = _parse_sha256_digest(meta.get("sha256"))
     exp_sha = _parse_sha256_digest(expected_sha256)
-    if not meta_sha or (exp_sha and meta_sha != exp_sha):
+    # Fail closed: never reuse a cached installer without an authoritative expected SHA-256.
+    if not exp_sha or not meta_sha or meta_sha != exp_sha:
         return None
     try:
         actual_sha = compute_file_sha256(dest)
     except OSError:
         return None
-    if actual_sha != meta_sha or (exp_sha and actual_sha != exp_sha):
+    if actual_sha != meta_sha or actual_sha != exp_sha:
         return None
     if not _verify_package_header(dest, is_setup):
         return None
@@ -369,7 +461,7 @@ def cleanup_obsolete_cache(
             keep_names.update({meta_asset, meta_asset + ".part", CACHE_META_NAME})
         ver_prefix = f"WhiteSee-{keep_version}-"
     elif current_version:
-        if meta_ver and parse_version(meta_ver) > parse_version(current_version) and meta_asset:
+        if meta_ver and is_newer_version(meta_ver, current_version) and meta_asset:
             keep_names.update({meta_asset, meta_asset + ".part", CACHE_META_NAME})
         ver_prefix = ""
     else:
@@ -486,6 +578,11 @@ def _probe_fastest_routes(
     return ordered
 
 
+def _content_range_matches_start(header_val: str, expected_start: int) -> bool:
+    m = re.match(r"^\s*bytes\s+(\d+)-(\d+|\*)/(\d+|\*)\s*$", header_val or "", re.I)
+    return bool(m and int(m.group(1)) == expected_start)
+
+
 def _download_parallel_ranges(
     url: str,
     tmp_path: Path,
@@ -521,72 +618,78 @@ def _download_parallel_ranges(
         speed = done_now / max(0.05, now - t0)
         progress_emit(done_now, total, speed, route_label)
 
-    def _worker() -> None:
-        while not stop_event.is_set():
-            if cancel_check and cancel_check():
-                stop_event.set()
-                errors.append(RuntimeError("已取消下载"))
-                return
-            try:
-                start, end = q.get_nowait()
-            except queue.Empty:
-                return
-            expected_len = end - start + 1
-            last_err: Exception | None = None
-            for attempt in range(3):
-                if stop_event.is_set() or (cancel_check and cancel_check()):
+    wf = open(tmp_path, "r+b")
+    try:
+        def _worker() -> None:
+            while not stop_event.is_set():
+                if cancel_check and cancel_check():
                     stop_event.set()
+                    errors.append(RuntimeError("已取消下载"))
                     return
-                written_here = 0
                 try:
-                    req = urllib.request.Request(
-                        url,
-                        headers={"User-Agent": "WhiteSee-Updater", "Range": f"bytes={start}-{end}"},
-                    )
-                    with urllib.request.urlopen(req, timeout=timeout) as resp:
-                        if getattr(resp, "status", 0) != 206:
-                            raise ValueError(f"分片请求返回异常状态 HTTP {getattr(resp, 'status', 0)}")
-                        pos = start
-                        while True:
-                            if stop_event.is_set() or (cancel_check and cancel_check()):
-                                stop_event.set()
-                                errors.append(RuntimeError("已取消下载"))
-                                return
-                            block = resp.read(262144)
-                            if not block:
-                                break
-                            if written_here + len(block) > expected_len:
-                                raise ValueError("分片字节数超出预期")
-                            with file_lock:
-                                with open(tmp_path, "r+b") as wf:
+                    start, end = q.get_nowait()
+                except queue.Empty:
+                    return
+                expected_len = end - start + 1
+                last_err: Exception | None = None
+                for attempt in range(3):
+                    if stop_event.is_set() or (cancel_check and cancel_check()):
+                        stop_event.set()
+                        return
+                    written_here = 0
+                    try:
+                        req = urllib.request.Request(
+                            url,
+                            headers={"User-Agent": "WhiteSee-Updater", "Range": f"bytes={start}-{end}"},
+                        )
+                        with urllib.request.urlopen(req, timeout=timeout) as resp:
+                            if getattr(resp, "status", 0) != 206:
+                                raise ValueError(f"分片请求返回异常状态 HTTP {getattr(resp, 'status', 0)}")
+                            cr = resp.headers.get("Content-Range") or ""
+                            if not _content_range_matches_start(cr, start):
+                                raise ValueError(f"分片 Content-Range 起始偏移不匹配: {cr}")
+                            pos = start
+                            while True:
+                                if stop_event.is_set() or (cancel_check and cancel_check()):
+                                    stop_event.set()
+                                    errors.append(RuntimeError("已取消下载"))
+                                    return
+                                block = resp.read(262144)
+                                if not block:
+                                    break
+                                if written_here + len(block) > expected_len:
+                                    raise ValueError("分片字节数超出预期")
+                                with file_lock:
                                     wf.seek(pos)
                                     wf.write(block)
-                            pos += len(block)
-                            written_here += len(block)
+                                pos += len(block)
+                                written_here += len(block)
+                                with prog_lock:
+                                    state["done"] += len(block)
+                                _emit(False)
+                        if written_here != expected_len:
+                            raise ValueError(f"分片不完整 ({written_here}/{expected_len})")
+                        last_err = None
+                        break
+                    except Exception as exc:
+                        if written_here:
                             with prog_lock:
-                                state["done"] += len(block)
-                            _emit(False)
-                    if written_here != expected_len:
-                        raise ValueError(f"分片不完整 ({written_here}/{expected_len})")
-                    last_err = None
-                    break
-                except Exception as exc:
-                    if written_here:
-                        with prog_lock:
-                            state["done"] = max(0, state["done"] - written_here)
-                    last_err = exc
-                    if attempt < 2:
-                        time.sleep(0.35 * (attempt + 1))
-            if last_err is not None:
-                stop_event.set()
-                errors.append(last_err)
-                return
+                                state["done"] = max(0, state["done"] - written_here)
+                        last_err = exc
+                        if attempt < 2:
+                            time.sleep(0.35 * (attempt + 1))
+                if last_err is not None:
+                    stop_event.set()
+                    errors.append(last_err)
+                    return
 
-    threads = [threading.Thread(target=_worker, daemon=True) for _ in range(min(workers, max(1, (total + chunk_size - 1) // chunk_size)))]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join()
+        threads = [threading.Thread(target=_worker, daemon=True) for _ in range(min(workers, max(1, (total + chunk_size - 1) // chunk_size)))]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    finally:
+        wf.close()
 
     if cancel_check and cancel_check():
         raise RuntimeError("已取消下载")
@@ -616,7 +719,11 @@ def _download_single_stream(
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         status = getattr(resp, "status", 200)
         resuming = existing > 0 and status == 206
-        if not resuming:
+        if resuming:
+            cr = resp.headers.get("Content-Range") or ""
+            if not _content_range_matches_start(cr, existing):
+                raise ValueError(f"续传 Content-Range 起始偏移不匹配: {cr}")
+        else:
             existing = 0
         total = expected_size
         if status == 206:
@@ -667,6 +774,8 @@ def download_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_suffix(dest.suffix + ".part")
     exp_sha = _parse_sha256_digest(expected_sha256)
+    if not exp_sha:
+        raise ValueError("发布包缺少可信 SHA-256 校验值，已拒绝自动下载与安装。")
 
     def _emit(done: int, total: int, speed: float, route_label: str) -> None:
         if speed_cb:
@@ -730,10 +839,9 @@ def download_file(
                 raise ValueError(f"文件大小不匹配 ({actual_size}/{expected_size})")
             if not _verify_package_header(tmp_path, is_setup):
                 raise ValueError("安装包文件头校验失败")
-            if exp_sha:
-                actual_sha = compute_file_sha256(tmp_path)
-                if actual_sha != exp_sha:
-                    raise ValueError("SHA-256 完整性校验失败")
+            actual_sha = compute_file_sha256(tmp_path)
+            if actual_sha != exp_sha:
+                raise ValueError("SHA-256 完整性校验失败")
 
             os.replace(tmp_path, dest)
             return dest
@@ -879,7 +987,7 @@ def consume_pending_update_version(current_version: str, cache_dir: Path | None 
         pass
     if not pending_ver:
         return False
-    return parse_version(current_version) >= parse_version(pending_ver)
+    return compare_versions(current_version, pending_ver) >= 0
 
 
 def launch_update_install(
@@ -955,7 +1063,7 @@ def launch_update_install(
     ps_script = (
         f"Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue\r\n"
         "Start-Sleep -Milliseconds 400\r\n"
-        f"& robocopy {src_q} {dst_q} /E /R:6 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n"
+        f"& robocopy {src_q} {dst_q} /MIR /XD .config /R:6 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n"
         "$rc = $LASTEXITCODE\r\n"
         "if ($rc -lt 8) {\r\n"
         f"    Remove-Item -Path {zip_q} -Force -ErrorAction SilentlyContinue\r\n"

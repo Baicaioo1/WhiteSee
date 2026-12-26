@@ -111,17 +111,17 @@ def find_first_media_in_folder(
         except OSError:
             continue
         if candidates:
-            non_mov_stems = {
+            live_still_stems = {
                 os.path.splitext(os.path.basename(p))[0].lower()
                 for p in candidates
-                if os.path.splitext(p)[1].lower() != ".mov"
+                if os.path.splitext(p)[1].lower() in LIVE_STILL_EXTENSIONS
             }
             pool = [
                 p
                 for p in candidates
                 if not (
                     os.path.splitext(p)[1].lower() == ".mov"
-                    and os.path.splitext(os.path.basename(p))[0].lower() in non_mov_stems
+                    and os.path.splitext(os.path.basename(p))[0].lower() in live_still_stems
                 )
             ] or candidates
             pool.sort(key=lambda p: natural_sort_key(os.path.basename(p)))

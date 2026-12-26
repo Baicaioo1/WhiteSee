@@ -151,13 +151,18 @@ def cleanup(include_build=False):
                 path.rmdir()
         if not any(qa.iterdir()):
             qa.rmdir()
-    for record in registrations():
+    regs = registrations()
+    unregistered_known = False
+    for record in regs:
         path = Path(record['path'])
         if path != INSTALLED and known_path(path):
             unregister(path); report['unregistered'].append(str(path))
+            unregistered_known = True
+    reregistered_installed = False
     if owned(INSTALLED):
         subprocess.run([str(LSREGISTER), '-f', str(INSTALLED)], check=True, capture_output=True)
-    report['remaining_registrations'] = registrations()
+        reregistered_installed = True
+    report['remaining_registrations'] = registrations() if (unregistered_known or reregistered_installed) else regs
     report['test_data_removed'] = clear_test_data()
     (BUILD / '应用副本清理记录.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
     print('CLEANUP: removed', len(report['removed']), 'archived', len(report['archives']), 'running preserved', len(report['in_use_preserved']), 'remaining registrations', len(report['remaining_registrations']), flush=True)

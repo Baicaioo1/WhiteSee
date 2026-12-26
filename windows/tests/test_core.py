@@ -1,0 +1,321 @@
+"""Cross-platform stdlib unit tests for WhiteSee Windows core modules."""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import importlib.util
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+
+WINDOWS_ROOT = Path(__file__).resolve().parents[1]
+if str(WINDOWS_ROOT) not in sys.path:
+    sys.path.insert(0, str(WINDOWS_ROOT))
+
+
+def _install_pyside6_stubs() -> None:
+    if importlib.util.find_spec("PySide6") is not None:
+        return
+
+    pyside6 = types.ModuleType("PySide6")
+    qtcore = types.ModuleType("PySide6.QtCore")
+    qtgui = types.ModuleType("PySide6.QtGui")
+
+    class _DummySignalInstance:
+        def __init__(self) -> None:
+            self._slots = []
+
+        def connect(self, fn) -> None:
+            self._slots.append(fn)
+
+        def emit(self, *args) -> None:
+            for fn in list(self._slots):
+                fn(*args)
+
+    class _DummySignal:
+        def __init__(self, *args, **kwargs) -> None:
+            self._name = None
+
+        def __set_name__(self, owner, name) -> None:
+            self._name = f"_sig_{name}"
+
+        def __get__(self, instance, owner):
+            if instance is None:
+                return self
+            sig = instance.__dict__.get(self._name)
+            if sig is None:
+                sig = _DummySignalInstance()
+                instance.__dict__[self._name] = sig
+            return sig
+
+    class _QObject:
+        def __init__(self, parent=None) -> None:
+            pass
+
+    class _QRunnable:
+        def __init__(self) -> None:
+            pass
+
+        def setAutoDelete(self, _v: bool) -> None:
+            pass
+
+    class _QThreadPool:
+        _inst = None
+
+        @classmethod
+        def globalInstance(cls):
+            if cls._inst is None:
+                cls._inst = cls()
+            return cls._inst
+
+        def start(self, _task, priority: int = 0) -> None:
+            pass
+
+    class _QImage:
+        def __init__(self, byte_size: int = 0, null: bool = False) -> None:
+            self._bytes = byte_size
+            self._null = null
+
+        def isNull(self) -> bool:
+            return self._null
+
+        def sizeInBytes(self) -> int:
+            return self._bytes
+
+    class _QPixmap:
+        @classmethod
+        def fromImage(cls, img):
+            return cls()
+
+        def isNull(self) -> bool:
+            return False
+
+    qtcore.QByteArray = bytes
+    qtcore.QMarginsF = object
+    qtcore.QObject = _QObject
+    qtcore.QRect = object
+    qtcore.QRectF = object
+    qtcore.QRunnable = _QRunnable
+    qtcore.QSize = tuple
+    qtcore.QSizeF = tuple
+    qtcore.Qt = types.SimpleNamespace(
+        AspectRatioMode=types.SimpleNamespace(KeepAspectRatio=0),
+        TransformationMode=types.SimpleNamespace(SmoothTransformation=1),
+        GlobalColor=types.SimpleNamespace(transparent=0),
+    )
+    qtcore.QThreadPool = _QThreadPool
+    qtcore.Signal = _DummySignal
+
+    qtgui.QColor = object
+    qtgui.QFont = object
+    qtgui.QImage = _QImage
+    qtgui.QImageReader = object
+    qtgui.QPageLayout = object
+    qtgui.QPageSize = object
+    qtgui.QPainter = object
+    qtgui.QPainterPath = object
+    qtgui.QPdfWriter = object
+    qtgui.QPen = object
+    qtgui.QPixmap = _QPixmap
+    qtgui.QTransform = object
+
+    sys.modules["PySide6"] = pyside6
+    sys.modules["PySide6.QtCore"] = qtcore
+    sys.modules["PySide6.QtGui"] = qtgui
+
+
+_install_pyside6_stubs()
+
+from picview.core import folder_scanner, image_loader, media_engine, updater  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
+
+
+class TestFolderScanner(unittest.TestCase):
+    def test_live_mov_suppression_restricted_to_live_stills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # IMG.heic + IMG.mov -> IMG.heic preferred over companion .mov
+            (root / "IMG.heic").write_bytes(b"h")
+            (root / "IMG.mov").write_bytes(b"m")
+            picked = folder_scanner.find_first_media_in_folder(root)
+            self.assertTrue(picked and picked.endswith("IMG.heic"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # a_clip.mov + a_clip.png -> png is not a Live Photo still, so mov is NOT suppressed
+            (root / "a_clip.mov").write_bytes(b"m")
+            (root / "a_clip.png").write_bytes(b"p")
+            # Natural order puts .mov before .png when not suppressed
+            picked = folder_scanner.find_first_media_in_folder(root)
+            self.assertTrue(picked and picked.endswith("a_clip.mov"))
+
+    def test_skips_noise_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nm = root / "node_modules"
+            nm.mkdir()
+            (nm / "hidden.png").write_bytes(b"x")
+            pc = root / "__pycache__"
+            pc.mkdir()
+            (pc / "cached.png").write_bytes(b"x")
+            real = root / "real.png"
+            real.write_bytes(b"r")
+            found = folder_scanner.scan_folder(root, recursive=True)
+            self.assertEqual([Path(p).name for p in found], ["real.png"])
+
+
+class TestUpdater(unittest.TestCase):
+    def test_prerelease_semver(self) -> None:
+        self.assertFalse(updater.is_newer_version("1.12.0-beta.1", "1.12.0"))
+        self.assertTrue(updater.is_newer_version("1.12.0", "1.12.0-beta.1"))
+        self.assertTrue(updater.is_newer_version("1.12.0-beta.2", "1.12.0-beta.1"))
+        self.assertTrue(updater.is_newer_version("1.12.0-beta.10", "1.12.0-beta.2"))
+        self.assertFalse(updater.is_newer_version("1.12.0+build.1", "1.12.0"))
+        self.assertEqual(updater.compare_versions("1.12.0+b1", "1.12.0+b2"), 0)
+
+    def test_manifest_parser_and_fail_closed_cache(self) -> None:
+        payload = b"MZ" + b"A" * 2048
+        digest = hashlib.sha256(payload).hexdigest()
+        self.assertEqual(updater.parse_sha256_manifest(f"deadbeef  a.exe\n", "a.exe"), "")
+        self.assertEqual(updater.parse_sha256_manifest(f"{digest} *WhiteSee-Setup.exe\n", "WhiteSee-Setup.exe"), digest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp)
+            pkg = cdir / "WhiteSee-9.9.1-Windows-x64-Setup.exe"
+            pkg.write_bytes(payload)
+            updater._write_cache_meta(cdir, "9.9.1", pkg.name, len(payload), digest)
+            # Fail closed when expected_sha256 is empty
+            self.assertIsNone(updater.find_cached_package("9.9.1", pkg.name, True, len(payload), "", cache_dir=cdir))
+            # Reject mismatch
+            self.assertIsNone(updater.find_cached_package("9.9.1", pkg.name, True, len(payload), "0" * 64, cache_dir=cdir))
+            # Accept exact match
+            self.assertEqual(updater.find_cached_package("9.9.1", pkg.name, True, len(payload), digest, cache_dir=cdir), pkg)
+
+    def test_parallel_range_download_and_bad_content_range(self) -> None:
+        payload = b"MZ" + os.urandom(2 * 1024 * 1024 + 12345)
+        digest = hashlib.sha256(payload).hexdigest()
+        bad_range = {"enabled": False}
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                rng = self.headers.get("Range")
+                if rng:
+                    m = re.match(r"bytes=(\d+)-(\d+)", rng)
+                    start, end = int(m.group(1)), min(int(m.group(2)), len(payload) - 1)
+                    body = payload[start : end + 1]
+                    reported_start = start + 1 if bad_range["enabled"] and start > 0 else start
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {reported_start}-{end}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_port}/WhiteSee-Setup.exe"
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "setup.exe"
+                # Fail closed without SHA-256
+                with self.assertRaises(ValueError):
+                    updater.download_file(url, dest, expected_size=len(payload), expected_sha256="", is_setup=True, route_candidates=[("local", url)])
+                # Valid parallel range download
+                out = updater.download_file(url, dest, expected_size=len(payload), expected_sha256=digest, is_setup=True, route_candidates=[("local", url)])
+                self.assertEqual(hashlib.sha256(out.read_bytes()).hexdigest(), digest)
+                # Direct _download_parallel_ranges rejects shifted Content-Range
+                bad_range["enabled"] = True
+                tmp_part = Path(tmp) / "bad.part"
+                with self.assertRaises(ValueError):
+                    updater._download_parallel_ranges(url, tmp_part, len(payload), "local", lambda *_: None, None, 5.0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestMediaEngine(unittest.TestCase):
+    def test_motion_photo_streaming_and_cache_prune(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"V" * 6000
+            jpg_head = b"\xff\xd8\xff\xe1" + f'MicroVideoOffset="{len(fake_mp4)}" '.encode() + b"J" * 5000 + b"\xff\xd9"
+            motion = root / "pixel.jpg"
+            motion.write_bytes(jpg_head + fake_mp4)
+            extracted = media_engine.find_live_photo_video(str(motion))
+            self.assertIsNotNone(extracted)
+            self.assertEqual(Path(extracted).read_bytes(), fake_mp4)
+            Path(extracted).unlink(missing_ok=True)
+
+            # Prune evicts oldest files while sparing .tmp
+            cdir = root / "cache"
+            cdir.mkdir()
+            old_f = cdir / "old.mp4"
+            new_f = cdir / "new.mp4"
+            tmp_f = cdir / "active.tmp"
+            old_f.write_bytes(b"1" * 1000)
+            new_f.write_bytes(b"2" * 1000)
+            tmp_f.write_bytes(b"3" * 500)
+            os.utime(old_f, (time.time() - 100, time.time() - 100))
+            media_engine._prune_temp_cache(cdir, max_bytes=1200)
+            self.assertFalse(old_f.exists())
+            self.assertTrue(new_f.exists())
+            self.assertTrue(tmp_f.exists())
+
+    def test_scrub_engine_joins_all_filmstrip_threads(self) -> None:
+        eng = media_engine.VideoScrubEngine()
+        started = []
+
+        def _fake_run(gen, _path, _dur):
+            started.append(gen)
+            time.sleep(0.05)
+
+        eng._run_filmstrip = _fake_run  # type: ignore[method-assign]
+        eng.start_video("/nonexistent/a.mp4", 1000)
+        eng.start_video("/nonexistent/b.mp4", 1000)
+        time.sleep(0.01)
+        eng.shutdown()
+        self.assertEqual(len(started), 2)
+        self.assertEqual(eng._filmstrip_threads, [])
+
+
+class TestImageLoaderCache(unittest.TestCase):
+    def test_byte_budget_and_stat_invalidation(self) -> None:
+        mgr = image_loader.ImageCacheManager(max_full_items=10, max_full_bytes=16 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "a.png"
+            p2 = Path(tmp) / "b.png"
+            p1.write_bytes(b"1" * 10)
+            p2.write_bytes(b"2" * 10)
+            img1 = image_loader.LoadedImage(str(p1), QImage(10 * 1024 * 1024), 100, 100, "PNG")
+            img2 = image_loader.LoadedImage(str(p2), QImage(10 * 1024 * 1024), 100, 100, "PNG")
+            mgr.put_cached(str(p1), img1)
+            self.assertIsNotNone(mgr.get_cached(str(p1)))
+            mgr.put_cached(str(p2), img2)
+            # 10 MB + 10 MB > 16 MB -> p1 must be evicted
+            self.assertIsNone(mgr.get_cached(str(p1)))
+            self.assertIsNotNone(mgr.get_cached(str(p2)))
+            # Overwrite p2 with new size -> old cache key misses
+            p2.write_bytes(b"2" * 50)
+            self.assertIsNone(mgr.get_cached(str(p2)))
+            g0 = mgr._current_gen()
+            mgr.cancel_pending()
+            self.assertEqual(mgr._current_gen(), g0 + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

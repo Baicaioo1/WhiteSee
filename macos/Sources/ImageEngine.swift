@@ -237,19 +237,30 @@ enum ImageEngine {
         return collapseLiveCompanions(rawMatches, allowed: allowed)
     }
 
+    private static let detailDateLock = NSLock()
+    private static let detailDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return df
+    }()
+    static func formatTimestamp(_ date: Date) -> String {
+        detailDateLock.lock()
+        defer { detailDateLock.unlock() }
+        return detailDateFormatter.string(from: date)
+    }
+
     static func details(_ url: URL, page: Int = 0) -> ImageDetails {
         var result = ImageDetails()
         let ext = url.pathExtension.lowercased()
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
-        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
 
         var basicRows: [(String, String)] = [
             ("文件", url.lastPathComponent),
             ("位置", url.deletingLastPathComponent().path),
             ("大小", ByteCountFormatter.string(fromByteCount: Int64(values?.fileSize ?? 0), countStyle: .file))
         ]
-        if let date = values?.creationDate { basicRows.append(("创建时间", formatter.string(from: date))) }
-        if let date = values?.contentModificationDate { basicRows.append(("修改时间", formatter.string(from: date))) }
+        if let date = values?.creationDate { basicRows.append(("创建时间", formatTimestamp(date))) }
+        if let date = values?.contentModificationDate { basicRows.append(("修改时间", formatTimestamp(date))) }
 
         if isVideo(url) {
             let streamRows: [(String, String)] = [
@@ -431,7 +442,12 @@ enum ImageEngine {
                 }
             }
         }
-        if let image = NSImage(contentsOf: url), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) { return cg }
+        let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if fileBytes > 0, fileBytes <= 64 * 1024 * 1024,
+           let image = NSImage(contentsOf: url),
+           let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return cg
+        }
         if ["ai", "eps", "ps", "sketch"].contains(url.pathExtension.lowercased()) {
             let semaphore = DispatchSemaphore(value: 0)
             var preview: CGImage?
@@ -474,15 +490,23 @@ enum ImageEngine {
         if isCancelled() { throw CancellationError() }
         let cg = try apply(edits, to: base)
         if isCancelled() { throw CancellationError() }
-        var image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        if edits.isEmpty, ["gif", "webp"].contains(url.pathExtension.lowercased()), let animated = NSImage(contentsOf: url) { image = animated; image.size = NSSize(width: cg.width, height: cg.height) }
-        if edits.isEmpty, ["heic", "heif", "avif", "exr", "hdr"].contains(url.pathExtension.lowercased()), let hdr = NSImage(contentsOf: url) { image = hdr; image.size = NSSize(width: cg.width, height: cg.height) }
-        if isCancelled() { throw CancellationError() }
         var detail = details(url, page: page)
         if isVideo(url), detail.width == 0, cg.width > 0 {
             detail.width = cg.width
             detail.height = cg.height
         }
+        var image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let ext = url.pathExtension.lowercased()
+        let fileBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let withinBudget = fileBytes > 0 && fileBytes <= 64 * 1024 * 1024 && (cg.width * cg.height <= 64_000_000)
+        if edits.isEmpty, detail.isAnimated || ["gif", "webp"].contains(ext), withinBudget, let animated = NSImage(contentsOf: url) {
+            image = animated
+            image.size = NSSize(width: cg.width, height: cg.height)
+        } else if edits.isEmpty, ["heic", "heif", "avif", "exr", "hdr"].contains(ext), withinBudget, let hdr = NSImage(contentsOf: url) {
+            image = hdr
+            image.size = NSSize(width: cg.width, height: cg.height)
+        }
+        if isCancelled() { throw CancellationError() }
         return RenderedImage(cgImage: cg, displayImage: image, details: detail)
     }
 

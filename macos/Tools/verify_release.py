@@ -22,7 +22,7 @@ info = plistlib.loads((source / 'Contents/Info.plist').read_bytes())
 version = info['CFBundleShortVersionString']
 assert info['CFBundleName'] == 'WhiteSee' and info['CFBundleDisplayName'] == 'WhiteSee'
 assert info['CFBundleExecutable'] == 'WhiteSee' and info['CFBundleIdentifier'] == 'local.baicai.yinglan'
-stem = 'WhiteSee-' + version + '-Mac通用版-内部测试'
+stem = 'WhiteSee-' + version + '-macOS-Universal'
 log = (project / 'build/最新自检记录.txt').read_text()
 digest = hashlib.sha256((source / 'Contents/MacOS/WhiteSee').read_bytes()).hexdigest()
 assert 'ALL TESTS PASSED' in log and 'Release executable SHA256 (before test bundle re-signing): ' + digest in log

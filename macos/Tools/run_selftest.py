@@ -37,7 +37,12 @@ with tempfile.TemporaryDirectory(prefix='whitesee-selftest-app-') as temporary:
             output.write('Test app declares no document or URL handlers.\n')
             output.flush()
             try:
-                code = subprocess.run([str(binary), '--self-test'], stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
+                cmd = [str(binary), '--self-test']
+                if '--filter' in sys.argv:
+                    idx = sys.argv.index('--filter')
+                    if idx + 1 < len(sys.argv):
+                        cmd += ['--filter', sys.argv[idx + 1]]
+                code = subprocess.run(cmd, stdout=output, stderr=subprocess.STDOUT, timeout=180).returncode
             except subprocess.TimeoutExpired:
                 output.write('\nFAIL: Self-test exceeded 180 seconds.\n')
     finally:

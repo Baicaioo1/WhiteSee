@@ -923,7 +923,7 @@ class PicViewMainWindow(QWidget):
             QTimer.singleShot(0, self._focus_canvas)
         if not self._startup_update_scheduled:
             self._startup_update_scheduled = True
-            from ..core.updater import cleanup_obsolete_cache, consume_pending_update_version, parse_version
+            from ..core.updater import cleanup_obsolete_cache, consume_pending_update_version, is_newer_version
 
             just_updated = False
             try:
@@ -935,7 +935,7 @@ class PicViewMainWindow(QWidget):
             last_seen = self._cfg.last_seen_version
             show_upgraded = False
             if last_seen != __version__:
-                show_upgraded = bool(last_seen and parse_version(__version__) > parse_version(last_seen))
+                show_upgraded = bool(last_seen and is_newer_version(__version__, last_seen))
                 self._cfg.last_seen_version = __version__
                 self._cfg_mgr.save()
             if just_updated or (show_upgraded and not self._cfg.mute_update_prompts):

@@ -180,7 +180,7 @@ final class ImageLoadService: @unchecked Sendable {
     }
     private func cacheLocked(_ image: RenderedImage, key: Key) {
         // Animated NSImage representations may hold many frames; don't retain them speculatively.
-        guard !["gif", "webp"].contains(key.url.pathExtension.lowercased()) else { return }
+        guard !image.details.isAnimated, !["gif", "webp"].contains(key.url.pathExtension.lowercased()) else { return }
         let (raw, overflow) = image.cgImage.bytesPerRow.multipliedReportingOverflow(by: image.cgImage.height)
         let factor = ["heic", "heif", "avif", "exr", "hdr"].contains(key.url.pathExtension.lowercased()) ? 2 : 1
         guard !overflow, raw <= memoryLimit / factor else { return }

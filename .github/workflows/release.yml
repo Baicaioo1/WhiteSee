@@ -110,12 +110,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Verify Python compilation
+      - name: Verify Python compilation and unit tests
         working-directory: windows
         shell: pwsh
         run: |
           $files = @('main.py', 'register_whitesee.py') + (Get-ChildItem -Path picview -Recurse -Filter '*.py' | ForEach-Object { $_.FullName })
           python -m py_compile @files
+          python -m unittest discover -s tests -v
 
       - name: Build Windows Setup EXE and Portable ZIP
         working-directory: windows
@@ -137,6 +138,11 @@ jobs:
           if (-not (Test-Path "release/$zipName") -or -not (Test-Path "release/$setupName")) {
             throw 'Missing expected Windows release artifacts'
           }
+          $sums = @($zipName, $setupName) | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -Path "release/$_").Hash.ToLower()
+            "$h  $_"
+          }
+          $sums | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
           Get-ChildItem release
 
       - name: Upload Windows release artifacts

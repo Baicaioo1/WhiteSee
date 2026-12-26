@@ -87,9 +87,20 @@ fi
 
 echo "==> Uploading macOS artifacts to ${REPO} Release ${TAG}..."
 cd "$ROOT_DIR"
+SUMS_MERGED="$(mktemp)"
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-    gh release upload "$TAG" "$MACOS_DIR/$DMG_OUT" "$MACOS_DIR/$PKG_OUT" --repo "$REPO" --clobber
+    EXISTING_DIR="$(mktemp -d)"
+    if gh release download "$TAG" -p SHA256SUMS.txt -D "$EXISTING_DIR" --repo "$REPO" >/dev/null 2>&1 && [[ -s "$EXISTING_DIR/SHA256SUMS.txt" ]]; then
+        grep -vE 'WhiteSee-.*-macOS-Universal\.(dmg|pkg)$' "$EXISTING_DIR/SHA256SUMS.txt" > "$SUMS_MERGED" || true
+    fi
+    rm -rf "$EXISTING_DIR"
+    cat "$MACOS_DIR/dist/SHA256SUMS.txt" >> "$SUMS_MERGED"
+    cp -f "$SUMS_MERGED" "$MACOS_DIR/release/SHA256SUMS.txt"
+    rm -f "$SUMS_MERGED"
+    gh release upload "$TAG" "$MACOS_DIR/$DMG_OUT" "$MACOS_DIR/$PKG_OUT" "$MACOS_DIR/release/SHA256SUMS.txt" --repo "$REPO" --clobber
 else
+    cp -f "$MACOS_DIR/dist/SHA256SUMS.txt" "$MACOS_DIR/release/SHA256SUMS.txt"
+    rm -f "$SUMS_MERGED"
     NOTES_TMP="$(mktemp)"
     python3 - "$TAG" "$NOTES_TMP" << 'PYEOF'
 import pathlib, re, sys
@@ -102,7 +113,7 @@ pathlib.Path(out_path).write_text(
     encoding="utf-8",
 )
 PYEOF
-    gh release create "$TAG" "$MACOS_DIR/$DMG_OUT" "$MACOS_DIR/$PKG_OUT" \
+    gh release create "$TAG" "$MACOS_DIR/$DMG_OUT" "$MACOS_DIR/$PKG_OUT" "$MACOS_DIR/release/SHA256SUMS.txt" \
         --repo "$REPO" \
         --title "WhiteSee ${TAG}" \
         --notes-file "$NOTES_TMP"

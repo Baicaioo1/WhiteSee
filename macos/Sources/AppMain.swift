@@ -452,7 +452,13 @@ struct WhiteSeeApplication {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     print("FIXTURES \(directory.path)")
                     try CanvasAppearanceTest.run(directory: directory)
-                } else { try SelfTest.run() }
+                } else {
+                    var filter: String?
+                    if let fIdx = CommandLine.arguments.firstIndex(of: "--filter"), fIdx + 1 < CommandLine.arguments.count {
+                        filter = CommandLine.arguments[fIdx + 1]
+                    }
+                    try SelfTest.run(filter: filter)
+                }
                 exit(0)
             }
             catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
