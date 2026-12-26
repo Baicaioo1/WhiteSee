@@ -19,7 +19,7 @@
 
 <br />
 
-<img src="docs/assets/screenshots/viewer-photo.webp" width="860" alt="WhiteSee 主看图界面" />
+<img src="docs/assets/preview.png" width="860" alt="WhiteSee 主看图界面" />
 
 </div>
 
@@ -46,19 +46,6 @@
 - **实况与全格式兼容** — 覆盖 47+ 图片（含 RAW / PSD / HEIC / AVIF）与 21 种视频及 Apple 实况配对，内置格式转换。
 - **裁剪、贴图与离线 OCR** — 8 手柄裁剪、去透明边、桌面贴图、EXIF / 直方图与本机离线文字识别。
 - **应用内更新** — 自动检测新版、校验安装包完整性并一键拉起升级流程。
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/screenshots/video-scrubber.webp" width="420" alt="4K60 视频播放器与 16 格缩略图进度条" /><br />
-      <sub>4K 60fps 播放与 16 格高清进度条缩略图</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/screenshots/settings.webp" width="420" alt="双栏偏好设置" /><br />
-      <sub>双端统一双栏偏好设置</sub>
-    </td>
-  </tr>
-</table>
 
 <!-- AUTO:WHATS_NEW:START -->
 <details>

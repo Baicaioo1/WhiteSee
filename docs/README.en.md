@@ -17,7 +17,7 @@ Minimal frosted-glass viewer for photos, Live Photos, and 4K 60fps video
 
 <br />
 
-<img src="assets/screenshots/viewer-photo.webp" width="860" alt="WhiteSee photo viewer" />
+<img src="assets/preview.png" width="860" alt="WhiteSee photo viewer" />
 
 </div>
 
@@ -42,19 +42,6 @@ Minimal frosted-glass viewer for photos, Live Photos, and 4K 60fps video
 - **Live Photos & broad formats** — 47+ image formats (RAW / PSD / HEIC / AVIF), 21 video containers, Live Photo pairing, and built-in conversion.
 - **Crop, pin & offline OCR** — 8-handle crop, trim transparency, desktop pins, EXIF/histogram panel, and on-device OCR.
 - **In-app updates** — Release checks, package integrity verification, and streamlined macOS `.pkg` / Windows upgrades.
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="assets/screenshots/video-scrubber.webp" width="420" alt="4K60 video scrubber" /><br />
-      <sub>4K 60fps playback with 16-tile scrubber preview</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="assets/screenshots/settings.webp" width="420" alt="Preferences" /><br />
-      <sub>Unified two-pane preferences</sub>
-    </td>
-  </tr>
-</table>
 
 <details>
 <summary><strong>What's New · v1.11.27 (Build 49)</strong></summary>
