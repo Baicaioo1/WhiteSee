@@ -136,6 +136,9 @@ final class ViewerModel: ObservableObject {
     @Published var page = 0
     @Published var batchProgress = ""
     @Published var exporting = false
+    @Published var exportProgress: Double = 0
+    @Published var exportStage = ""
+    private var mediaExportTask: Task<Void, Never>?
     @Published private(set) var presentingFileAction = false
     private var trashConfirmation: TrashConfirmationPanel?
     @Published private(set) var accessRequest: FolderAccessRequest?
@@ -1095,6 +1098,11 @@ final class ViewerModel: ObservableObject {
         pasteboard.clearContents(); let copied = pasteboard.setString(selectedText, forType: .string)
         if copied { notify("已复制选中文字") }; return copied
     }
+    @discardableResult func copyAllRecognizedText(to pasteboard: NSPasteboard = .general) -> Bool {
+        guard !loadingImage, !recognizing, !ocrText.isEmpty else { return false }
+        pasteboard.clearContents(); let copied = pasteboard.setString(ocrText, forType: .string)
+        if copied { notify("已复制全部识别文字") }; return copied
+    }
 
     func extractSubject() {
         guard !busy, mediaKind.supportsSubjectExtraction, let cg = cgImage, !loadingImage else {
@@ -1413,27 +1421,62 @@ final class ViewerModel: ObservableObject {
         throw ViewerError.message("当前没有可导出的画面。")
     }
 
-    func exportMedia(target: MediaConversionTarget, quality: Double, maxLength: Int, fps: Int, duration: Double) {
+    func cancelMediaExport() {
+        mediaExportTask?.cancel()
+        mediaExportTask = nil
+        exporting = false
+        exportProgress = 0
+        exportStage = ""
+    }
+
+    func exportMedia(
+        target: MediaConversionTarget,
+        quality: Double,
+        maxLength: Int,
+        fps: Int,
+        duration: Double,
+        videoOptions: VideoTranscodeOptions = .init()
+    ) {
         let edits = self.edits, current = self.currentURL, liveVid = self.livePhotoVideoURL
         let videoSrc = isVideo ? current : liveVid
         let stem = current?.deletingPathExtension().lastPathComponent ?? title
+
+        let progressHandler: TranscodeProgressHandler = { [weak self] prog in
+            Task { @MainActor [weak self] in
+                guard let self, self.exporting else { return }
+                self.exportProgress = max(0, min(1, prog.fraction))
+                self.exportStage = prog.stage
+            }
+        }
 
         if target == .livePair {
             let panel = NSOpenPanel()
             panel.title = "选择实况照片组保存文件夹"
             panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let folder = panel.url else { return }
-            exporting = true
-            Task { [weak self] in
+            exporting = true; exportProgress = 0; exportStage = "正在准备导出实况照片组…"
+            mediaExportTask?.cancel()
+            mediaExportTask = Task { [weak self] in
                 guard let self else { return }
                 do {
                     guard let vid = videoSrc else { throw ViewerError.message("当前文件不包含实况或视频轨。") }
                     let resolved = try await self.resolveExportCGImage(preferVideoFrame: true)
                     let coverCG = resolved.alreadyEdited ? resolved.cg : try ImageEngine.apply(edits, to: resolved.cg)
-                    let saved = try await MediaConverter.exportLivePair(image: coverCG, videoURL: vid, folder: folder, stem: "\(stem)-实况", quality: quality, maxLength: maxLength)
+                    let saved = try await MediaConverter.exportLivePair(
+                        image: coverCG,
+                        videoURL: vid,
+                        folder: folder,
+                        stem: "\(stem)-实况",
+                        quality: quality,
+                        maxLength: maxLength,
+                        videoOptions: videoOptions,
+                        onProgress: progressHandler
+                    )
                     self.showExport = false; self.notify("已保存实况照片组：\(saved.deletingPathExtension().lastPathComponent)")
+                } catch is CancellationError {
+                    self.notify("已取消导出")
                 } catch { self.error = error.localizedDescription }
-                self.exporting = false
+                self.exporting = false; self.exportProgress = 0; self.exportStage = ""; self.mediaExportTask = nil
             }
             return
         }
@@ -1442,8 +1485,9 @@ final class ViewerModel: ObservableObject {
         panel.title = "转换并导出"
         panel.nameFieldStringValue = "\(stem)-WhiteSee.\(target.ext)"
         guard panel.runModal() == .OK, let output = panel.url else { return }
-        exporting = true
-        Task { [weak self] in
+        exporting = true; exportProgress = 0; exportStage = "正在准备转换任务…"
+        mediaExportTask?.cancel()
+        mediaExportTask = Task { [weak self] in
             guard let self else { return }
             do {
                 switch target {
@@ -1460,6 +1504,7 @@ final class ViewerModel: ObservableObject {
                         default: return .pdf
                         }
                     }()
+                    self.exportStage = "正在导出图片…"
                     try await Task.detached(priority: .userInitiated) {
                         let rendered = resolved.alreadyEdited ? resolved.cg : try ImageEngine.apply(edits, to: resolved.cg)
                         try ImageEngine.export(rendered, to: output, kind: kind, quality: quality, maxLength: maxLength)
@@ -1469,22 +1514,46 @@ final class ViewerModel: ObservableObject {
                     let rendered = resolved.alreadyEdited ? resolved.cg : try await Task.detached(priority: .userInitiated) {
                         try ImageEngine.apply(edits, to: resolved.cg)
                     }.value
-                    try await MediaConverter.imageToMP4(image: rendered, destination: output, durationSeconds: duration, maxEdge: maxLength)
-                case .videoMP4:
+                    self.exportStage = "正在生成 MP4 短视频…"
+                    let outFPS = videoOptions.targetFPS > 0 ? Int(videoOptions.targetFPS.rounded()) : 24
+                    try await MediaConverter.imageToMP4(
+                        image: rendered,
+                        destination: output,
+                        durationSeconds: duration,
+                        maxEdge: maxLength,
+                        fps: outFPS,
+                        codec: videoOptions.codec
+                    )
+                case .videoMP4, .videoMOV, .videoMKV, .videoWebM:
                     guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
-                    try await MediaConverter.transcodeVideo(source: vid, destination: output, fileType: .mp4)
-                case .videoMOV:
-                    guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
-                    try await MediaConverter.transcodeVideo(source: vid, destination: output, fileType: .mov)
+                    try await MediaConverter.transcodeVideo(
+                        source: vid,
+                        destination: output,
+                        containerExt: target.ext,
+                        options: videoOptions,
+                        onProgress: progressHandler
+                    )
                 case .animatedGIF:
                     guard let vid = videoSrc else { throw ViewerError.message("没有可转换的视频轨。") }
-                    try await MediaConverter.videoToGIF(source: vid, destination: output, fps: fps, maxEdge: maxLength)
+                    let trimStart = videoOptions.trimEnabled ? videoOptions.trimStartSeconds : 0
+                    let trimEnd = videoOptions.trimEnabled ? videoOptions.trimEndSeconds : 0
+                    try await MediaConverter.videoToGIF(
+                        source: vid,
+                        destination: output,
+                        fps: fps,
+                        maxEdge: maxLength,
+                        trimStartSeconds: trimStart,
+                        trimEndSeconds: trimEnd,
+                        onProgress: progressHandler
+                    )
                 case .livePair:
                     break
                 }
                 self.showExport = false; self.notify("转换成功：\(output.lastPathComponent)")
+            } catch is CancellationError {
+                self.notify("已取消转码")
             } catch { self.error = error.localizedDescription }
-            self.exporting = false
+            self.exporting = false; self.exportProgress = 0; self.exportStage = ""; self.mediaExportTask = nil
         }
     }
 

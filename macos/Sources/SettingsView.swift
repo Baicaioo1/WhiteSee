@@ -245,9 +245,10 @@ struct SettingsView: View {
                     Picker("拖动大图", selection: $settings.panButton) {
                         ForEach(PanButton.allCases) { button in Text(button.title).tag(button) }
                     }
-                    Picker("拖动小图", selection: $settings.dragAction) { Text("移动图片").tag("pan"); Text("移动窗口").tag("window"); Text("拖出复制").tag("copy") }
+                    Picker("拖动小图", selection: $settings.dragAction) { Text("移动图片").tag("pan"); Text("拖出复制").tag("copy") }
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("按住滚轮可用中键拖图。开启原图选字后，在文字上仍可用左键拖选。")
+                        Text("拖动顶部栏空白处可移动窗口；按住滚轮可用中键拖图。")
+                        Text("图片内文字默认自动识别，直接在文字上用左键拖选或右键复制。")
                         Text("默认用 ⌘ + 滚轮切图，⌥ + 滚轮移动图片。滚轮设为切图时，用 ⌘ + 滚轮缩放。")
                     }.font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)

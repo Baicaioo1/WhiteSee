@@ -561,12 +561,64 @@ enum SelfTest {
                     }
                 }
 
+                // 11. Detailed video transcode options (FFmpeg + native AVAssetReader/Writer), trimmed GIF, and fail-closed verification
+                let tcDir = directory.appendingPathComponent("transcode-test", isDirectory: true)
+                try FileManager.default.createDirectory(at: tcDir, withIntermediateDirectories: true)
+                let tcSrc = tcDir.appendingPathComponent("source.mp4")
+                try await MediaConverter.imageToMP4(image: image, destination: tcSrc, durationSeconds: 2.0, maxEdge: 480, fps: 24)
+
+                var ffOpts = VideoTranscodeOptions()
+                ffOpts.codec = .h264
+                ffOpts.resolution = .custom
+                ffOpts.customMaxEdge = 320
+                ffOpts.targetFPS = 24
+                ffOpts.qualityPreset = .balanced
+                ffOpts.audioMode = .mute
+                ffOpts.trimEnabled = true
+                ffOpts.trimStartSeconds = 0.2
+                ffOpts.trimEndSeconds = 1.4
+                ffOpts.fastStart = true
+                let tcFF = tcDir.appendingPathComponent("out_ff.mp4")
+                try await MediaConverter.transcodeVideo(source: tcSrc, destination: tcFF, containerExt: "mp4", options: ffOpts)
+                let metaFF = await VideoPlaybackController.probeMetadata(url: tcFF)
+                try check(metaFF.width == 320 && metaFF.height % 2 == 0 && metaFF.duration >= 0.9 && metaFF.duration <= 1.6,
+                          "Transcode (default/FFmpeg) respects resize, trim duration, and completeness")
+
+                var avOpts = ffOpts
+                avOpts.preferNativeAVFoundationForTest = true
+                let tcAV = tcDir.appendingPathComponent("out_av.mp4")
+                try await MediaConverter.transcodeVideo(source: tcSrc, destination: tcAV, containerExt: "mp4", options: avOpts)
+                let metaAV = await VideoPlaybackController.probeMetadata(url: tcAV)
+                try check(metaAV.width == 320 && metaAV.height % 2 == 0 && metaAV.duration >= 0.9 && metaAV.duration <= 1.6,
+                          "Transcode (native AVAssetReader/Writer) respects resize, trim duration, and completeness")
+
+                let tcGif = tcDir.appendingPathComponent("out.gif")
+                try await MediaConverter.videoToGIF(source: tcSrc, destination: tcGif, fps: 10, maxEdge: 240, trimStartSeconds: 0.2, trimEndSeconds: 1.2)
+                if let gifSrc = CGImageSourceCreateWithURL(tcGif as CFURL, nil) {
+                    try check(CGImageSourceGetCount(gifSrc) >= 2, "Trimmed GIF export writes multiple frames")
+                } else {
+                    try check(false, "Trimmed GIF export produces readable GIF")
+                }
+
+                let badClip = tcDir.appendingPathComponent("corrupt.mp4")
+                try Data(repeating: 0x00, count: 2048).write(to: badClip)
+                var rejectedCorrupt = false
+                do {
+                    try await MediaConverter.verifyVideoOutput(url: badClip, expectedDuration: 2.0)
+                } catch {
+                    rejectedCorrupt = true
+                }
+                try check(rejectedCorrupt, "verifyVideoOutput fails closed on corrupt output")
+
+                let leftoverTemps = (try? FileManager.default.contentsOfDirectory(atPath: tcDir.path))?.filter { $0.contains(".whitesee-tc-") } ?? []
+                try check(leftoverTemps.isEmpty, "Transcode leaves no temporary files behind")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)
             }
         }
-        let deadline = Date(timeIntervalSinceNow: 25)
+        let deadline = Date(timeIntervalSinceNow: 45)
         while outcome == nil && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
         guard let outcome else { task.cancel(); throw ViewerError.message("Media & watch tests timed out") }
         try outcome.get()

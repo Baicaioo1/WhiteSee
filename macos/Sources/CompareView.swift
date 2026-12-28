@@ -782,6 +782,7 @@ final class CompareCanvasView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1084,6 +1085,7 @@ struct CompareWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+                .background(WindowDragArea())
                 .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
             Divider().allowsHitTesting(false)
 

@@ -65,6 +65,7 @@ final class ImageCanvas: NSView {
     private var lastScrollTime: TimeInterval = 0
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     private var imageHasAlpha: Bool {
         guard let model, !model.isVideo, let cg = model.cgImage else { return false }
@@ -257,7 +258,6 @@ final class ImageCanvas: NSView {
             }
             return
         }
-        if settings.dragAction == "window", imageRect.width <= bounds.width, imageRect.height <= bounds.height { window?.performDrag(with: event); return }
         if settings.dragAction == "copy", imageRect.width <= bounds.width, imageRect.height <= bounds.height, let image = model?.image {
             let writer: NSPasteboardWriting
             if let url = model?.currentURL { writer = url as NSURL } else { writer = image }
@@ -425,6 +425,9 @@ final class ImageCanvas: NSView {
             ("贴图置顶", #selector(pinCurrent)),
             ("查看识别全文…", #selector(ocrCurrent))
         ]
+        if model?.ocrText.isEmpty == false {
+            actions.insert(("复制全部识别文字", #selector(copyAllOCR)), at: 2)
+        }
         if model?.mediaKind.supportsSubjectExtraction == true {
             actions.append(("提取主体", #selector(subjectCurrent)))
         }
@@ -444,6 +447,7 @@ final class ImageCanvas: NSView {
     }
     @objc private func copyCurrent() { model?.copyImage() }
     @objc private func copySelected() { model?.copySelectedText() }
+    @objc private func copyAllOCR() { model?.copyAllRecognizedText() }
     @objc private func pinCurrent() { model?.pin() }
     @objc private func ocrCurrent() { model?.showTextPanel() }
     @objc private func subjectCurrent() { model?.extractSubject() }

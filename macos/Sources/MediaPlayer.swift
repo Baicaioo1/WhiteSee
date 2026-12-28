@@ -421,7 +421,7 @@ struct VideoMetadataInfo: Sendable {
 actor VideoCompatibilityBridge {
     static let shared = VideoCompatibilityBridge()
 
-    private final class ProcessBox: @unchecked Sendable {
+    final class ProcessBox: @unchecked Sendable {
         private let lock = NSLock()
         private var process: Process?
         private var cancelled = false
@@ -689,6 +689,136 @@ actor VideoCompatibilityBridge {
         return (info.width > 0 || info.duration > 0 || !info.videoCodec.isEmpty) ? info : nil
     }
 
+    private nonisolated static func appendTail(_ chunk: Data, into buffer: inout Data, maxBytes: Int) {
+        guard !chunk.isEmpty, maxBytes > 0 else { return }
+        buffer.append(chunk)
+        if buffer.count > maxBytes {
+            buffer.removeFirst(buffer.count - maxBytes)
+        }
+    }
+
+    nonisolated static func runFFmpegWithProgress(
+        _ executable: URL,
+        arguments: [String],
+        timeoutSeconds: TimeInterval,
+        expectedDuration: Double,
+        cancelBox: ProcessBox,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) -> (status: Int32, stderrTail: String) {
+        final class PipeAccumulator: @unchecked Sendable {
+            private let lock = NSLock()
+            var stdoutLine = ""
+            var stderrTail = Data()
+            var lastFrac: Double = 0
+            let expectedDur: Double
+            let onProgress: (@Sendable (Double) -> Void)?
+
+            init(expectedDur: Double, onProgress: (@Sendable (Double) -> Void)?) {
+                self.expectedDur = expectedDur
+                self.onProgress = onProgress
+            }
+
+            func consumeStdout(_ data: Data) {
+                guard !data.isEmpty else { return }
+                var emit: Double?
+                lock.lock()
+                if let text = String(data: data, encoding: .utf8) {
+                    stdoutLine += text
+                    let parts = stdoutLine.components(separatedBy: .newlines)
+                    if parts.count > 1 {
+                        stdoutLine = parts.last ?? ""
+                        for rawLine in parts.dropLast() {
+                            let line = rawLine.trimmingCharacters(in: .whitespaces)
+                            let sec: Double?
+                            if line.hasPrefix("out_time_us="), let us = Double(line.dropFirst(12)), us >= 0 {
+                                sec = us / 1_000_000.0
+                            } else if line.hasPrefix("out_time_ms="), let us = Double(line.dropFirst(12)), us >= 0 {
+                                sec = us / 1_000_000.0
+                            } else if line == "progress=end" {
+                                sec = expectedDur > 0 ? expectedDur : nil
+                            } else {
+                                sec = nil
+                            }
+                            if let sec, expectedDur > 0 {
+                                let frac = min(0.96, max(0.0, sec / expectedDur))
+                                if frac >= lastFrac + 0.005 || line == "progress=end" {
+                                    lastFrac = frac
+                                    emit = frac
+                                }
+                            }
+                        }
+                    }
+                }
+                lock.unlock()
+                if let emit { onProgress?(emit) }
+            }
+
+            func consumeStderr(_ data: Data) {
+                guard !data.isEmpty else { return }
+                lock.lock()
+                VideoCompatibilityBridge.appendTail(data, into: &stderrTail, maxBytes: 8192)
+                lock.unlock()
+            }
+
+            func finalStderr() -> String {
+                lock.lock()
+                defer { lock.unlock() }
+                return String(data: stderrTail, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+        }
+
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let acc = PipeAccumulator(expectedDur: expectedDuration, onProgress: onProgress)
+        let drainGroup = DispatchGroup()
+        drainGroup.enter()
+        let outQ = DispatchQueue(label: "local.baicai.whitesee.ffmpeg.out")
+        let errQ = DispatchQueue(label: "local.baicai.whitesee.ffmpeg.err")
+
+        guard cancelBox.launch(process) else {
+            drainGroup.leave()
+            return (-1, "任务已取消或无法启动 FFmpeg。")
+        }
+
+        drainGroup.enter()
+        outQ.async {
+            while true {
+                let chunk = outPipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                acc.consumeStdout(chunk)
+            }
+            drainGroup.leave()
+        }
+        errQ.async {
+            while true {
+                let chunk = errPipe.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                acc.consumeStderr(chunk)
+            }
+            drainGroup.leave()
+        }
+
+        let killer = DispatchWorkItem { [weak process] in
+            guard let p = process, p.isRunning else { return }
+            p.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [weak p] in
+                if let p, p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(30.0, timeoutSeconds), execute: killer)
+        process.waitUntilExit()
+        killer.cancel()
+        drainGroup.wait()
+        return (process.terminationStatus, acc.finalStderr())
+    }
+
     func preparePlayableURL(for url: URL) async throws -> URL {
         let asset = AVURLAsset(url: url)
         let nativePlayable = (try? await asset.load(.isPlayable)) ?? false
@@ -725,39 +855,54 @@ actor VideoCompatibilityBridge {
             }
 
             let sourcePath = url.path
+            let srcMeta = Self.probeWithFFprobe(url: url)
+            let srcDur = srcMeta?.duration ?? 0
+            let dynTimeout = max(300.0, srcDur * 10.0 + 120.0)
             let created = Task.detached(priority: .userInitiated) { () async throws -> URL in
                 let tmp = cacheDir.appendingPathComponent("\(key).\(UUID().uuidString).tmp.mp4")
                 defer { try? FileManager.default.removeItem(at: tmp) }
 
                 let attempts: [[String]] = [
-                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
-                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
-                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.path]
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k", "-max_muxing_queue_size", "2048", "-movflags", "+faststart", tmp.path],
+                    ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err", "-i", sourcePath, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k", "-max_muxing_queue_size", "2048", "-movflags", "+faststart", tmp.path]
                 ]
 
+                var lastErr = ""
                 for args in attempts {
                     try Task.checkCancellation()
                     try? FileManager.default.removeItem(at: tmp)
                     let box = ProcessBox()
                     let res = await withTaskCancellationHandler {
-                        Self.runProcess(ffmpeg, arguments: args, timeoutSeconds: 180, cancelBox: box)
+                        Self.runFFmpegWithProgress(ffmpeg, arguments: args, timeoutSeconds: dynTimeout, expectedDuration: srcDur, cancelBox: box)
                     } onCancel: {
                         box.cancel()
                     }
                     try Task.checkCancellation()
-                    guard let res,
-                          res.status == 0,
-                          let sz = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize), sz > 1024 else { continue }
+                    if res.status != 0 {
+                        if !res.stderrTail.isEmpty { lastErr = res.stderrTail }
+                        continue
+                    }
+                    guard let sz = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize), sz > 1024 else {
+                        lastErr = "输出文件为空"
+                        continue
+                    }
                     let checkAsset = AVURLAsset(url: tmp)
-                    if ((try? await checkAsset.load(.isPlayable)) ?? false) {
+                    let playable = (try? await checkAsset.load(.isPlayable)) ?? false
+                    if playable {
+                        if srcDur >= 1.5, let outMeta = Self.probeWithFFprobe(url: tmp), outMeta.duration > 0, outMeta.duration < srcDur * 0.90 {
+                            lastErr = String(format: "输出不完整（预期 %.1fs，实际 %.1fs）", srcDur, outMeta.duration)
+                            continue
+                        }
                         try? FileManager.default.removeItem(at: dest)
                         try FileManager.default.moveItem(at: tmp, to: dest)
                         Self.pruneTempCache(at: cacheDir)
                         return dest
                     }
                 }
-                throw ViewerError.message("无法转换播放该视频格式（.\(ext.isEmpty ? "VIDEO" : ext)）。")
+                let detail = lastErr.isEmpty ? "" : "（\(String(lastErr.prefix(220)))）"
+                throw ViewerError.message("无法转换播放该视频格式（.\(ext.isEmpty ? "VIDEO" : ext)）\(detail)")
             }
             entryID = UUID()
             activeEntries[key] = ActiveEntry(id: entryID, task: created, waiters: [waiterID])

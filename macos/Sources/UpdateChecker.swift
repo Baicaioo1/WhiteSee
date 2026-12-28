@@ -61,10 +61,10 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 修复 macOS 双视频 A/B 对比互换（swap）引发的 AVPlayerItem 多宿主崩溃，并加固异步切槽/seek 代际校验与原子提交顺序。
-    • 双端更新器升级为失败封闭（无 SHA-256 拒绝缓存/下载/安装），支持 SHA256SUMS.txt 回退校验与 prerelease semver 比较；Windows 端启用单句柄锁写、Content-Range 起始偏移校验与 robocopy /MIR /XD .config。
-    • 优化实况/动态照片与缓存：流式提取 Motion Photo、FNV-1a 稳定缓存键、512 MB 临时缓存 LRU 淘汰、FFmpeg 进程即时取消、APNG 不缓存及 Windows 256 MB 字节预算缓存。
-    • 新增 Windows 单元测试（8/8），macOS 自检扩充至 296 项，macOS 构建支持 --dev 与双架构并行编译。
+    • 全面重构转码引擎与详细参数面板：新增 MKV/WebM、编码/分辨率/帧率/质量码率/音频/片段裁切配置，启用原子写盘与输出时长完整性校验、长视频 GIF 全程导出及实时取消。
+    • 拖拽窗口收口至顶栏专属区域，画布内拖拽专注缩放平移与文字操作，消除误拖窗口干扰。
+    • 图片文字默认自动识别并支持原地划选复制，增强小字号与多语言识别，新增右键复制当前行/全部识别文字。
+    • 同步 Windows 端至 v1.11.29，macOS 隔离自检扩充至 305 项，Windows 单测 13/13 通过。
     """
 
     struct CachedPackageItem: Equatable, Identifiable {
@@ -139,7 +139,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.28"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.29"
     }
 
     func presentWindow() {

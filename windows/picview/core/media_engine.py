@@ -9,7 +9,9 @@ import shutil
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable
 
@@ -725,32 +727,174 @@ def _scaled_even_dimensions(w: int, h: int, max_edge: int) -> tuple[int, int]:
     return max(2, w - (w % 2)), max(2, h - (h % 2))
 
 
-def _image_to_video(qimg: QImage, dst_path: Path, fmt: str, duration_sec: float, max_edge: int, progress_cb=None) -> tuple[bool, str]:
+@dataclass
+class TranscodeOptions:
+    """Detailed video transcode configuration shared by UI, converter, and playback bridge."""
+
+    video_codec: str = "auto"         # auto | h264 | hevc | vp9 | copy
+    quality_preset: str = "high"      # very_high | high | balanced | compact | custom_bitrate
+    crf: int = 19
+    video_bitrate_kbps: int = 0
+    encode_speed: str = "medium"      # fast | medium | slow
+    max_edge: int = 0
+    target_fps: float = 0.0
+    audio_mode: str = "aac"           # aac | copy | mute
+    audio_bitrate_kbps: int = 192
+    trim_start_sec: float = 0.0
+    trim_end_sec: float = 0.0
+    faststart: bool = True
+    force_sdr_8bit: bool = True
+
+    def normalized(self) -> "TranscodeOptions":
+        codec = str(self.video_codec or "auto").strip().lower()
+        if codec not in ("auto", "h264", "hevc", "vp9", "copy"):
+            codec = "auto"
+        qpreset = str(self.quality_preset or "high").strip().lower()
+        if qpreset not in ("very_high", "high", "balanced", "compact", "custom_bitrate"):
+            qpreset = "high"
+        speed = str(self.encode_speed or "medium").strip().lower()
+        if speed not in ("fast", "medium", "slow"):
+            speed = "medium"
+        amode = str(self.audio_mode or "aac").strip().lower()
+        if amode not in ("aac", "copy", "mute"):
+            amode = "aac"
+        t_start = max(0.0, float(self.trim_start_sec or 0.0))
+        t_end = max(0.0, float(self.trim_end_sec or 0.0))
+        if t_end > 0.0 and t_end <= t_start + 0.05:
+            t_end = 0.0
+        return TranscodeOptions(
+            video_codec=codec,
+            quality_preset=qpreset,
+            crf=max(0, min(51, int(self.crf))),
+            video_bitrate_kbps=max(0, int(self.video_bitrate_kbps)),
+            encode_speed=speed,
+            max_edge=max(0, int(self.max_edge)),
+            target_fps=max(0.0, min(120.0, float(self.target_fps or 0.0))),
+            audio_mode=amode,
+            audio_bitrate_kbps=max(64, min(320, int(self.audio_bitrate_kbps))),
+            trim_start_sec=t_start,
+            trim_end_sec=t_end,
+            faststart=bool(self.faststart),
+            force_sdr_8bit=bool(self.force_sdr_8bit),
+        )
+
+    def effective_crf(self) -> int:
+        preset_map = {"very_high": 16, "high": 19, "balanced": 23, "compact": 28}
+        if self.quality_preset in preset_map:
+            return preset_map[self.quality_preset]
+        return max(0, min(51, int(self.crf)))
+
+    def effective_preset(self) -> str:
+        return {"fast": "veryfast", "medium": "medium", "slow": "slow"}.get(self.encode_speed, "medium")
+
+    def requires_reencode(self) -> bool:
+        return bool(
+            self.max_edge > 0
+            or self.target_fps > 0.0
+            or self.trim_start_sec > 0.01
+            or self.trim_end_sec > 0.05
+        )
+
+
+def verify_transcoded_video(path: str | Path, expected_duration_ms: int = 0) -> tuple[bool, str]:
+    """Fail-closed completeness verification for transcoded video files."""
+    p = Path(path)
+    if not p.is_file():
+        return False, "输出文件不存在"
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取输出文件：{exc}"
+    if size <= 1024:
+        return False, "输出文件为空或过小"
+    meta = probe_video(str(p))
+    if meta.width <= 0 or meta.height <= 0:
+        return False, "输出文件缺少有效视频流"
+    if expected_duration_ms >= 1500:
+        if meta.duration_ms <= 100 or meta.duration_ms < expected_duration_ms * 0.90:
+            return (
+                False,
+                f"转码输出不完整（预期 {expected_duration_ms / 1000.0:.1f}s，实际 {meta.duration_ms / 1000.0:.1f}s）",
+            )
+    return True, ""
+
+
+def _resolve_trim_window_ms(src_duration_ms: int, opts: TranscodeOptions) -> tuple[float, float, int]:
+    """Return (trim_start_sec, trim_end_sec_or_0, expected_duration_ms)."""
+    start = max(0.0, opts.trim_start_sec)
+    end = opts.trim_end_sec
+    src_sec = max(0.0, src_duration_ms / 1000.0)
+    if end > start + 0.05:
+        eff_end = min(src_sec, end) if src_sec > 0.0 else end
+        return start, eff_end, max(100, int(round((eff_end - start) * 1000.0)))
+    if src_sec > 0.0:
+        return start, 0.0, max(100, int(round(max(0.1, src_sec - start) * 1000.0)))
+    return start, 0.0, 0
+
+
+def _image_to_video(
+    qimg: QImage,
+    dst_path: Path,
+    fmt: str,
+    duration_sec: float,
+    max_edge: int,
+    options: TranscodeOptions | None = None,
+    progress_cb=None,
+    stage_cb=None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> tuple[bool, str]:
     import av
 
-    tw, th = _scaled_even_dimensions(qimg.width(), qimg.height(), max_edge)
+    opts = (options or TranscodeOptions()).normalized()
+    edge = max_edge if max_edge > 0 else opts.max_edge
+    tw, th = _scaled_even_dimensions(qimg.width(), qimg.height(), edge)
     if tw != qimg.width() or th != qimg.height():
         qimg = qimg.scaled(tw, th, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     arr = _qimage_to_rgb_ndarray(qimg)
-    fps = 24
-    total_frames = max(1, int(round(max(0.5, min(30.0, duration_sec)) * fps)))
+    fps = int(round(opts.target_fps)) if opts.target_fps >= 1.0 else 24
+    dur_s = max(0.5, min(60.0, duration_sec))
+    total_frames = max(1, int(round(dur_s * fps)))
     dst_path.parent.mkdir(parents=True, exist_ok=True)
-    with av.open(str(dst_path), mode="w", format=fmt) as out:
-        codec = "libx264" if "libx264" in av.codecs_available else "mpeg4"
-        stream = out.add_stream(codec, rate=fps)
-        stream.width = tw
-        stream.height = th
-        stream.pix_fmt = "yuv420p"
-        src_frame = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(width=tw, height=th, format="yuv420p")
-        for idx in range(total_frames):
-            f = src_frame.reformat(format="yuv420p")
-            f.pts = idx
-            for pkt in stream.encode(f):
+
+    out_fmt = "matroska" if fmt == "mkv" else ("webm" if fmt == "webm" else ("mov" if fmt == "mov" else "mp4"))
+    out_ext = fmt if fmt in ("mp4", "mov", "mkv", "webm") else "mp4"
+    tmp_path = dst_path.parent / f".whitesee-tc-{uuid.uuid4().hex[:10]}.{out_ext}"
+    open_opts = {"movflags": "faststart"} if (out_fmt in ("mp4", "mov") and opts.faststart) else None
+    try:
+        if stage_cb:
+            stage_cb("正在编码静态视频片段…")
+        if out_fmt == "webm":
+            codec = "libvpx-vp9" if "libvpx-vp9" in av.codecs_available else "libvpx"
+        elif opts.video_codec == "hevc" and "libx265" in av.codecs_available:
+            codec = "libx265"
+        else:
+            codec = "libx264" if "libx264" in av.codecs_available else "mpeg4"
+
+        with av.open(str(tmp_path), mode="w", format=out_fmt, options=open_opts) as out:
+            stream = out.add_stream(codec, rate=fps)
+            stream.width = tw
+            stream.height = th
+            stream.pix_fmt = "yuv420p"
+            if codec in ("libx264", "libx265"):
+                stream.options = {"preset": opts.effective_preset(), "crf": str(opts.effective_crf())}
+            src_frame = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(width=tw, height=th, format="yuv420p")
+            for idx in range(total_frames):
+                if cancel_check and cancel_check():
+                    return False, "已取消转码"
+                f = src_frame.reformat(format="yuv420p")
+                f.pts = idx
+                for pkt in stream.encode(f):
+                    out.mux(pkt)
+                if progress_cb and idx % 6 == 0:
+                    progress_cb(min(95, int((idx + 1) * 95 / total_frames)))
+            for pkt in stream.encode():
                 out.mux(pkt)
-            if progress_cb and idx % 6 == 0:
-                progress_cb(int((idx + 1) * 100 / total_frames))
-        for pkt in stream.encode():
-            out.mux(pkt)
+        ok, err = verify_transcoded_video(tmp_path, int(round(dur_s * 1000.0)))
+        if not ok:
+            return False, err
+        os.replace(tmp_path, dst_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     if progress_cb:
         progress_cb(100)
     return True, os.path.normpath(str(dst_path))
@@ -763,24 +907,66 @@ def _video_to_animated_image(
     fps: int = 12,
     max_edge: int = 640,
     quality: int = 88,
+    trim_start_sec: float = 0.0,
+    trim_end_sec: float = 0.0,
     progress_cb=None,
+    stage_cb=None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     import av
     from PIL import Image
 
     vmeta = probe_video(video_path)
-    src_fps = vmeta.fps or 30.0
     target_fps = max(2, min(30, int(fps)))
-    step = max(1, int(round(src_fps / target_fps)))
     effective_max = max_edge if max_edge > 0 else 720
+    start_s = max(0.0, float(trim_start_sec or 0.0))
+    end_s = max(0.0, float(trim_end_sec or 0.0))
+    if end_s <= start_s + 0.05:
+        end_s = 0.0
+    src_dur_s = max(0.1, vmeta.duration_ms / 1000.0) if vmeta.duration_ms > 0 else 3.0
+    eff_end_s = min(src_dur_s, end_s) if end_s > 0.0 else src_dur_s
+    eff_dur_s = max(0.1, eff_end_s - start_s)
+    # Generous memory cap (1200 frames instead of silent 180-frame truncation)
+    max_frames = 1200
+    est_frames = min(max_frames, max(2, int(round(eff_dur_s * target_fps))))
+    step_sec = 1.0 / float(target_fps)
     frames_pil: list[Image.Image] = []
-    max_frames = 180
+    truncated_notice = False
+
+    if stage_cb:
+        stage_cb("正在按时间戳提取动画帧…")
 
     with av.open(video_path) as container:
+        if not container.streams.video:
+            return False, "当前媒体不包含视频轨"
         vs = container.streams.video[0]
+        vs.thread_type = "AUTO"
         rot = _stream_rotation(vs)
+        if start_s > 0.05 and vs.time_base is not None:
+            try:
+                container.seek(int(round(start_s / float(vs.time_base))), any_frame=False, backward=True, stream=vs)
+            except Exception:
+                pass
+        first_seen_sec: float | None = None
+        next_t = start_s
         for idx, frame in enumerate(container.decode(video=0)):
-            if idx % step != 0:
+            if cancel_check and cancel_check():
+                return False, "已取消转换"
+            if frame.pts is not None and vs.time_base is not None:
+                f_sec = float(frame.pts * vs.time_base)
+            else:
+                f_sec = idx / max(1.0, vmeta.fps or 30.0)
+            if first_seen_sec is None:
+                first_seen_sec = f_sec
+                if start_s > 0.05:
+                    next_t = max(start_s, f_sec)
+                else:
+                    next_t = f_sec
+            if start_s > 0.05 and f_sec + 0.005 < start_s:
+                continue
+            if end_s > 0.0 and f_sec > end_s + 0.01:
+                break
+            if frames_pil and f_sec + 0.002 < next_t:
                 continue
             arr = frame.to_rgb().to_ndarray()
             im = Image.fromarray(arr, mode="RGB")
@@ -793,39 +979,329 @@ def _video_to_animated_image(
             if max(im.width, im.height) > effective_max:
                 im.thumbnail((effective_max, effective_max), Image.Resampling.LANCZOS)
             frames_pil.append(im)
+            next_t = f_sec + step_sec
             if progress_cb:
-                progress_cb(min(92, int(len(frames_pil) * 90 / max_frames)))
+                progress_cb(min(82, int(len(frames_pil) * 80 / max(1, est_frames))))
             if len(frames_pil) >= max_frames:
+                truncated_notice = True
                 break
 
     if not frames_pil:
         return False, "无法从视频读取动画帧"
+    if stage_cb:
+        stage_cb("正在生成动图（超过 1200 帧已保护截断）…" if truncated_notice else "正在优化并写入动图…")
+
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     dur_ms = max(20, int(round(1000.0 / target_fps)))
-    if fmt == "webp_anim":
-        frames_pil[0].save(
-            str(dst_path),
-            format="WEBP",
-            save_all=True,
-            append_images=frames_pil[1:],
-            duration=dur_ms,
-            loop=0,
-            quality=quality,
-        )
-    else:
-        pal = [im.convert("P", palette=Image.Palette.ADAPTIVE, colors=256) for im in frames_pil]
-        pal[0].save(
-            str(dst_path),
-            format="GIF",
-            save_all=True,
-            append_images=pal[1:],
-            duration=dur_ms,
-            loop=0,
-            optimize=True,
-        )
+    ext = "webp" if fmt == "webp_anim" else "gif"
+    tmp_path = dst_path.parent / f".whitesee-anim-{uuid.uuid4().hex[:10]}.{ext}"
+    try:
+        if fmt == "webp_anim":
+            frames_pil[0].save(
+                str(tmp_path),
+                format="WEBP",
+                save_all=True,
+                append_images=frames_pil[1:],
+                duration=dur_ms,
+                loop=0,
+                quality=quality,
+            )
+        else:
+            pal = [im.convert("P", palette=Image.Palette.ADAPTIVE, colors=256) for im in frames_pil]
+            pal[0].save(
+                str(tmp_path),
+                format="GIF",
+                save_all=True,
+                append_images=pal[1:],
+                duration=dur_ms,
+                loop=0,
+                optimize=True,
+            )
+        if not tmp_path.exists() or tmp_path.stat().st_size <= 100:
+            return False, "动图输出文件为空"
+        os.replace(tmp_path, dst_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     if progress_cb:
         progress_cb(100)
     return True, os.path.normpath(str(dst_path))
+
+
+def _remux_stream_copy(
+    video_path: str,
+    tmp_path: Path,
+    out_fmt: str,
+    opts: TranscodeOptions,
+    cancel_check: Callable[[], bool] | None = None,
+) -> tuple[bool, str]:
+    import av
+
+    open_opts = {"movflags": "faststart"} if (out_fmt in ("mp4", "mov") and opts.faststart) else None
+    try:
+        with av.open(video_path) as in_c:
+            if not in_c.streams.video:
+                return False, "缺少视频流"
+            in_v = in_c.streams.video[0]
+            v_name = (in_v.codec_context.name or "").lower()
+            if out_fmt in ("mp4", "mov") and v_name not in ("h264", "hevc", "mpeg4", "prores"):
+                return False, f"容器 {out_fmt} 不支持直接流复制 {v_name}"
+            if out_fmt == "webm" and v_name not in ("vp8", "vp9", "av1"):
+                return False, f"WebM 不支持直接流复制 {v_name}"
+            in_a = in_c.streams.audio[0] if (in_c.streams.audio and opts.audio_mode != "mute") else None
+            a_name = (in_a.codec_context.name or "").lower() if in_a is not None else ""
+            copy_audio = False
+            if in_a is not None:
+                if out_fmt in ("mp4", "mov"):
+                    copy_audio = a_name in ("aac", "mp3", "alac")
+                elif out_fmt == "webm":
+                    copy_audio = a_name in ("opus", "vorbis")
+                else:
+                    copy_audio = True
+            if in_a is not None and not copy_audio:
+                return False, f"音轨 {a_name} 需要重编码"
+
+            with av.open(str(tmp_path), mode="w", format=out_fmt, options=open_opts) as out_c:
+                out_v = out_c.add_stream_from_template(in_v)
+                out_a = out_c.add_stream_from_template(in_a) if (in_a is not None and copy_audio) else None
+                last_dts: dict[int, int] = {}
+                demux_streams = [in_v] + ([in_a] if out_a is not None else [])
+                for pkt in in_c.demux(demux_streams):
+                    if cancel_check and cancel_check():
+                        return False, "已取消转码"
+                    if pkt.dts is None:
+                        continue
+                    dst_stream = out_v if pkt.stream == in_v else out_a
+                    if dst_stream is None:
+                        continue
+                    key = dst_stream.index
+                    prev = last_dts.get(key)
+                    if prev is not None and pkt.dts <= prev:
+                        pkt.dts = prev + 1
+                        if pkt.pts is not None and pkt.pts < pkt.dts:
+                            pkt.pts = pkt.dts
+                    last_dts[key] = pkt.dts
+                    pkt.stream = dst_stream
+                    out_c.mux(pkt)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _encode_video_attempt(
+    video_path: str,
+    tmp_path: Path,
+    out_fmt: str,
+    codec_name: str,
+    opts: TranscodeOptions,
+    src_meta: VideoMetadataInfo,
+    trim_start_s: float,
+    trim_end_s: float,
+    expected_dur_ms: int,
+    progress_cb=None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> tuple[bool, str]:
+    import av
+
+    open_opts = {"movflags": "faststart"} if (out_fmt in ("mp4", "mov") and opts.faststart) else None
+    is_webm = out_fmt == "webm"
+    time_base = Fraction(1, 1000) if out_fmt in ("webm", "matroska") else Fraction(1, 90000)
+    tb_float = float(time_base)
+
+    try:
+        with av.open(video_path) as in_c:
+            if not in_c.streams.video:
+                return False, "源文件不包含视频轨"
+            in_v = in_c.streams.video[0]
+            in_v.thread_type = "AUTO"
+            rot = _stream_rotation(in_v)
+            src_w = int(in_v.width or in_v.codec_context.width or src_meta.width or 640)
+            src_h = int(in_v.height or in_v.codec_context.height or src_meta.height or 480)
+            if rot in (90, 270):
+                src_w, src_h = src_h, src_w
+            out_w, out_h = _scaled_even_dimensions(src_w, src_h, opts.max_edge)
+            src_fps = float(in_v.average_rate or in_v.guessed_rate or src_meta.fps or 30.0)
+            src_fps = max(1.0, min(240.0, src_fps))
+            out_fps_rate = opts.target_fps if opts.target_fps >= 1.0 else src_fps
+            frame_step_sec = (1.0 / opts.target_fps) if opts.target_fps >= 1.0 else 0.0
+
+            if trim_start_s > 0.05 and in_v.time_base is not None:
+                try:
+                    in_c.seek(int(round(trim_start_s / float(in_v.time_base))), any_frame=False, backward=True, stream=in_v)
+                except Exception:
+                    pass
+
+            in_a = in_c.streams.audio[0] if (in_c.streams.audio and opts.audio_mode != "mute") else None
+            with av.open(str(tmp_path), mode="w", format=out_fmt, options=open_opts) as out_c:
+                out_v = out_c.add_stream(codec_name, rate=Fraction(round(out_fps_rate * 1000), 1000))
+                out_v.width = out_w
+                out_v.height = out_h
+                out_v.pix_fmt = "yuv420p" if (opts.force_sdr_8bit or codec_name in ("libx264", "mpeg4", "libvpx", "libvpx-vp9")) else "yuv420p"
+                out_v.time_base = time_base
+                if out_v.codec_context is not None:
+                    out_v.codec_context.time_base = time_base
+
+                enc_opts: dict[str, str] = {}
+                if codec_name in ("libx264", "libx265"):
+                    enc_opts["preset"] = opts.effective_preset()
+                    if opts.quality_preset == "custom_bitrate" and opts.video_bitrate_kbps > 0:
+                        out_v.bit_rate = opts.video_bitrate_kbps * 1000
+                    else:
+                        enc_opts["crf"] = str(opts.effective_crf())
+                elif codec_name == "libvpx-vp9":
+                    enc_opts["row-mt"] = "1"
+                    enc_opts["deadline"] = "best" if opts.encode_speed == "slow" else "good"
+                    enc_opts["cpu-used"] = "4" if opts.encode_speed == "fast" else "2"
+                    if opts.quality_preset == "custom_bitrate" and opts.video_bitrate_kbps > 0:
+                        out_v.bit_rate = opts.video_bitrate_kbps * 1000
+                    else:
+                        enc_opts["crf"] = str(min(50, max(15, opts.effective_crf() + 8)))
+                        enc_opts["b"] = "0"
+                elif opts.video_bitrate_kbps > 0:
+                    out_v.bit_rate = opts.video_bitrate_kbps * 1000
+                if enc_opts:
+                    out_v.options = enc_opts
+
+                out_a = None
+                resampler = None
+                audio_samples_written = 0
+                audio_rate = 48000
+                if in_a is not None:
+                    try:
+                        if is_webm:
+                            a_codec = "libopus" if "libopus" in av.codecs_available else "opus"
+                        else:
+                            a_codec = "aac"
+                        out_a = out_c.add_stream(a_codec, rate=audio_rate)
+                        out_a.bit_rate = opts.audio_bitrate_kbps * 1000
+                        resampler = av.AudioResampler(format="fltp", layout="stereo", rate=audio_rate)
+                    except Exception:
+                        out_a = None
+                        resampler = None
+
+                demux_streams = [in_v] + ([in_a] if out_a is not None else [])
+                v_origin_sec: float | None = None
+                last_v_pts = -1
+                next_v_time = trim_start_s if trim_start_s > 0.0 else 0.0
+                v_written = 0
+                consecutive_decode_errors = 0
+                video_finished = False
+
+                for pkt in in_c.demux(demux_streams):
+                    if cancel_check and cancel_check():
+                        return False, "已取消转码"
+                    if pkt.dts is None and pkt.pts is None:
+                        continue
+                    try:
+                        decoded = pkt.decode()
+                        consecutive_decode_errors = 0
+                    except av.FFmpegError:
+                        consecutive_decode_errors += 1
+                        if v_written == 0 and consecutive_decode_errors > 100:
+                            return False, "源文件连续解码失败，可能已损坏"
+                        continue
+                    except Exception:
+                        continue
+
+                    if pkt.stream == in_v:
+                        for frame in decoded:
+                            if frame.pts is not None and in_v.time_base is not None:
+                                f_sec = float(frame.pts * in_v.time_base)
+                            else:
+                                f_sec = (v_origin_sec or 0.0) + (v_written / max(1.0, out_fps_rate))
+                            if trim_start_s > 0.05 and f_sec + 0.005 < trim_start_s:
+                                continue
+                            if trim_end_s > 0.0 and f_sec > trim_end_s + 0.02:
+                                video_finished = True
+                                break
+                            if v_origin_sec is None:
+                                v_origin_sec = f_sec
+                                next_v_time = f_sec
+                            if frame_step_sec > 0.0 and v_written > 0 and f_sec + 0.002 < next_v_time:
+                                continue
+
+                            vf = frame
+                            if rot in (90, 180, 270):
+                                from PIL import Image
+                                import numpy as np
+
+                                im = Image.fromarray(vf.to_rgb().to_ndarray(), mode="RGB")
+                                if rot == 90:
+                                    im = im.rotate(-90, expand=True)
+                                elif rot == 180:
+                                    im = im.rotate(180, expand=True)
+                                elif rot == 270:
+                                    im = im.rotate(90, expand=True)
+                                if (im.width, im.height) != (out_w, out_h):
+                                    im = im.resize((out_w, out_h), Image.Resampling.LANCZOS)
+                                vf = av.VideoFrame.from_ndarray(np.asarray(im), format="rgb24").reformat(
+                                    width=out_w, height=out_h, format="yuv420p"
+                                )
+                            else:
+                                vf = vf.reformat(width=out_w, height=out_h, format="yuv420p")
+
+                            rel_sec = max(0.0, f_sec - v_origin_sec)
+                            pts_val = int(round(rel_sec / tb_float))
+                            if pts_val <= last_v_pts:
+                                pts_val = last_v_pts + max(1, int(round((1.0 / max(1.0, out_fps_rate)) / tb_float)))
+                            last_v_pts = pts_val
+                            vf.pts = pts_val
+                            vf.time_base = time_base
+
+                            for ep in out_v.encode(vf):
+                                out_c.mux(ep)
+                            v_written += 1
+                            if frame_step_sec > 0.0:
+                                next_v_time = f_sec + frame_step_sec
+                            if progress_cb and v_written % 6 == 0 and expected_dur_ms > 0:
+                                pct = int(min(96.0, (rel_sec * 1000.0 / expected_dur_ms) * 96.0))
+                                progress_cb(max(1, pct))
+                        if video_finished:
+                            break
+                    elif pkt.stream == in_a and out_a is not None and resampler is not None:
+                        for frame in decoded:
+                            if frame.pts is not None and in_a.time_base is not None:
+                                a_sec = float(frame.pts * in_a.time_base)
+                                if trim_start_s > 0.05 and a_sec + 0.02 < trim_start_s:
+                                    continue
+                                if trim_end_s > 0.0 and a_sec > trim_end_s + 0.02:
+                                    continue
+                            try:
+                                resampled = resampler.resample(frame)
+                                for af in resampled:
+                                    af.pts = audio_samples_written
+                                    af.time_base = Fraction(1, audio_rate)
+                                    audio_samples_written += int(af.samples or 0)
+                                    for ep in out_a.encode(af):
+                                        out_c.mux(ep)
+                            except Exception:
+                                continue
+
+                if v_written <= 0:
+                    return False, "未能解码出有效视频帧"
+
+                for ep in out_v.encode():
+                    out_c.mux(ep)
+
+                if out_a is not None and resampler is not None:
+                    # Flush buffered resampler samples before flushing audio encoder to prevent trailing audio loss
+                    try:
+                        for af in resampler.resample(None):
+                            af.pts = audio_samples_written
+                            af.time_base = Fraction(1, audio_rate)
+                            audio_samples_written += int(af.samples or 0)
+                            for ep in out_a.encode(af):
+                                out_c.mux(ep)
+                    except Exception:
+                        pass
+                    try:
+                        for ep in out_a.encode():
+                            out_c.mux(ep)
+                    except Exception:
+                        pass
+
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
 
 
 def _transcode_video(
@@ -833,92 +1309,107 @@ def _transcode_video(
     dst_path: Path,
     fmt: str,
     max_edge: int = 0,
+    options: TranscodeOptions | None = None,
     progress_cb=None,
+    stage_cb=None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     import av
 
+    opts = (options or TranscodeOptions()).normalized()
+    if max_edge > 0 and opts.max_edge == 0:
+        opts.max_edge = max_edge
+
+    fmt_low = str(fmt or "mp4").lower()
+    out_fmt = "matroska" if fmt_low == "mkv" else ("webm" if fmt_low == "webm" else ("mov" if fmt_low == "mov" else "mp4"))
+    out_ext = fmt_low if fmt_low in ("mp4", "mov", "mkv", "webm") else "mp4"
+
     dst_path.parent.mkdir(parents=True, exist_ok=True)
-    with av.open(video_path) as in_c:
-        in_v = in_c.streams.video[0]
-        rot = _stream_rotation(in_v)
-        src_w = int(in_v.width or in_v.codec_context.width or 640)
-        src_h = int(in_v.height or in_v.codec_context.height or 480)
-        if rot in (90, 270):
-            src_w, src_h = src_h, src_w
-        out_w, out_h = _scaled_even_dimensions(src_w, src_h, max_edge)
-        fps = float(in_v.average_rate or in_v.guessed_rate or 30.0)
-        fps = max(1.0, min(120.0, fps))
-        est_frames = max(1, int(in_v.frames or 0) or int(round((probe_video(video_path).duration_ms / 1000.0) * fps)))
+    tmp_path = dst_path.parent / f".whitesee-tc-{uuid.uuid4().hex[:10]}.{out_ext}"
 
-        in_a = in_c.streams.audio[0] if in_c.streams.audio else None
-        out_fmt = "mov" if fmt == "mov" else "mp4"
-        with av.open(str(dst_path), mode="w", format=out_fmt) as out_c:
-            codec = "libx264" if "libx264" in av.codecs_available else "mpeg4"
-            out_v = out_c.add_stream(codec, rate=round(fps))
-            out_v.width = out_w
-            out_v.height = out_h
-            out_v.pix_fmt = "yuv420p"
-            if codec == "libx264":
-                out_v.options = {"preset": "veryfast", "crf": "20"}
+    src_meta = probe_video(video_path)
+    trim_start_s, trim_end_s, expected_dur_ms = _resolve_trim_window_ms(src_meta.duration_ms, opts)
+    last_err = "视频转码失败"
 
-            out_a = None
-            resampler = None
-            if in_a is not None:
-                try:
-                    sr = int(in_a.rate or 44100)
-                    out_a = out_c.add_stream("aac", rate=sr)
-                    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sr)
-                except Exception:
-                    out_a = None
-                    resampler = None
+    try:
+        # Fast stream-copy path when explicitly requested and no re-encode transform is needed
+        if opts.video_codec == "copy" and not opts.requires_reencode():
+            if stage_cb:
+                stage_cb("正在尝试极速无损流复制重封装…")
+            ok_copy, err_copy = _remux_stream_copy(video_path, tmp_path, out_fmt, opts, cancel_check=cancel_check)
+            if ok_copy:
+                ok_v, err_v = verify_transcoded_video(tmp_path, expected_dur_ms)
+                if ok_v:
+                    os.replace(tmp_path, dst_path)
+                    if progress_cb:
+                        progress_cb(100)
+                    return True, os.path.normpath(str(dst_path))
+                last_err = err_v
+            elif err_copy == "已取消转码":
+                return False, err_copy
+            else:
+                last_err = err_copy
+            tmp_path.unlink(missing_ok=True)
 
-            v_idx = 0
-            streams_to_decode = [in_v] + ([in_a] if out_a is not None else [])
-            for pkt in in_c.demux(streams_to_decode):
-                for frame in pkt.decode():
-                    if pkt.stream.type == "video":
-                        vf = frame
-                        if rot in (90, 180, 270):
-                            from PIL import Image
-                            import numpy as np
+        # Build encoder fallback chain
+        avail = av.codecs_available
+        candidates: list[str] = []
+        if out_fmt == "webm":
+            if "libvpx-vp9" in avail:
+                candidates.append("libvpx-vp9")
+            if "libvpx" in avail:
+                candidates.append("libvpx")
+        elif opts.video_codec == "hevc":
+            for c in ("libx265", "libx264", "mpeg4"):
+                if c in avail:
+                    candidates.append(c)
+        else:
+            for c in ("libx264", "mpeg4"):
+                if c in avail:
+                    candidates.append(c)
+        if not candidates:
+            return False, "当前环境缺少可用视频编码器"
 
-                            im = Image.fromarray(vf.to_rgb().to_ndarray(), mode="RGB")
-                            if rot == 90:
-                                im = im.rotate(-90, expand=True)
-                            elif rot == 180:
-                                im = im.rotate(180, expand=True)
-                            elif rot == 270:
-                                im = im.rotate(90, expand=True)
-                            if (im.width, im.height) != (out_w, out_h):
-                                im = im.resize((out_w, out_h), Image.Resampling.LANCZOS)
-                            vf = av.VideoFrame.from_ndarray(np.asarray(im), format="rgb24").reformat(
-                                width=out_w, height=out_h, format="yuv420p"
-                            )
-                        else:
-                            vf = vf.reformat(width=out_w, height=out_h, format="yuv420p")
-                        vf.pts = None
-                        for ep in out_v.encode(vf):
-                            out_c.mux(ep)
-                        v_idx += 1
-                        if progress_cb and v_idx % 8 == 0:
-                            progress_cb(min(96, int(v_idx * 96 / max(1, est_frames))))
-                    elif pkt.stream.type == "audio" and out_a is not None and resampler is not None:
-                        for af in resampler.resample(frame):
-                            af.pts = None
-                            for ep in out_a.encode(af):
-                                out_c.mux(ep)
+        for idx, codec_name in enumerate(candidates):
+            if cancel_check and cancel_check():
+                return False, "已取消转码"
+            tmp_path.unlink(missing_ok=True)
+            if stage_cb:
+                label = f"正在使用 {codec_name} 转码…" if idx == 0 else f"正在切换兼容编码器 {codec_name} 重试…"
+                stage_cb(label)
+            attempt_opts = opts
+            if idx > 0 and opts.audio_mode == "copy":
+                # Fallback retries always normalize audio to safe AAC/Opus
+                attempt_opts = TranscodeOptions(**{**opts.__dict__, "audio_mode": "aac"})
+            ok_enc, err_enc = _encode_video_attempt(
+                video_path,
+                tmp_path,
+                out_fmt,
+                codec_name,
+                attempt_opts,
+                src_meta,
+                trim_start_s,
+                trim_end_s,
+                expected_dur_ms,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+            if not ok_enc:
+                if err_enc == "已取消转码":
+                    return False, err_enc
+                last_err = err_enc
+                continue
+            ok_v, err_v = verify_transcoded_video(tmp_path, expected_dur_ms)
+            if ok_v:
+                os.replace(tmp_path, dst_path)
+                if progress_cb:
+                    progress_cb(100)
+                return True, os.path.normpath(str(dst_path))
+            last_err = err_v
 
-            for ep in out_v.encode():
-                out_c.mux(ep)
-            if out_a is not None:
-                try:
-                    for ep in out_a.encode():
-                        out_c.mux(ep)
-                except Exception:
-                    pass
-    if progress_cb:
-        progress_cb(100)
-    return True, os.path.normpath(str(dst_path))
+        return False, f"转码失败：{last_err}"
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def convert_media(
@@ -932,14 +1423,23 @@ def convert_media(
     max_edge: int = 0,
     fps: int = 15,
     image_duration_sec: float = 3.0,
+    transcode_options: TranscodeOptions | None = None,
     progress_cb: Callable[[int], None] | None = None,
+    stage_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """Unified converter for Image, Video, and Live Photo across formats."""
     dst = Path(dst_path)
     src_is_video = bool(src_path and is_video_file(src_path))
     video_src = src_path if src_is_video else live_video_path
+    opts = (transcode_options or TranscodeOptions()).normalized()
+    if max_edge > 0 and opts.max_edge == 0:
+        opts.max_edge = max_edge
 
     try:
+        if cancel_check and cancel_check():
+            return False, "已取消转码"
+
         # 1. Static frame/image export (png, jpg, webp, tiff, bmp, pdf)
         if target_fmt in ("png", "jpg", "jpeg", "webp", "tiff", "tif", "bmp", "pdf"):
             qimg = current_frame if (current_frame is not None and not current_frame.isNull()) else QImage()
@@ -952,7 +1452,7 @@ def convert_media(
                     qimg = load_image_sync(src_path).qimage
             if progress_cb:
                 progress_cb(60)
-            ok, msg = save_exported_qimage(qimg, dst, fmt=target_fmt, quality=quality, max_edge=max_edge)
+            ok, msg = save_exported_qimage(qimg, dst, fmt=target_fmt, quality=quality, max_edge=opts.max_edge)
             if progress_cb and ok:
                 progress_cb(100)
             return ok, msg
@@ -962,22 +1462,43 @@ def convert_media(
             if not video_src:
                 return False, "当前媒体不包含视频轨，无法生成动图"
             return _video_to_animated_image(
-                video_src, dst, target_fmt, fps=fps, max_edge=max_edge, quality=quality, progress_cb=progress_cb
+                video_src,
+                dst,
+                target_fmt,
+                fps=fps,
+                max_edge=opts.max_edge,
+                quality=quality,
+                trim_start_sec=opts.trim_start_sec,
+                trim_end_sec=opts.trim_end_sec,
+                progress_cb=progress_cb,
+                stage_cb=stage_cb,
+                cancel_check=cancel_check,
             )
 
-        # 3. MP4 / MOV output (from Video, Live Photo, or Static Image -> Video clip)
-        if target_fmt in ("mp4", "mov"):
+        # 3. Video output (mp4 / mov / mkv / webm)
+        if target_fmt in ("mp4", "mov", "mkv", "webm"):
             if video_src:
+                # Only bypass re-encoding when user explicitly chose stream copy with no edits
                 if (
-                    Path(video_src).suffix.lower() == f".{target_fmt}"
-                    and max_edge == 0
+                    opts.video_codec == "copy"
+                    and Path(video_src).suffix.lower() == f".{target_fmt}"
+                    and not opts.requires_reencode()
                 ):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(video_src, dst)
                     if progress_cb:
                         progress_cb(100)
                     return True, os.path.normpath(str(dst))
-                return _transcode_video(video_src, dst, target_fmt, max_edge=max_edge, progress_cb=progress_cb)
+                return _transcode_video(
+                    video_src,
+                    dst,
+                    target_fmt,
+                    max_edge=opts.max_edge,
+                    options=opts,
+                    progress_cb=progress_cb,
+                    stage_cb=stage_cb,
+                    cancel_check=cancel_check,
+                )
 
             qimg = current_frame if (current_frame is not None and not current_frame.isNull()) else QImage()
             if qimg.isNull() and src_path:
@@ -986,7 +1507,17 @@ def convert_media(
                 qimg = load_image_sync(src_path).qimage
             if qimg.isNull():
                 return False, "没有可转换的视频或图像画面"
-            return _image_to_video(qimg, dst, target_fmt, image_duration_sec, max_edge, progress_cb=progress_cb)
+            return _image_to_video(
+                qimg,
+                dst,
+                target_fmt,
+                image_duration_sec,
+                opts.max_edge,
+                options=opts,
+                progress_cb=progress_cb,
+                stage_cb=stage_cb,
+                cancel_check=cancel_check,
+            )
 
         # 4. Export as Live Photo Pair (<stem>.jpg + <stem>.mov) or Split
         if target_fmt in ("live_pair", "live_split"):
@@ -1001,23 +1532,38 @@ def convert_media(
             if target_fmt == "live_split":
                 img_path = unique_output_path(out_dir, f"{stem}_封面", "jpg")
                 vid_path = unique_output_path(out_dir, f"{stem}_动态视频", "mp4")
-                ok1, msg1 = save_exported_qimage(cover_img, img_path, fmt="jpg", quality=quality, max_edge=max_edge)
+                ok1, msg1 = save_exported_qimage(cover_img, img_path, fmt="jpg", quality=quality, max_edge=opts.max_edge)
                 if not ok1:
                     return False, msg1
                 ok2, msg2 = convert_media(
-                    video_src, vid_path, "mp4", live_video_path=video_src, max_edge=max_edge, progress_cb=progress_cb
+                    video_src,
+                    vid_path,
+                    "mp4",
+                    live_video_path=video_src,
+                    max_edge=opts.max_edge,
+                    transcode_options=opts,
+                    progress_cb=progress_cb,
+                    stage_cb=stage_cb,
+                    cancel_check=cancel_check,
                 )
                 return (ok2, msg1 if ok2 else msg2)
 
-            # live_pair: matching <stem>.jpg + <stem>.mov
             base_jpg = unique_output_path(out_dir, stem, "jpg")
             pair_stem = base_jpg.stem
             pair_mov = Path(out_dir) / f"{pair_stem}.mov"
-            ok1, msg1 = save_exported_qimage(cover_img, base_jpg, fmt="jpg", quality=quality, max_edge=max_edge)
+            ok1, msg1 = save_exported_qimage(cover_img, base_jpg, fmt="jpg", quality=quality, max_edge=opts.max_edge)
             if not ok1:
                 return False, msg1
             ok2, msg2 = convert_media(
-                video_src, pair_mov, "mov", live_video_path=video_src, max_edge=max_edge, progress_cb=progress_cb
+                video_src,
+                pair_mov,
+                "mov",
+                live_video_path=video_src,
+                max_edge=opts.max_edge,
+                transcode_options=opts,
+                progress_cb=progress_cb,
+                stage_cb=stage_cb,
+                cancel_check=cancel_check,
             )
             return (ok2, msg1 if ok2 else msg2)
 
@@ -1034,8 +1580,6 @@ def prepare_compatible_playback_mp4(path: str, force_transcode: bool = False) ->
     if not path or not os.path.exists(path):
         return None
     try:
-        import av
-
         st = os.stat(path)
         cache_dir = Path(tempfile.gettempdir()) / "WhiteSeeTranscode"
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1048,38 +1592,22 @@ def prepare_compatible_playback_mp4(path: str, force_transcode: bool = False) ->
         with _COMPAT_LOCK:
             if target_mp4.exists() and target_mp4.stat().st_size > 1024:
                 return os.path.normpath(str(target_mp4))
+            src_meta = probe_video(path)
             tmp_mp4 = cache_dir / f"{digest}{suffix}.{threading.get_ident()}.tmp.mp4"
             try:
-                # 1. Try instant packet remux when streams are already MP4-compatible (e.g. MKV/FLV/TS with H.264+AAC).
                 remuxed = False
                 if not force_transcode:
-                    try:
-                        with av.open(path) as in_c:
-                            vstreams = in_c.streams.video
-                            astreams = in_c.streams.audio
-                            if vstreams:
-                                in_v = vstreams[0]
-                                v_name = (in_v.codec_context.name or "").lower()
-                                in_a = astreams[0] if astreams else None
-                                a_name = (in_a.codec_context.name or "").lower() if in_a is not None else ""
-                                if v_name in ("h264", "hevc") and (in_a is None or a_name in ("aac", "mp3")):
-                                    with av.open(str(tmp_mp4), mode="w", format="mp4") as out_c:
-                                        out_v = out_c.add_stream_from_template(in_v)
-                                        out_a = out_c.add_stream_from_template(in_a) if in_a is not None else None
-                                        demux_streams = [in_v] + ([in_a] if in_a is not None else [])
-                                        for pkt in in_c.demux(demux_streams):
-                                            if pkt.dts is None:
-                                                continue
-                                            pkt.stream = out_v if pkt.stream == in_v else out_a
-                                            out_c.mux(pkt)
-                                    remuxed = tmp_mp4.exists() and tmp_mp4.stat().st_size > 1024
-                    except Exception:
-                        remuxed = False
-                        if tmp_mp4.exists():
-                            tmp_mp4.unlink(missing_ok=True)
+                    copy_opts = TranscodeOptions(video_codec="copy", audio_mode="copy", faststart=True)
+                    ok_copy, _ = _remux_stream_copy(path, tmp_mp4, "mp4", copy_opts)
+                    if ok_copy:
+                        ok_v, _ = verify_transcoded_video(tmp_mp4, src_meta.duration_ms)
+                        remuxed = ok_v
+                    if not remuxed:
+                        tmp_mp4.unlink(missing_ok=True)
 
                 if not remuxed:
-                    ok, _msg = _transcode_video(path, tmp_mp4, "mp4", max_edge=0)
+                    tc_opts = TranscodeOptions(video_codec="h264", quality_preset="high", encode_speed="fast", audio_mode="aac", faststart=True)
+                    ok, _msg = _transcode_video(path, tmp_mp4, "mp4", options=tc_opts)
                     if not ok or not tmp_mp4.exists() or tmp_mp4.stat().st_size <= 1024:
                         tmp_mp4.unlink(missing_ok=True)
                         return None

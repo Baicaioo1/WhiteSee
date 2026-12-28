@@ -30,7 +30,7 @@ from ..core.crop_engine import (
     resize_crop_handle,
     trim_transparent_bounds,
 )
-from ..core.ocr_engine import OcrLineBox
+from ..core.ocr_engine import OcrLineBox, build_ocr_char_boxes
 from PySide6.QtGui import QColor, QFont
 from .theme import SmoothButton, get_app_icon, get_icon, paint_frosted_panel
 
@@ -275,7 +275,7 @@ class ImageCanvas(QWidget):
     anim_frame_changed = Signal(int, int)  # current_frame, total_frames
     anim_state_changed = Signal(bool)  # is_playing
     context_menu_requested = Signal(QPoint)
-    canvas_drag_window = Signal()
+    text_selection_changed = Signal(str)
     image_double_clicked = Signal(QPointF, object)  # anchor_pos, Qt.KeyboardModifiers
     crop_rect_changed = Signal(int, int)  # crop_w, crop_h in image pixels
     image_edited = Signal()  # emitted after rotate, flip, crop commit, or undo
@@ -330,9 +330,6 @@ class ImageCanvas(QWidget):
         self._dragging: bool = False
         self._drag_button: Qt.MouseButton = Qt.MouseButton.NoButton
         self._drag_last_pos: QPointF = QPointF()
-        self._win_drag_press_global: QPoint | None = None
-        self._win_drag_origin: QPoint = QPoint()
-        self._win_dragging: bool = False
         self._last_global_mouse: QPoint = QCursor.pos()
 
         # Interactive 8-handle crop state (coordinates in image pixels)
@@ -347,6 +344,12 @@ class ImageCanvas(QWidget):
         self._crop_drag_start_rect: QRectF = QRectF()
 
         self._ocr_boxes: list[OcrLineBox] = []
+        self._ocr_chars: list[tuple[int, int, str, QRectF]] = []
+        self._ocr_chars_by_line: dict[int, list[tuple[int, int, str, QRectF]]] = {}
+        self._selected_char_ids: set[int] = set()
+        self._text_selection_enabled: bool = True
+        self._text_anchor: int | None = None
+        self._text_dragging: bool = False
         self._hovered_ocr_idx: int = -1
         self._show_ocr_boxes: bool = False
         self._error_message: str = ""
@@ -512,8 +515,7 @@ class ImageCanvas(QWidget):
         self._transformed_pixmap = QPixmap()
         self._mipmaps = []
         self._visual_rev += 1
-        self._ocr_boxes = []
-        self._show_ocr_boxes = False
+        self.clear_ocr_boxes()
         self._error_message = ""
         self._loading = False
         self.welcome.setVisible(True)
@@ -541,9 +543,7 @@ class ImageCanvas(QWidget):
         self._rotation = 0
         self._flip_h = False
         self._flip_v = False
-        self._ocr_boxes = []
-        self._show_ocr_boxes = False
-        self._hovered_ocr_idx = -1
+        self.clear_ocr_boxes()
 
         self._base_qimage = qimg
         self._last_global_mouse = QCursor.pos()
@@ -700,7 +700,7 @@ class ImageCanvas(QWidget):
         self._rotation = 0
         self._flip_h = False
         self._flip_v = False
-        self._ocr_boxes = []
+        self.clear_ocr_boxes()
         self._rebuild_transformed_pixmap()
         if self._fit_mode:
             self.fit_to_window()
@@ -723,7 +723,7 @@ class ImageCanvas(QWidget):
         self._rotation = 0
         self._flip_h = False
         self._flip_v = False
-        self._ocr_boxes = []
+        self.clear_ocr_boxes()
         self._rebuild_transformed_pixmap()
         if refit and self._fit_mode:
             self.fit_to_window()
@@ -1015,7 +1015,7 @@ class ImageCanvas(QWidget):
         self._rotation = 0
         self._flip_h = False
         self._flip_v = False
-        self._ocr_boxes = []
+        self.clear_ocr_boxes()
         self._cropping = False
         self._crop_drag_mode = ""
         self._rebuild_transformed_pixmap()
@@ -1075,17 +1075,107 @@ class ImageCanvas(QWidget):
             return Qt.CursorShape.SizeHorCursor
         return Qt.CursorShape.CrossCursor
 
-    def set_ocr_boxes(self, boxes: list[OcrLineBox], visible: bool = True) -> None:
-        self._ocr_boxes = boxes
-        self._show_ocr_boxes = visible
+    def set_ocr_boxes(self, boxes: list[OcrLineBox], visible: bool = False) -> None:
+        self._ocr_boxes = list(boxes)
+        self._ocr_chars = build_ocr_char_boxes(self._ocr_boxes)
+        self._ocr_chars_by_line = {}
+        for item in self._ocr_chars:
+            self._ocr_chars_by_line.setdefault(item[1], []).append(item)
+        self._selected_char_ids.clear()
+        self._text_anchor = None
+        self._text_dragging = False
+        self._show_ocr_boxes = bool(visible)
         self._hovered_ocr_idx = -1
         self.update()
 
     def clear_ocr_boxes(self) -> None:
         self._ocr_boxes = []
+        self._ocr_chars = []
+        self._ocr_chars_by_line = {}
+        self._selected_char_ids.clear()
+        self._text_anchor = None
+        self._text_dragging = False
         self._show_ocr_boxes = False
         self._hovered_ocr_idx = -1
         self.update()
+
+    def has_ocr_text(self) -> bool:
+        return bool(self._ocr_boxes)
+
+    def all_ocr_text(self) -> str:
+        return "\n".join(b.text for b in self._ocr_boxes if b.text)
+
+    def selected_ocr_text(self) -> str:
+        if not self._selected_char_ids or not self._ocr_chars_by_line:
+            return ""
+        parts: list[str] = []
+        for line_idx in sorted(self._ocr_chars_by_line.keys()):
+            line_txt = "".join(ch for cid, _li, ch, _r in self._ocr_chars_by_line[line_idx] if cid in self._selected_char_ids)
+            if line_txt:
+                parts.append(line_txt)
+        return "\n".join(parts)
+
+    def select_all_ocr_text(self) -> bool:
+        if not self._ocr_chars or self._cropping or not self._text_selection_enabled:
+            return False
+        self._selected_char_ids = {cid for cid, _li, _ch, _r in self._ocr_chars}
+        self.text_selection_changed.emit(self.selected_ocr_text())
+        self.update()
+        return True
+
+    def clear_ocr_selection(self) -> None:
+        if not self._selected_char_ids and self._text_anchor is None:
+            return
+        self._selected_char_ids.clear()
+        self._text_anchor = None
+        self._text_dragging = False
+        self.text_selection_changed.emit("")
+        self.update()
+
+    def _ocr_img_to_canvas(self, rect: QRectF) -> QRectF:
+        target = self._image_rect()
+        return QRectF(
+            target.left() + rect.x() * self._zoom,
+            target.top() + rect.y() * self._zoom,
+            rect.width() * self._zoom,
+            rect.height() * self._zoom,
+        )
+
+    def _hit_test_ocr_line(self, pos: QPointF, nearest: bool = False) -> int:
+        if not self._ocr_boxes or self._cropping or not self._text_selection_enabled or self._is_video_mode:
+            return -1
+        for idx, box in enumerate(self._ocr_boxes):
+            if self._ocr_img_to_canvas(box.rect).adjusted(-3, -3, 3, 3).contains(pos):
+                return idx
+        if not nearest:
+            return -1
+        best_idx = -1
+        best_dist = float("inf")
+        for idx, box in enumerate(self._ocr_boxes):
+            r = self._ocr_img_to_canvas(box.rect)
+            dy = max(r.top() - pos.y(), pos.y() - r.bottom(), 0.0)
+            dx = max(r.left() - pos.x(), pos.x() - r.right(), 0.0)
+            dist = dy * 4.0 + dx
+            if dist < best_dist:
+                best_dist = dist
+                best_idx = idx
+        return best_idx
+
+    def _ocr_caret_at(self, pos: QPointF, line_idx: int) -> int | None:
+        chars = self._ocr_chars_by_line.get(line_idx)
+        if not chars:
+            return None
+        for cid, _li, _ch, rect in chars:
+            cr = self._ocr_img_to_canvas(rect)
+            if pos.x() < cr.center().x():
+                return cid
+        return chars[-1][0] + 1
+
+    def ocr_line_text_at(self, pos: QPointF) -> str:
+        idx = self._hit_test_ocr_line(pos)
+        if 0 <= idx < len(self._ocr_boxes):
+            return self._ocr_boxes[idx].text
+        return ""
 
     def get_zoom(self) -> float:
         return self._zoom
@@ -1373,16 +1463,33 @@ class ImageCanvas(QWidget):
                 painter.drawRoundedRect(QRectF(pt.x() - 4.5, pt.y() - 4.5, 9.0, 9.0), 2.2, 2.2)
             painter.restore()
 
-        # Draw interactive OCR bounding boxes on canvas
+        # Draw translucent highlight for inline selected text (no boxes when unselected)
+        if not self._cropping and self._selected_char_ids and self._ocr_chars_by_line:
+            painter.save()
+            painter.setPen(Qt.PenStyle.NoPen)
+            sel_color = QColor(10, 132, 255, 86)
+            for line_chars in self._ocr_chars_by_line.values():
+                run: QRectF | None = None
+                for cid, _li, _ch, rect in line_chars:
+                    if cid in self._selected_char_ids:
+                        cr = self._ocr_img_to_canvas(rect)
+                        run = cr if run is None else run.united(cr)
+                    elif run is not None:
+                        p = QPainterPath()
+                        p.addRoundedRect(run.adjusted(0, -1, 0, 1), 2.0, 2.0)
+                        painter.fillPath(p, sel_color)
+                        run = None
+                if run is not None:
+                    p = QPainterPath()
+                    p.addRoundedRect(run.adjusted(0, -1, 0, 1), 2.0, 2.0)
+                    painter.fillPath(p, sel_color)
+            painter.restore()
+
+        # Draw permanent interactive OCR bounding boxes only when explicitly toggled in OCR panel
         if not self._cropping and self._show_ocr_boxes and self._ocr_boxes:
             painter.save()
             for idx, box in enumerate(self._ocr_boxes):
-                r = QRectF(
-                    target.left() + box.rect.x() * self._zoom,
-                    target.top() + box.rect.y() * self._zoom,
-                    box.rect.width() * self._zoom,
-                    box.rect.height() * self._zoom,
-                )
+                r = self._ocr_img_to_canvas(box.rect)
                 is_hover = idx == self._hovered_ocr_idx
                 fill = QColor(10, 132, 255, 92 if is_hover else 42)
                 border = QColor(56, 189, 248, 240 if is_hover else 170)
@@ -1489,11 +1596,31 @@ class ImageCanvas(QWidget):
                 event.accept()
                 return
 
-            # Check OCR box click first
+            # Explicit OCR box click takes precedence only when boxes overlay is visible
             hit = self._hit_test_ocr(pos)
             if hit >= 0:
                 self.ocr_box_clicked.emit(self._ocr_boxes[hit].text)
                 return
+
+            # Inline drag-to-select recognized text directly on the photo (default enabled)
+            line_idx = self._hit_test_ocr_line(pos)
+            if line_idx >= 0:
+                caret = self._ocr_caret_at(pos, line_idx)
+                if caret is not None:
+                    if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) and self._text_anchor is not None:
+                        lo, hi = min(self._text_anchor, caret), max(self._text_anchor, caret)
+                        self._selected_char_ids = set(range(lo, hi))
+                    else:
+                        self._text_anchor = caret
+                        self._selected_char_ids.clear()
+                    self._text_dragging = True
+                    self.text_selection_changed.emit(self.selected_ocr_text())
+                    self.update()
+                    event.accept()
+                    return
+
+            if self._selected_char_ids:
+                self.clear_ocr_selection()
 
             alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
             on_image = self.has_image() and self._image_rect().contains(pos)
@@ -1504,13 +1631,7 @@ class ImageCanvas(QWidget):
                 self._drag_button = Qt.MouseButton.LeftButton
                 self._drag_last_pos = pos
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            else:
-                # Drag anywhere on unzoomed image, margin, or welcome screen to smoothly move window
-                win = self.window()
-                if win and not win.isFullScreen():
-                    self._win_drag_press_global = event.globalPosition().toPoint()
-                    self._win_drag_origin = win.pos()
-                    self._win_dragging = False
+            # Never move window by dragging the photo or canvas; only the top bar drags the window.
         elif btn == Qt.MouseButton.RightButton:
             if not self._cropping:
                 self.context_menu_requested.emit(event.globalPosition().toPoint())
@@ -1587,24 +1708,16 @@ class ImageCanvas(QWidget):
                     self.setCursor(Qt.CursorShape.CrossCursor)
             return
 
-        if self._win_drag_press_global is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            win = self.window()
-            if win and not win.isFullScreen():
-                delta_pt = gpos - self._win_drag_press_global
-                if self._win_dragging or delta_pt.manhattanLength() >= 3:
-                    self._win_dragging = True
-                    if win.isMaximized():
-                        ratio_x = pos.x() / max(1, self.width())
-                        ratio_y = pos.y() / max(1, self.height())
-                        win.showNormal()
-                        new_x = int(gpos.x() - win.width() * ratio_x)
-                        new_y = int(gpos.y() - win.height() * ratio_y)
-                        self._win_drag_origin = QPoint(new_x, new_y)
-                        self._win_drag_press_global = gpos
-                        win.move(self._win_drag_origin)
-                    else:
-                        win.move(self._win_drag_origin + delta_pt)
-                    return
+        if self._text_dragging and self._text_anchor is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            line_idx = self._hit_test_ocr_line(pos, nearest=True)
+            if line_idx >= 0:
+                caret = self._ocr_caret_at(pos, line_idx)
+                if caret is not None:
+                    lo, hi = min(self._text_anchor, caret), max(self._text_anchor, caret)
+                    self._selected_char_ids = set(range(lo, hi))
+                    self.text_selection_changed.emit(self.selected_ocr_text())
+                    self.update()
+            return
 
         can_left_pan = self._pan_button in ("left", "both")
         if self._show_ocr_boxes and self._ocr_boxes:
@@ -1623,7 +1736,9 @@ class ImageCanvas(QWidget):
                 self.update()
             return
 
-        if self.has_image() and can_left_pan and self._can_pan() and self._image_rect().contains(pos):
+        if self._hit_test_ocr_line(pos) >= 0:
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+        elif self.has_image() and can_left_pan and self._can_pan() and self._image_rect().contains(pos):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -1643,8 +1758,10 @@ class ImageCanvas(QWidget):
             return
 
         if btn == Qt.MouseButton.LeftButton:
-            self._win_drag_press_global = None
-            self._win_dragging = False
+            if self._text_dragging:
+                self._text_dragging = False
+                self.text_selection_changed.emit(self.selected_ocr_text())
+                return
             if self._cropping and self._crop_drag_mode:
                 self._crop_drag_mode = ""
                 self.setCursor(
@@ -1665,8 +1782,15 @@ class ImageCanvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             if self._cropping:
                 return
-            self._win_drag_press_global = None
-            self._win_dragging = False
             self._dragging = False
+            line_idx = self._hit_test_ocr_line(event.position())
+            if line_idx >= 0 and line_idx in self._ocr_chars_by_line:
+                self._text_dragging = False
+                self._selected_char_ids = {cid for cid, _li, _ch, _r in self._ocr_chars_by_line[line_idx]}
+                self._text_anchor = self._ocr_chars_by_line[line_idx][0][0]
+                self.text_selection_changed.emit(self.selected_ocr_text())
+                self.update()
+                event.accept()
+                return
             if self.has_image():
                 self.image_double_clicked.emit(event.position(), event.modifiers())

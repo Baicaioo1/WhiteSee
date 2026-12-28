@@ -34,8 +34,8 @@ MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
 )
 
 CURRENT_RELEASE_NOTES = (
-    "• 同步双端版本至 v1.11.28，统一加固更新器与发布校验清单。\n"
-    "• 修复 macOS 双视频 A/B 对比互换崩溃与预读取消阻塞；双端更新器改为失败封闭 SHA-256 校验并支持 prerelease semver；优化流式 Motion Photo、512 MB 缓存淘汰、FFmpeg 即时取消与 Windows 256 MB 图像缓存。"
+    "• 全面重构转码引擎与详细参数面板：新增 MKV/WebM、编码/分辨率/帧率/质量码率/音频/片段裁切、原子写盘与输出完整性校验、长视频 GIF 全程导出及可取消转码。\n"
+    "• 窗口拖拽仅限顶栏区域，画布内不再误拖窗口；图片默认后台自动 OCR，支持无干扰原地划选文字、Ctrl+A/Ctrl+C/Esc 快捷键及右键复制。"
 )
 
 

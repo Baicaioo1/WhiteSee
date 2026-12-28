@@ -71,7 +71,9 @@ final class TextRecognitionOperation: @unchecked Sendable {
     func run(_ image: CGImage) throws -> RecognizedText {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
+        request.automaticallyDetectsLanguage = true
+        request.minimumTextHeight = 0.0
         request.usesLanguageCorrection = true
         lock.lock(); let stopped = cancelled; self.request = request; lock.unlock()
         guard !stopped else { throw CancellationError() }
@@ -129,9 +131,11 @@ final class TextSelectionOverlay: NSView {
     private var anchor: Int?
     private var dragging = false
     private var identity: UUID?
+    private var contextLineText: String?
     private var model: ViewerModel? { canvas?.model }
     private var ready: Bool { model.map { $0.textSelectionEnabled && !$0.recognizing && !$0.loadingImage && !$0.cropping && !$0.recognizedText.lines.isEmpty } ?? false }
     override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     func sync() {
         if identity != model?.imageID || !ready { anchor = nil; dragging = false }
@@ -217,7 +221,17 @@ final class TextSelectionOverlay: NSView {
         if dragging { mouseDragged(with: event) }
         dragging = false; needsDisplay = true
     }
-    @objc func copy(_ sender: Any?) { model?.copySelectedText() }
+    @objc func copy(_ sender: Any?) {
+        if model?.selectedText.isEmpty == false {
+            model?.copySelectedText()
+        } else if let lineText = contextLineText, !lineText.isEmpty {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString(lineText, forType: .string) {
+                model?.notify("已复制当前行文字")
+            }
+        }
+    }
+    @objc private func copyAllOCR() { model?.copyAllRecognizedText() }
     override func selectAll(_ sender: Any?) { model?.selectAllText(); needsDisplay = true }
     override func keyDown(with event: NSEvent) { canvas?.keyDown(with: event) }
     override func otherMouseDown(with event: NSEvent) { canvas?.otherMouseDown(with: event) }
@@ -229,11 +243,16 @@ final class TextSelectionOverlay: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let model else { return nil }
         window?.makeFirstResponder(self)
+        let local = convert(event.locationInWindow, from: nil)
+        contextLineText = line(at: local)?.text
         let menu = NSMenu(); menu.autoenablesItems = false
-        let copy = NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: "c")
-        copy.target = self; copy.isEnabled = ready && !model.selectedText.isEmpty; menu.addItem(copy)
+        let hasSelection = !model.selectedText.isEmpty
+        let copy = NSMenuItem(title: hasSelection ? "复制" : "复制当前行文字", action: #selector(copy(_:)), keyEquivalent: "c")
+        copy.target = self; copy.isEnabled = ready && (hasSelection || !(contextLineText?.isEmpty ?? true)); menu.addItem(copy)
         let all = NSMenuItem(title: "全选文字", action: #selector(selectAll(_:)), keyEquivalent: "a")
         all.target = self; all.isEnabled = ready; menu.addItem(all)
+        let copyAll = NSMenuItem(title: "复制全部识别文字", action: #selector(copyAllOCR), keyEquivalent: "")
+        copyAll.target = self; copyAll.isEnabled = ready && !model.ocrText.isEmpty; menu.addItem(copyAll)
         menu.addItem(.separator())
         let full = NSMenuItem(title: "查看识别全文…", action: #selector(showTranscript), keyEquivalent: "")
         full.target = self; menu.addItem(full)

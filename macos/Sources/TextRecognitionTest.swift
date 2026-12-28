@@ -102,6 +102,18 @@ enum TextRecognitionTest {
         try SelfTest.check(model.inspector == nil, "Resuming text selection does not open a side panel")
         model.selectAllText()
         try SelfTest.check(model.selectedText == model.ocrText, "Select-all preserves the complete transcript")
+        let allCopied = model.copyAllRecognizedText(to: pasteboard)
+        try SelfTest.check(allCopied && pasteboard.string(forType: .string) == model.ocrText, "copyAllRecognizedText copies full transcript cleanly")
+        try SelfTest.check(!canvas.mouseDownCanMoveWindow && !overlay.mouseDownCanMoveWindow, "Photo canvas and text overlay never trigger window drag")
+        let legacySuite = "local.baicai.yinglan.drag-migrate." + UUID().uuidString
+        if let legacyDefaults = UserDefaults(suiteName: legacySuite) {
+            defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+            legacyDefaults.set("window", forKey: "dragAction")
+            let migrated = ViewerSettings(defaults: legacyDefaults)
+            try SelfTest.check(migrated.dragAction == "pan", "Legacy window dragAction migrates cleanly to pan")
+            migrated.dragAction = "window"
+            try SelfTest.check(migrated.dragAction == "pan", "Assigning legacy window dragAction coerces to pan")
+        }
         model.beginCrop(); canvas.refresh()
         try SelfTest.check(overlay.isHidden && model.cropping, "Crop gestures take precedence over direct text selection")
         model.cancelCrop()

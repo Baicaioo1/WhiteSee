@@ -233,6 +233,15 @@ class PicViewMainWindow(QWidget):
         self._filmstrip: FilmstripBar | None = None
         self._ocr_panel: OcrFloatingPanel | None = None
         self._ocr_runner: AsyncOcrRunner | None = None
+        self._ocr_gen: int = 0
+        self._last_ocr_gen: int = -1
+        self._last_ocr_result: OcrResult | None = None
+        self._ocr_panel_requested: bool = False
+        self._last_context_canvas_pos: QPointF = QPointF()
+        self._auto_ocr_timer = QTimer(self)
+        self._auto_ocr_timer.setSingleShot(True)
+        self._auto_ocr_timer.setInterval(320)
+        self._auto_ocr_timer.timeout.connect(self._run_auto_ocr)
         self._anim_bar: AnimControlBar | None = None
         self._video_bar: VideoControlBar | None = None
         self._video_preview_popup: VideoPreviewPopup | None = None
@@ -712,7 +721,6 @@ class PicViewMainWindow(QWidget):
         self.canvas.anim_frame_changed.connect(self._on_anim_frame)
         self.canvas.anim_state_changed.connect(self._on_anim_state)
         self.canvas.context_menu_requested.connect(self._show_canvas_context_menu)
-        self.canvas.canvas_drag_window.connect(self._start_system_move)
         self.canvas.image_double_clicked.connect(self._on_image_double_clicked)
         self.canvas.crop_rect_changed.connect(self._on_crop_rect_changed)
         self.canvas.image_edited.connect(self._on_image_edited)
@@ -1706,7 +1714,8 @@ class PicViewMainWindow(QWidget):
             self._layout_overlays()
             self._focus_canvas()
             QTimer.singleShot(0, self._focus_canvas)
-            self.show_toast("已打开剪贴板图片（按 P 可直接贴图到桌面）")
+            self._schedule_auto_ocr()
+            self.show_toast("已打开剪贴板图片（文字自动识别 · 按 P 贴图到桌面）")
         else:
             self.show_toast("剪贴板中没有图片")
 
@@ -1750,6 +1759,7 @@ class PicViewMainWindow(QWidget):
             self._filmstrip.set_current_index(index, scroll=not from_filmstrip)
         if self._ocr_panel is not None:
             self._ocr_panel.hide()
+        self._cancel_auto_ocr()
         self.canvas.clear_ocr_boxes()
 
         cached = self._cache.request_image(path)
@@ -1812,9 +1822,13 @@ class PicViewMainWindow(QWidget):
         self.titlebar.update_info(name, self._current_index, len(self._image_list), meta_str)
 
         if is_vid and loaded.path:
+            self._cancel_auto_ocr()
             self._start_video(loaded.path, is_live=False, autoplay=True)
         elif live_vid:
             self._prepare_live_photo(live_vid)
+            self._schedule_auto_ocr()
+        else:
+            self._schedule_auto_ocr()
 
         self._adapt_window_if_needed(loaded.original_width, loaded.original_height)
         self._refresh_info_panel()
@@ -1919,6 +1933,7 @@ class PicViewMainWindow(QWidget):
             total = len(self._image_list) if self._current_path else 0
             self.titlebar.update_info(name, idx, total, meta_str)
         self._refresh_info_panel()
+        self._schedule_auto_ocr()
 
     def toggle_crop_mode(self) -> None:
         if self._is_crop_visible() or self.canvas.is_cropping():
@@ -2109,6 +2124,34 @@ class PicViewMainWindow(QWidget):
             self._ocr_runner.completed.connect(self._on_ocr_completed)
         return self._ocr_runner
 
+    def _cancel_auto_ocr(self) -> None:
+        self._auto_ocr_timer.stop()
+        self._ocr_gen += 1
+        self._last_ocr_gen = -1
+        self._last_ocr_result = None
+        self._ocr_panel_requested = False
+
+    def _schedule_auto_ocr(self) -> None:
+        self._cancel_auto_ocr()
+        if not getattr(self._cfg, "auto_ocr_enabled", True):
+            return
+        if self._active_video_path or self.canvas.is_cropping() or not self.canvas.has_image():
+            return
+        self._auto_ocr_timer.start()
+
+    def _run_auto_ocr(self) -> None:
+        if not getattr(self._cfg, "auto_ocr_enabled", True):
+            return
+        if self._active_video_path or self.canvas.is_cropping() or not self.canvas.has_image():
+            return
+        qimg = self.canvas.get_current_transformed_qimage()
+        if qimg.isNull():
+            return
+        self._ocr_gen += 1
+        gen = self._ocr_gen
+        self._ocr_panel_requested = False
+        self._ensure_ocr_runner().start(qimg, self._cfg.ocr_language, generation=gen)
+
     def trigger_ocr(self) -> None:
         qimg = self._get_current_video_qimage()
         if qimg.isNull():
@@ -2116,10 +2159,18 @@ class PicViewMainWindow(QWidget):
             return
         panel = self.ocr_panel
         panel.show()
-        panel.set_busy()
         self.toolbar.btn_ocr.set_active(True)
         self._layout_overlays()
-        self._ensure_ocr_runner().start(qimg, self._cfg.ocr_language)
+        if self._last_ocr_gen == self._ocr_gen and self._last_ocr_result is not None and not self._active_video_path:
+            panel.set_result(self._last_ocr_result)
+            if self._last_ocr_result.lines and panel.chk_boxes.isChecked():
+                self.canvas.set_ocr_boxes(self._last_ocr_result.lines, visible=True)
+            return
+        self._ocr_gen += 1
+        gen = self._ocr_gen
+        self._ocr_panel_requested = True
+        panel.set_busy()
+        self._ensure_ocr_runner().start(qimg, self._cfg.ocr_language, generation=gen)
 
     def _run_ocr_with_lang(self, lang_tag: str) -> None:
         self._cfg.ocr_language = lang_tag
@@ -2127,16 +2178,25 @@ class PicViewMainWindow(QWidget):
         qimg = self._get_current_video_qimage()
         if qimg.isNull():
             return
+        self._ocr_gen += 1
+        gen = self._ocr_gen
+        self._ocr_panel_requested = True
         self.ocr_panel.set_busy()
-        self._ensure_ocr_runner().start(qimg, lang_tag)
+        self._ensure_ocr_runner().start(qimg, lang_tag, generation=gen)
 
-    def _on_ocr_completed(self, result: "OcrResult") -> None:
-        panel = self.ocr_panel
-        panel.set_result(result)
-        if result.lines and panel.chk_boxes.isChecked():
-            self.canvas.set_ocr_boxes(result.lines, visible=True)
+    def _on_ocr_completed(self, gen: int, result: "OcrResult") -> None:
+        if gen != self._ocr_gen:
+            return
+        self._last_ocr_gen = gen
+        self._last_ocr_result = result
+        show_boxes = bool(self._is_ocr_visible() and self.ocr_panel.chk_boxes.isChecked())
+        if result.lines:
+            self.canvas.set_ocr_boxes(result.lines, visible=show_boxes)
         else:
             self.canvas.clear_ocr_boxes()
+        if self._ocr_panel_requested or self._is_ocr_visible():
+            self.ocr_panel.set_result(result)
+            self._ocr_panel_requested = False
 
     def _toggle_ocr_boxes(self, checked: bool) -> None:
         self.canvas._show_ocr_boxes = checked
@@ -2149,7 +2209,8 @@ class PicViewMainWindow(QWidget):
 
     def _on_ocr_closed(self) -> None:
         self.toolbar.btn_ocr.set_active(False)
-        self.canvas.clear_ocr_boxes()
+        self.canvas._show_ocr_boxes = False
+        self.canvas.update()
 
     def toggle_filmstrip(self, force: bool | None = None) -> None:
         target = (not self._cfg.show_filmstrip) if force is None else bool(force)
@@ -3226,6 +3287,26 @@ class PicViewMainWindow(QWidget):
         has_img = self.canvas.has_image()
 
         if has_img:
+            sel_text = self.canvas.selected_ocr_text()
+            line_text = self.canvas.ocr_line_text_at(self._last_context_canvas_pos)
+            if sel_text:
+                menu.addAction(
+                    "复制选中文字 (Ctrl+C)",
+                    lambda txt=sel_text: (QGuiApplication.clipboard().setText(txt), self.show_toast("已复制选中文字")),
+                )
+            elif line_text:
+                menu.addAction(
+                    "复制当前行文字",
+                    lambda txt=line_text: (QGuiApplication.clipboard().setText(txt), self.show_toast("已复制当前行文字")),
+                )
+            if self.canvas.has_ocr_text():
+                menu.addAction("全选图中文字 (Ctrl+A)", lambda: self.canvas.select_all_ocr_text())
+                menu.addAction(
+                    "复制全部识别文字",
+                    lambda: (QGuiApplication.clipboard().setText(self.canvas.all_ocr_text()), self.show_toast("已复制全部识别文字")),
+                )
+                menu.addAction("查看识别全文… (O)", self.trigger_ocr)
+                menu.addSeparator()
             menu.addAction("复制图片 (Ctrl+C)", self.copy_image_to_clipboard)
             menu.addAction(
                 "退出全屏 (F)" if self._is_fullscreen else "切换全屏 (F)",
@@ -3331,6 +3412,7 @@ class PicViewMainWindow(QWidget):
         return menu
 
     def _show_canvas_context_menu(self, global_pos: QPoint) -> None:
+        self._last_context_canvas_pos = QPointF(self.canvas.mapFromGlobal(global_pos))
         menu = self._build_canvas_context_menu()
         menu.exec(global_pos)
 
@@ -3399,7 +3481,9 @@ class PicViewMainWindow(QWidget):
             return
 
         if key == Qt.Key.Key_Escape:
-            if self._is_fullscreen:
+            if self.canvas.selected_ocr_text():
+                self.canvas.clear_ocr_selection()
+            elif self._is_fullscreen:
                 self.toggle_fullscreen()
             elif self._is_ocr_visible():
                 self.ocr_panel._close()
@@ -3409,6 +3493,10 @@ class PicViewMainWindow(QWidget):
                 self.close()
             return
 
+        if ctrl and key == Qt.Key.Key_A:
+            if self.canvas.select_all_ocr_text():
+                self.show_toast("已全选图中文字")
+            return
         if ctrl and shift and key == Qt.Key.Key_O:
             self.open_folder_dialog()
         elif ctrl and key == Qt.Key.Key_O:
@@ -3420,7 +3508,12 @@ class PicViewMainWindow(QWidget):
         elif ctrl and key == Qt.Key.Key_Z:
             self.undo_edit()
         elif ctrl and key == Qt.Key.Key_C:
-            self.copy_image_to_clipboard()
+            sel_txt = self.canvas.selected_ocr_text()
+            if sel_txt:
+                QGuiApplication.clipboard().setText(sel_txt)
+                self.show_toast("已复制选中文字")
+            else:
+                self.copy_image_to_clipboard()
         elif ctrl and shift and key == Qt.Key.Key_V:
             self.pin_from_clipboard_global()
         elif ctrl and key == Qt.Key.Key_V:

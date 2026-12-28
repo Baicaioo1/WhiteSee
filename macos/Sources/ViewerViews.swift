@@ -4,6 +4,22 @@ import Translation
 
 private let accent = Color(red: 0.57, green: 0.68, blue: 1)
 
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                window.performZoom(nil)
+            } else {
+                window.performDrag(with: event)
+            }
+        }
+    }
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
+}
+
 struct ToolButton: View {
     let symbol: String
     let help: String
@@ -386,7 +402,10 @@ struct ViewerRoot: View {
                                         Spacer()
                                         ToolButton(symbol: "folder", help: "打开图片") { model.openPanel() }
                                         ToolButton(symbol: "gearshape", help: "设置") { AppCoordinator.shared.showSettings(for: model) }
-                                    }.padding(.trailing, 10).frame(height: settings[.top])
+                                    }
+                                    .padding(.trailing, 10)
+                                    .frame(height: settings[.top])
+                                    .background(WindowDragArea())
                                 } else { header }
                             }.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
                             barDivider(.top)
@@ -502,7 +521,11 @@ struct ViewerRoot: View {
             ToolButton(symbol: "trash", help: "移到废纸篓 · ⌘⌫") { model.trash() }
                 .disabled(model.currentURL.map { !model.canManageFile($0) } ?? true)
             ToolButton(symbol: "gearshape", help: "设置与快捷键 · ⌘,") { AppCoordinator.shared.showSettings(for: model) }
-        }.padding(.leading, 82).padding(.trailing, 15).frame(height: settings[.top])
+        }
+        .padding(.leading, 82)
+        .padding(.trailing, 15)
+        .frame(height: settings[.top])
+        .background(WindowDragArea())
     }
 
     private var emptyState: some View {
@@ -886,9 +909,11 @@ struct ExportView: View {
     @State private var maxLength = 0
     @State private var gifFPS = 15
     @State private var videoDuration = 3.0
+    @State private var videoOpts = VideoTranscodeOptions()
 
     private var batchImageCount: Int { model.items.filter { !ImageEngine.isVideo($0) }.count }
     private var batchVideoCount: Int { model.items.count - batchImageCount }
+    private var srcMeta: VideoMetadataInfo { model.mediaPlayer.metadata ?? VideoMetadataInfo() }
 
     private var availableTargets: [MediaConversionTarget] {
         switch model.mediaKind {
@@ -898,10 +923,18 @@ struct ExportView: View {
         }
     }
 
+    private var availableCodecs: [VideoCodecChoice] {
+        switch mediaTarget {
+        case .videoWebM: return [.auto, .vp9, .streamCopy]
+        case .videoMOV: return [.auto, .h264, .hevc, .prores422, .streamCopy]
+        default: return [.auto, .h264, .hevc, .streamCopy]
+        }
+    }
+
     private var dialogTitle: String {
         if batch { return "批量图片转换与缩放" }
         switch model.mediaKind {
-        case .video: return "视频转换与截帧"
+        case .video: return "视频转码与导出"
         case .livePhoto: return "实况照片转换与导出"
         case .animatedImage: return "动图导出与转换"
         case .document: return "文档页面导出"
@@ -917,58 +950,227 @@ struct ExportView: View {
             return "处理当前列表中的 \(batchImageCount) 张图片，原图保持不变。批量导出使用原图，不套用当前图片的预览调整。"
         }
         switch model.mediaKind {
-        case .video: return "可将当前视频转码为 MP4 / MOV、制作 GIF 动图、导出当前画面帧或打包为实况照片组。"
-        case .livePhoto: return "可导出实况照片的静态画面（PNG/JPEG/HEIC），或将实况动态轨转换为 GIF、MP4 / MOV 视频或实况配对组。"
+        case .video: return "支持详细编码/分辨率/帧率/码率/音频/裁剪参数，导出前自动校验完整性与时长。"
+        case .livePhoto: return "可导出静态画面，或将实况动态轨转码为 GIF / MP4 / MOV / MKV / WebM 或配对组。"
         default: return "将当前画面与预览调整导出为其他图片格式，或生成静态 MP4 短视频。"
         }
     }
 
+    private var sourceInfoLine: String? {
+        guard !batch, (model.mediaKind == .video || model.mediaKind == .livePhoto) else { return nil }
+        var parts: [String] = []
+        if !srcMeta.shortSummary.isEmpty { parts.append(srcMeta.shortSummary) }
+        if srcMeta.duration > 0 { parts.append(VideoMetadataInfo.durationLabel(srcMeta.duration)) }
+        parts.append(srcMeta.hasAudio ? "含音频" : "无音轨")
+        return parts.joined(separator: " · ")
+    }
+
+    private var isStreamCopySelected: Bool {
+        mediaTarget.isVideoOutput && videoOpts.codec == .streamCopy
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             Label(dialogTitle, systemImage: "square.and.arrow.up").font(.title2.bold())
             Text(dialogSubtitle).font(.callout).foregroundStyle(.secondary)
 
-            if batch {
-                Picker("输出格式", selection: $kind) { ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) } }
-                if kind == .jpeg || kind == .heic { HStack { Text("质量"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) } }
-                HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
-                if kind == .jpeg { Text("透明区域会填充为白色。").font(.caption).foregroundStyle(.secondary) }
-            } else {
-                Picker("目标格式", selection: $mediaTarget) {
-                    ForEach(availableTargets) { Text($0.rawValue).tag($0) }
+            if let info = sourceInfoLine {
+                HStack(spacing: 6) {
+                    Image(systemName: "film").foregroundStyle(accent)
+                    Text("源文件：\(info)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
                 }
-                if [.jpeg, .heic, .frameJPEG, .livePair].contains(mediaTarget) {
-                    HStack { Text("画质"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if batch {
+                        Picker("输出格式", selection: $kind) { ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) } }
+                        if kind == .jpeg || kind == .heic { HStack { Text("质量"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) } }
+                        HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
+                        if kind == .jpeg { Text("透明区域会填充为白色。").font(.caption).foregroundStyle(.secondary) }
+                    } else {
+                        Picker("目标格式", selection: $mediaTarget) {
+                            ForEach(availableTargets) { Text($0.rawValue).tag($0) }
+                        }
+                        .onChange(of: mediaTarget) { _, next in
+                            if !availableCodecs.contains(videoOpts.codec) {
+                                videoOpts.codec = .auto
+                            }
+                            if next == .animatedGIF && maxLength == 0 {
+                                maxLength = 720
+                            }
+                        }
+
+                        if mediaTarget.isVideoOutput {
+                            Divider()
+                            Picker("视频编码", selection: $videoOpts.codec) {
+                                ForEach(availableCodecs) { Text($0.rawValue).tag($0) }
+                            }
+                            if isStreamCopySelected {
+                                Text("流复制直接封装原始音视频流，极速零损；修改分辨率、帧率、画质或裁剪时请改选具体编码器。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+
+                            Group {
+                                Picker("分辨率", selection: $videoOpts.resolution) {
+                                    ForEach(VideoResolutionPreset.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                if videoOpts.resolution == .custom {
+                                    HStack {
+                                        Text("自定义最长边")
+                                        TextField("1920", value: $videoOpts.customMaxEdge, format: .number)
+                                            .textFieldStyle(.roundedBorder).frame(width: 100)
+                                        Text("px（等比缩放，自动偶数对齐）").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Picker("帧率 (FPS)", selection: $videoOpts.targetFPS) {
+                                    Text("保持原帧率").tag(0.0)
+                                    Text("60 fps").tag(60.0)
+                                    Text("30 fps").tag(30.0)
+                                    Text("24 fps").tag(24.0)
+                                    Text("15 fps").tag(15.0)
+                                }
+
+                                Picker("画质 / 码率", selection: $videoOpts.qualityPreset) {
+                                    ForEach(VideoQualityPreset.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                if videoOpts.qualityPreset == .customBitrate {
+                                    HStack {
+                                        Text("目标视频码率")
+                                        Slider(value: $videoOpts.videoBitrateMbps, in: 1...60, step: 0.5)
+                                        Text(String(format: "%.1f Mbps", videoOpts.videoBitrateMbps))
+                                            .monospacedDigit().frame(width: 74, alignment: .trailing)
+                                    }
+                                }
+
+                                Picker("编码速度", selection: $videoOpts.speed) {
+                                    ForEach(VideoEncodeSpeed.allCases) { Text($0.rawValue).tag($0) }
+                                }.pickerStyle(.segmented)
+                            }
+                            .disabled(isStreamCopySelected)
+
+                            Divider()
+                            Picker("音频处理", selection: $videoOpts.audioMode) {
+                                ForEach(AudioTranscodeMode.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                            if videoOpts.audioMode == .aac {
+                                Picker("音频码率", selection: $videoOpts.audioBitrateKbps) {
+                                    Text("128 kbps").tag(128)
+                                    Text("192 kbps").tag(192)
+                                    Text("256 kbps").tag(256)
+                                    Text("320 kbps").tag(320)
+                                }
+                            }
+
+                            Toggle("裁剪时间片段", isOn: $videoOpts.trimEnabled)
+                                .disabled(isStreamCopySelected)
+                            if videoOpts.trimEnabled && !isStreamCopySelected {
+                                HStack(spacing: 12) {
+                                    Text("开始 (秒)")
+                                    TextField("0", value: $videoOpts.trimStartSeconds, format: .number)
+                                        .textFieldStyle(.roundedBorder).frame(width: 74)
+                                    Text("结束 (秒)")
+                                    TextField("0", value: $videoOpts.trimEndSeconds, format: .number)
+                                        .textFieldStyle(.roundedBorder).frame(width: 74)
+                                    Text("0 = 至结尾").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+
+                            HStack(spacing: 18) {
+                                if mediaTarget == .videoMP4 || mediaTarget == .videoMOV {
+                                    Toggle("Faststart 快速播放", isOn: $videoOpts.fastStart)
+                                }
+                                Toggle("兼容 8-bit SDR", isOn: $videoOpts.forceSDR8Bit)
+                                    .disabled(isStreamCopySelected)
+                            }.font(.callout)
+                        } else {
+                            if [.jpeg, .heic, .frameJPEG, .livePair].contains(mediaTarget) {
+                                HStack { Text("画质"); Slider(value: $quality, in: 0.1...1, step: 0.05); Text("\(Int(quality * 100))%").monospacedDigit().frame(width: 45) }
+                            }
+                            if mediaTarget == .animatedGIF {
+                                HStack { Text("GIF 帧率"); Slider(value: Binding(get: { Double(gifFPS) }, set: { gifFPS = Int($0) }), in: 2...30, step: 1); Text("\(gifFPS) fps").monospacedDigit().frame(width: 55) }
+                                Toggle("裁剪时间片段", isOn: $videoOpts.trimEnabled)
+                                if videoOpts.trimEnabled {
+                                    HStack(spacing: 12) {
+                                        Text("开始 (秒)")
+                                        TextField("0", value: $videoOpts.trimStartSeconds, format: .number)
+                                            .textFieldStyle(.roundedBorder).frame(width: 74)
+                                        Text("结束 (秒)")
+                                        TextField("0", value: $videoOpts.trimEndSeconds, format: .number)
+                                            .textFieldStyle(.roundedBorder).frame(width: 74)
+                                        Text("0 = 至结尾").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                if srcMeta.duration > 20 && !videoOpts.trimEnabled {
+                                    Text("提示：原视频超过 20 秒，完整导出 GIF 体积可能较大；可启用裁剪或降低帧率。")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
+                            }
+                            if mediaTarget == .imageToMP4 {
+                                HStack { Text("生成时长"); Slider(value: $videoDuration, in: 1...30, step: 0.5); Text("\(String(format: "%.1f", videoDuration)) 秒").monospacedDigit().frame(width: 55) }
+                            }
+                            HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
                 }
-                if mediaTarget == .animatedGIF {
-                    HStack { Text("GIF 帧率"); Slider(value: Binding(get: { Double(gifFPS) }, set: { gifFPS = Int($0) }), in: 4...24, step: 1); Text("\(gifFPS) fps").monospacedDigit().frame(width: 55) }
-                }
-                if mediaTarget == .imageToMP4 {
-                    HStack { Text("生成时长"); Slider(value: $videoDuration, in: 1...15, step: 0.5); Text("\(String(format: "%.1f", videoDuration)) 秒").monospacedDigit().frame(width: 55) }
-                }
-                if ![.videoMP4, .videoMOV].contains(mediaTarget) {
-                    HStack { Text("最长边像素"); TextField("0", value: $maxLength, format: .number).textFieldStyle(.roundedBorder).frame(width: 110); Text("0 = 保留原尺寸").font(.caption).foregroundStyle(.secondary) }
+                .padding(.vertical, 2)
+            }
+            .frame(maxHeight: batch ? 190 : (mediaTarget.isVideoOutput ? 390 : 260))
+
+            if model.exporting {
+                VStack(alignment: .leading, spacing: 6) {
+                    if batch {
+                        HStack { ProgressView().controlSize(.small); Text(model.batchProgress).font(.caption).lineLimit(1) }
+                    } else {
+                        ProgressView(value: model.exportProgress, total: 1.0)
+                        HStack {
+                            Text(model.exportStage.isEmpty ? "正在转换导出…" : model.exportStage)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            Text("\(Int((model.exportProgress * 100).rounded()))%")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
 
-            if model.exporting { HStack { ProgressView().controlSize(.small); Text(batch ? model.batchProgress : "正在转换导出…").font(.caption).lineLimit(1) } }
             HStack {
-                Button("取消") { if batch { model.showBatch = false } else { model.showExport = false } }.disabled(model.exporting)
+                Button(model.exporting && !batch ? "取消转码" : "取消") {
+                    if batch {
+                        model.showBatch = false
+                    } else if model.exporting {
+                        model.cancelMediaExport()
+                    } else {
+                        model.showExport = false
+                    }
+                }
+                .disabled(batch && model.exporting)
                 Spacer()
                 Button(batch || mediaTarget == .livePair ? "选择目标文件夹…" : "选择保存位置…") {
                     if batch { model.batchExport(kind: kind, quality: quality, maxLength: maxLength) }
-                    else { model.exportMedia(target: mediaTarget, quality: quality, maxLength: maxLength, fps: gifFPS, duration: videoDuration) }
+                    else { model.exportMedia(target: mediaTarget, quality: quality, maxLength: maxLength, fps: gifFPS, duration: videoDuration, videoOptions: videoOpts) }
                 }.buttonStyle(.borderedProminent).disabled(model.exporting || maxLength < 0 || (batch && batchImageCount == 0))
             }
         }
-        .padding(26)
-        .frame(width: 490)
+        .padding(24)
+        .frame(width: 530)
         .interactiveDismissDisabled(model.exporting)
         .onAppear {
             switch model.mediaKind {
-            case .video: mediaTarget = .animatedGIF
-            case .livePhoto: mediaTarget = .animatedGIF
-            default: mediaTarget = .png
+            case .video:
+                mediaTarget = .videoMP4
+                if srcMeta.duration > 0 { videoOpts.trimEndSeconds = (srcMeta.duration * 10).rounded() / 10 }
+            case .livePhoto:
+                mediaTarget = .animatedGIF
+                maxLength = 720
+                if srcMeta.duration > 0 { videoOpts.trimEndSeconds = (srcMeta.duration * 10).rounded() / 10 }
+            default:
+                mediaTarget = .png
             }
         }
     }

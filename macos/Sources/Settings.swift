@@ -89,7 +89,14 @@ final class ViewerSettings: ObservableObject {
     @Published var keys: [String: String] { didSet { defaults.set(keys, forKey: "keys") } }
     @Published var windowMode: String { didSet { defaults.set(windowMode, forKey: "windowMode") } }
     @Published var doubleClick: String { didSet { defaults.set(doubleClick, forKey: "doubleClick") } }
-    @Published var dragAction: String { didSet { defaults.set(dragAction, forKey: "dragAction") } }
+    @Published var dragAction: String {
+        didSet {
+            // Window dragging is restricted strictly to the top bar; coerce legacy "window" mode to "pan".
+            let normalized = (dragAction == "window") ? "pan" : dragAction
+            if normalized != dragAction { dragAction = normalized; return }
+            defaults.set(normalized, forKey: "dragAction")
+        }
+    }
     @Published var panButton: PanButton { didSet { defaults.set(panButton.rawValue, forKey: "panButton") } }
     @Published var autoHideBars: Bool { didSet { defaults.set(autoHideBars, forKey: "autoHideBars") } }
     @Published private var barHeights: [String: Double] { didSet { defaults.set(barHeights, forKey: "barHeights") } }
@@ -172,7 +179,8 @@ final class ViewerSettings: ObservableObject {
         keys = defaults.dictionary(forKey: "keys") as? [String: String] ?? [:]
         windowMode = defaults.string(forKey: "windowMode") ?? WindowMode.fixedStretch.rawValue
         doubleClick = defaults.string(forKey: "doubleClick") ?? "fullscreen"
-        dragAction = defaults.string(forKey: "dragAction") ?? "pan"
+        let savedDrag = defaults.string(forKey: "dragAction") ?? "pan"
+        dragAction = (savedDrag == "window") ? "pan" : savedDrag
         panButton = defaults.string(forKey: "panButton").flatMap(PanButton.init) ?? .both
         autoHideBars = defaults.bool(forKey: "autoHideBars")
         barHeights = defaults.dictionary(forKey: "barHeights") as? [String: Double] ?? [:]

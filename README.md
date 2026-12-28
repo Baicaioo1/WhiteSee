@@ -8,7 +8,7 @@
 
 <!-- AUTO:BADGES:START -->
 <p>
-  <a href="https://github.com/Baicaioo1/WhiteSee/releases/tag/v1.11.28"><img src="https://img.shields.io/badge/release-v1.11.28-0A84FF?style=flat-square&labelColor=18181B" alt="Release v1.11.28" /></a>
+  <a href="https://github.com/Baicaioo1/WhiteSee/releases/tag/v1.11.29"><img src="https://img.shields.io/badge/release-v1.11.29-0A84FF?style=flat-square&labelColor=18181B" alt="Release v1.11.29" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20Windows%2010%2F11-27272A?style=flat-square&labelColor=18181B" alt="Platform" />
   <a href="https://github.com/Baicaioo1/WhiteSee/actions"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhiteSee/release.yml?branch=main&style=flat-square&label=CI&labelColor=18181B" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
@@ -30,10 +30,10 @@
 <!-- AUTO:DOWNLOADS:START -->
 | 平台 | 安装包 | 版本与要求 |
 | :--- | :--- | :--- |
-| **macOS** | [PKG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-macOS-Universal.pkg) · [DMG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-macOS-Universal.dmg) | macOS 15+ · Apple Silicon / Intel |
-| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-Windows-x64-Setup.exe) · [Portable](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.28/WhiteSee-1.11.28-Windows-x64-Portable.zip) | Windows 10/11 (x64) |
+| **macOS** | [PKG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.29/WhiteSee-1.11.29-macOS-Universal.pkg) · [DMG](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.29/WhiteSee-1.11.29-macOS-Universal.dmg) | macOS 15+ · Apple Silicon / Intel |
+| **Windows** | [Setup](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.29/WhiteSee-1.11.29-Windows-x64-Setup.exe) · [Portable](https://github.com/Baicaioo1/WhiteSee/releases/download/v1.11.29/WhiteSee-1.11.29-Windows-x64-Portable.zip) | Windows 10/11 (x64) |
 
-<sub>当前版本：`v1.11.28` · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhiteSee/releases)</sub>
+<sub>当前版本：`v1.11.29` · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhiteSee/releases)</sub>
 <!-- AUTO:DOWNLOADS:END -->
 
 <a id="features"></a>
@@ -49,11 +49,12 @@
 
 <!-- AUTO:WHATS_NEW:START -->
 <details>
-<summary><strong>最新更新 · v1.11.28（Build 50）</strong></summary>
+<summary><strong>最新更新 · v1.11.29（Build 51）</strong></summary>
 
-- **修复双视频 A/B 对比互换崩溃与预读取消阻塞**：`CompareModel.swap()` 基于 `asset` 重建 `AVPlayerItem` 避免 `AVPlayerItem` 多宿主异常，并补齐 `attachVideo`/`seek` 代际校验；`ViewerModel` 在预读目标匹配时保留 `prefetchTask` 并将实况检测移至原子提交前。
-- **双端更新器失败封闭与校验清单合并**：macOS 与 Windows 统一强制 SHA-256 校验（支持 `SHA256SUMS.txt` 回退）与 prerelease semver 比较；Windows 改为单句柄锁写、`Content-Range` 起始偏移校验及 `robocopy /MIR /XD .config`；双端发布流自动合并维护同一份 `SHA256SUMS.txt`。
-- **媒体缓存、进程取消与测试**：流式提取 Motion Photo、FNV-1a 稳定缓存键、512 MB 临时缓存淘汰、FFmpeg 子进程即时取消、APNG 不缓存与 Windows 256 MB 字节预算缓存；关闭 PyInstaller UPX；新增 Windows 单元测试（8/8），macOS 自检扩充至 296 项，Universal 构建改为双架构并行。
+- **跨平台转码引擎加固与详细参数面板**：新增 MKV / WebM 容器目标与完整视频转码参数（编码器、分辨率、帧率、质量/码率、速度档位、音频模式/码率、时间片段裁切、faststart 及 SDR 8-bit 兼容选项）；macOS 升级 FFmpeg（`-fflags +genpts+discardcorrupt`、动态超时、实时进度、多级降级）与无死锁原生双队列管线，Windows 重写 PyAV 合理时基单调 PTS、音频 EOF flush、坏包容错与编码器回退链；双端启用 `.whitesee-tc-*` 原子临时文件、输出时长完整性失败封闭校验（`>= 90%`）、长视频 GIF 全程导出（不静默截断）及真正可取消转码。
+- **窗口拖拽改为仅限顶栏响应**：双端移除照片画布内拖动移动窗口的行为，避免与缩放平移、文字划选及对比操作冲突；macOS 迁移旧版 `dragAction == "window"` 设置至 `"pan"`，并在标准顶栏、紧凑顶栏与 A/B 对比顶栏提供原生窗口拖动与双击缩放；Windows 断开画布窗口拖动并保留顶栏原生拖动。
+- **图片文字默认自动识别与原地划选复制**：macOS 降低 Vision 最小字号阈值（`minimumTextHeight = 0.0`）、启用多语言自动检测（中/英/日/韩）并新增右键「复制当前行文字」与「复制全部识别文字」；Windows 默认开启防抖后台自动 OCR（带代际守卫与即时缓存复用），支持画布内无边框原地划选、双击选整行、`Shift+点击` 扩选、`Ctrl+A`/`Ctrl+C`/`Esc` 快捷键及右键复制。
+- **回归测试与双端同步**：macOS 隔离自检扩充至 **305** 项，Windows 单元测试扩充至 **13** 项全部通过。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 </details>
@@ -142,8 +143,8 @@ cd windows && python -m venv .venv
 
 <!-- AUTO:RELEASE_CMD:START -->
 ```sh
-git tag v1.11.28
-git push origin v1.11.28
+git tag v1.11.29
+git push origin v1.11.29
 ```
 <!-- AUTO:RELEASE_CMD:END -->
 
