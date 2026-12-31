@@ -544,6 +544,9 @@ class SettingsDialog(QDialog):
         self.cmb_toolbar.addItem("始终显示（一直在）", False)
         self.cmb_toolbar.setCurrentIndex(0 if self._cfg.auto_hide_ui else 1)
         c1_lay.addLayout(self._row("底部工具栏显示模式", self.cmb_toolbar))
+        self.chk_auto_hide_video = QCheckBox("播放视频时自动隐藏控制栏（鼠标静止 1.8 秒后淡出，暂停或移入即现）")
+        self.chk_auto_hide_video.setChecked(bool(self._cfg.auto_hide_video_controls))
+        c1_lay.addWidget(self.chk_auto_hide_video)
         c1_lay.addWidget(self._hint("在看图窗口按 Tab 可临时固定上下栏与视频条，再按一次恢复自动隐藏。"))
         p_lay.addWidget(c1)
 
@@ -1098,6 +1101,7 @@ class SettingsDialog(QDialog):
         self._cfg.filmstrip_wheel_scroll = self.chk_filmstrip_wheel.isChecked()
         self._cfg.pan_button = self.cmb_pan.currentData() or "both"
         self._cfg.auto_hide_ui = bool(self.cmb_toolbar.currentData())
+        self._cfg.auto_hide_video_controls = self.chk_auto_hide_video.isChecked()
         self._cfg.show_filmstrip = self.chk_show_filmstrip.isChecked()
         self._cfg.filmstrip_thumb_size = int(self.spin_filmstrip_size.value())
         self._cfg.canvas_bg_mode = self.cmb_bg.currentData() or "dark"

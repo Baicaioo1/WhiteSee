@@ -9,6 +9,8 @@ struct BarSettingsView: View {
             GroupBox("看图时") {
                 VStack(alignment: .leading, spacing: 9) {
                     Toggle("自动隐藏工具栏、缩略图和信息侧栏", isOn: $settings.autoHideBars)
+                    Toggle("播放视频时自动隐藏控制栏", isOn: $settings.autoHideVideoControls)
+                    Text("视频播放中鼠标静止 1.8 秒后自动淡出悬浮播放栏，暂停或移入鼠标时立即浮现。").font(.caption).foregroundStyle(.secondary)
                     Text("鼠标移到窗口上沿或下沿唤出对应栏，移回图片后自动收起。已打开的信息或文字侧栏可从右沿唤出。")
                     Text("按 Tab 可临时固定这些栏，再按一次恢复自动隐藏。")
                 }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(12)

@@ -99,6 +99,7 @@ final class ViewerSettings: ObservableObject {
     }
     @Published var panButton: PanButton { didSet { defaults.set(panButton.rawValue, forKey: "panButton") } }
     @Published var autoHideBars: Bool { didSet { defaults.set(autoHideBars, forKey: "autoHideBars") } }
+    @Published var autoHideVideoControls: Bool { didSet { defaults.set(autoHideVideoControls, forKey: "autoHideVideoControls") } }
     @Published private var barHeights: [String: Double] { didSet { defaults.set(barHeights, forKey: "barHeights") } }
     subscript(bar: ViewerBar) -> Double {
         get {
@@ -183,6 +184,7 @@ final class ViewerSettings: ObservableObject {
         dragAction = (savedDrag == "window") ? "pan" : savedDrag
         panButton = defaults.string(forKey: "panButton").flatMap(PanButton.init) ?? .both
         autoHideBars = defaults.bool(forKey: "autoHideBars")
+        autoHideVideoControls = defaults.object(forKey: "autoHideVideoControls") as? Bool ?? true
         barHeights = defaults.dictionary(forKey: "barHeights") as? [String: Double] ?? [:]
         openingMode = defaults.string(forKey: "openingMode") ?? "differentFolder"
         globalShortcut = defaults.string(forKey: "globalShortcut") ?? "optionCommandN"

@@ -118,6 +118,12 @@ final class ViewerModel: ObservableObject {
     @Published var livePlaybackActive = false
     @Published var mediaKind: MediaKind = .none
     var isShowingVideoPlayer: Bool { isVideo || (livePhotoVideoURL != nil && livePlaybackActive) }
+    var isPortraitVideo: Bool {
+        guard isVideo || (livePhotoVideoURL != nil && livePlaybackActive) else { return false }
+        let w = details.width > 0 ? details.width : (cgImage?.width ?? 0)
+        let h = details.height > 0 ? details.height : (cgImage?.height ?? 0)
+        return w > 0 && h > 0 && h > w
+    }
     enum FrameCaptureAction { case save, copy, pin }
     @Published var showSettings = false
     @Published var showExport = false

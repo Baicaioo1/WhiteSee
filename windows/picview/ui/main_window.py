@@ -254,6 +254,7 @@ class PicViewMainWindow(QWidget):
         self._scrub_engine: VideoScrubEngine | None = None
         self._video_gen: int = 0
         self._video_scrubbing: bool = False
+        self._video_bar_menu_open: bool = False
         self._was_playing_before_scrub: bool = False
         self._pending_seek_ms: int | None = None
         self._active_video_path: str | None = None
@@ -621,6 +622,12 @@ class PicViewMainWindow(QWidget):
             self._video_bar.volume_changed.connect(self.set_video_volume)
             self._video_bar.capture_frame_requested.connect(self.capture_video_frame)
             self._video_bar.convert_requested.connect(self.export_current_image)
+            self._video_bar.info_requested.connect(self.toggle_info_panel)
+            self._video_bar.compare_requested.connect(self.toggle_compare)
+            self._video_bar.filmstrip_requested.connect(self.toggle_filmstrip)
+            self._video_bar.fullscreen_requested.connect(self.toggle_fullscreen)
+            self._video_bar.settings_requested.connect(self.open_settings)
+            self._video_bar.menu_visibility_changed.connect(self._on_video_menu_visibility_changed)
             self._video_bar.layout_changed.connect(self._layout_overlays)
             self._video_bar.set_volume(self._cfg.video_volume / 100.0, bool(self._cfg.video_muted))
             self._attach_fade_widget(self._video_bar)
@@ -979,8 +986,36 @@ class PicViewMainWindow(QWidget):
         super().resizeEvent(event)
         self._layout_overlays()
 
+    def _is_pure_video_mode(self) -> bool:
+        return bool(self._active_video_path) and not bool(self._live_video_path)
+
+    def _is_portrait_video(self) -> bool:
+        if not (self._active_video_path or (self._live_video_path and self._live_playing)):
+            return False
+        if self._active_video_meta is not None and self._active_video_meta.width > 0 and self._active_video_meta.height > 0:
+            return self._active_video_meta.height > self._active_video_meta.width
+        sz = self.canvas.image_size()
+        return sz.width() > 0 and sz.height() > 0 and sz.height() > sz.width()
+
+    def _is_video_actively_playing(self) -> bool:
+        if self._media_player is None or not self._active_video_path:
+            return False
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        return self._media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def _on_video_menu_visibility_changed(self, open_: bool) -> None:
+        self._video_bar_menu_open = bool(open_)
+        if open_:
+            self._idle_timer.stop()
+            if self._video_bar is not None:
+                self._set_widget_fade(self._video_bar, True)
+        elif (self._cfg.auto_hide_ui or self._cfg.auto_hide_video_controls) and self._is_video_actively_playing() and not self._temp_bar_pinned:
+            self._idle_timer.start(1800)
+
     def _layout_overlays(self) -> None:
         w, h = self.width(), self.height()
+        self.titlebar.set_compact_mode(w < 760 or self._is_portrait_video(), width=w)
         title_h = self.titlebar.height()
         film_h = (self._filmstrip.height() + 8) if (self._is_filmstrip_visible() and not self._is_gallery_visible()) else 0
         info_w = min(self._info_panel.preferred_width(), max(200, int(w * 0.36))) if self._is_info_visible() else 0
@@ -1012,10 +1047,14 @@ class PicViewMainWindow(QWidget):
             self._anim_bar.setGeometry((canvas_w - ab_w) // 2, max(52, tb_y - ab_h - 8), ab_w, ab_h)
 
         if self._is_video_visible() and not self._is_gallery_visible():
+            from .video_bar import VideoControlBar
+
+            self._video_bar.set_compact_mode(VideoControlBar.should_use_compact(canvas_w, self._is_portrait_video()))
             vb_w = self._video_bar.target_width(canvas_w)
             vb_h = self._video_bar.height()
             base_top = tb_y if self.toolbar.isVisible() else (h - film_h)
-            self._video_bar.setGeometry((canvas_w - vb_w) // 2, max(52, base_top - vb_h - 8), vb_w, vb_h)
+            gap = 8 if self.toolbar.isVisible() else 10
+            self._video_bar.setGeometry((canvas_w - vb_w) // 2, max(title_h + 6, base_top - vb_h - gap), vb_w, vb_h)
 
         if self._is_crop_visible():
             cw = min(max(self._crop_bar.sizeHint().width(), 640), max(360, canvas_w - 24))
@@ -1068,7 +1107,7 @@ class PicViewMainWindow(QWidget):
         show_nav = len(self._image_list) > 1 and not gal and not crop and self.canvas.has_image()
         self.btn_edge_prev.setVisible(show_nav)
         self.btn_edge_next.setVisible(show_nav)
-        self.toolbar.setVisible(not gal and not crop and self.canvas.has_image())
+        self.toolbar.setVisible(not gal and not crop and self.canvas.has_image() and not self._is_pure_video_mode())
 
     # ------------------------------------------------------------------
     # PotPlayer-style Auto-Hide Toolbar vs Always-Visible Mode
@@ -1112,17 +1151,20 @@ class PicViewMainWindow(QWidget):
             if self.canvas.has_image() and not self._is_gallery_visible() and not self._is_crop_visible():
                 self._set_chrome_visible(True)
                 if not self._temp_bar_pinned:
-                    self._idle_timer.start(1450)
+                    delay = 1800 if self._is_video_actively_playing() else 1450
+                    self._idle_timer.start(delay)
             else:
                 self._idle_timer.stop()
         else:
             self._set_chrome_visible(True)
+            if self._cfg.auto_hide_video_controls and self._is_video_visible() and self._is_video_actively_playing() and not self._temp_bar_pinned:
+                self._idle_timer.start(1800)
 
         if self._is_fullscreen:
             self._cursor_hide_timer.start(2200)
 
     def _is_mouse_over_chrome(self) -> bool:
-        if self._video_scrubbing or self._filmstrip_slider_dragging:
+        if self._video_scrubbing or self._video_bar_menu_open or self._filmstrip_slider_dragging:
             return True
         gpos = self.mapFromGlobal(self.cursor().pos())
         candidates: list[QWidget | None] = [
@@ -1148,9 +1190,9 @@ class PicViewMainWindow(QWidget):
 
     def _on_mouse_idle(self) -> None:
         if (
-            not self._cfg.auto_hide_ui
-            or self._temp_bar_pinned
+            self._temp_bar_pinned
             or self._video_scrubbing
+            or self._video_bar_menu_open
             or self._filmstrip_slider_dragging
             or self._is_compare_visible()
             or self._is_crop_visible()
@@ -1164,28 +1206,61 @@ class PicViewMainWindow(QWidget):
         if self._is_mouse_over_chrome():
             self._idle_timer.start(700)
             return
-        self._set_chrome_visible(False)
+        if self._cfg.auto_hide_ui:
+            keep_video = self._is_video_visible() and self._is_pure_video_mode() and not self._is_video_actively_playing()
+            self._set_chrome_visible(False)
+            if keep_video and self._video_bar is not None:
+                self._set_widget_fade(self._video_bar, True)
+        elif self._cfg.auto_hide_video_controls and self._is_video_visible() and self._is_video_actively_playing():
+            self._set_widget_fade(self._video_bar, False)
 
     def leaveEvent(self, event) -> None:
         """PotPlayer signature behavior: hide bottom toolbar immediately when cursor leaves window."""
         if self._video_preview_popup is not None and not self._video_scrubbing:
             self._video_preview_popup.hide()
         if (
-            self._cfg.auto_hide_ui
-            and not self._temp_bar_pinned
+            not self._temp_bar_pinned
             and not self._video_scrubbing
+            and not self._video_bar_menu_open
             and not self._is_crop_visible()
             and self.canvas.has_image()
             and not self._is_gallery_visible()
             and QApplication.activePopupWidget() is None
         ):
-            self._idle_timer.stop()
-            self._set_chrome_visible(False)
+            if self._cfg.auto_hide_ui:
+                self._idle_timer.stop()
+                keep_video = self._is_video_visible() and self._is_pure_video_mode() and not self._is_video_actively_playing()
+                self._set_chrome_visible(False)
+                if keep_video and self._video_bar is not None:
+                    self._set_widget_fade(self._video_bar, True)
+            elif self._cfg.auto_hide_video_controls and self._is_video_visible() and self._is_video_actively_playing():
+                self._idle_timer.stop()
+                self._set_widget_fade(self._video_bar, False)
         super().leaveEvent(event)
 
     def _hide_cursor_in_fullscreen(self) -> None:
         if self._is_fullscreen and not self._is_mouse_over_chrome() and not self._is_gallery_visible():
             self.canvas.setCursor(Qt.CursorShape.BlankCursor)
+
+    def _set_widget_fade(self, w: QWidget, visible: bool, instant: bool = False) -> None:
+        entry = self._fade_map.get(w)
+        if entry is None:
+            return
+        eff, anim = entry
+        target = 1.0 if visible else 0.0
+        anim.stop()
+        cur_op = eff.opacity() if eff.isEnabled() else 1.0
+        if instant or abs(cur_op - target) < 0.02:
+            eff.setOpacity(target)
+            eff.setEnabled(target < 0.99)
+        else:
+            eff.setOpacity(cur_op)
+            eff.setEnabled(True)
+            anim.setDuration(140 if visible else 175)
+            anim.setStartValue(cur_op)
+            anim.setEndValue(target)
+            anim.start()
+        w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not visible)
 
     def _set_chrome_visible(
         self,
@@ -1194,22 +1269,9 @@ class PicViewMainWindow(QWidget):
         instant: bool = False,
     ) -> None:
         self._toolbar_visible = visible
-        for w, (eff, anim) in list(self._fade_map.items()):
+        for w in list(self._fade_map.keys()):
             w_vis = True if (w is self.titlebar and keep_titlebar) else visible
-            target = 1.0 if w_vis else 0.0
-            anim.stop()
-            cur_op = eff.opacity() if eff.isEnabled() else 1.0
-            if instant or abs(cur_op - target) < 0.02:
-                eff.setOpacity(target)
-                eff.setEnabled(target < 0.99)
-            else:
-                eff.setOpacity(cur_op)
-                eff.setEnabled(True)
-                anim.setDuration(140 if w_vis else 175)
-                anim.setStartValue(cur_op)
-                anim.setEndValue(target)
-                anim.start()
-            w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not w_vis)
+            self._set_widget_fade(w, w_vis, instant=instant)
 
     # ------------------------------------------------------------------
     # Native frameless window move & edge resize (Windows 10/11 smooth)
@@ -2929,6 +2991,11 @@ class PicViewMainWindow(QWidget):
         self.canvas.set_video_playing(playing)
         if self._video_bar is not None:
             self._video_bar.set_playing(playing)
+            if playing:
+                if (self._cfg.auto_hide_ui or self._cfg.auto_hide_video_controls) and not self._temp_bar_pinned and not self._video_bar_menu_open:
+                    self._idle_timer.start(1800)
+            else:
+                self._set_widget_fade(self._video_bar, True)
 
     # ------------------------------------------------------------------
     # GitHub Releases Hot Update Checker & Downloader

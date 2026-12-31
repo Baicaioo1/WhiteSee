@@ -256,6 +256,10 @@ class FloatingTitleBar(QWidget):
         self._current_dblclick = DoubleClickAction.FULLSCREEN
         self._current_opening_mode = OpeningMode.DIFFERENT_FOLDER
         self._auto_hide_toolbar = True
+        self._compact_mode = False
+        self._full_title = "WhiteSee"
+        self._index_visible_requested = False
+        self._zoom_visible_requested = False
         self._drag_press_global: QPoint | None = None
         self._win_start_pos: QPoint = QPoint()
         self._dragging_win: bool = False
@@ -312,17 +316,54 @@ class FloatingTitleBar(QWidget):
 
         menu.exec(self.btn_strategy.mapToGlobal(self.btn_strategy.rect().bottomLeft()))
 
+    def _refresh_title_elide(self, width: int | None = None) -> None:
+        total_w = int(width if width is not None else self.width())
+        if self._compact_mode:
+            reserved = 185 if total_w < 500 else 245
+            max_w = max(80, total_w - reserved)
+            fm = self.lbl_title.fontMetrics()
+            self.lbl_title.setText(fm.elidedText(self._full_title, Qt.TextElideMode.ElideMiddle, max_w))
+        else:
+            self.lbl_title.setText(self._full_title)
+
+    def set_compact_mode(self, compact: bool, width: int = 1080) -> None:
+        compact = bool(compact)
+        self._compact_mode = compact
+        self.setFixedHeight(36 if compact else 44)
+        lay = self.layout()
+        if lay is not None:
+            if compact:
+                lay.setContentsMargins(10, 2, 8, 2)
+                lay.setSpacing(4)
+            else:
+                lay.setContentsMargins(12, 4, 10, 4)
+                lay.setSpacing(6)
+        self.lbl_meta.setVisible(not compact)
+        self.lbl_zoom.setVisible((not compact) and self._zoom_visible_requested)
+        self.btn_strategy.setVisible(not compact)
+        self.btn_pin.setVisible(not compact)
+        self.lbl_index.setVisible(self._index_visible_requested and (not compact or width >= 500))
+        self._refresh_title_elide(width)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._compact_mode:
+            self._refresh_title_elide(self.width())
+
     def update_info(self, name: str, index: int, total: int, meta_text: str) -> None:
-        self.lbl_title.setText(name if name else "WhiteSee")
+        self._full_title = name if name else "WhiteSee"
+        self._refresh_title_elide()
         if total > 0 and index >= 0:
             self.lbl_index.setText(f"{index + 1} / {total}")
-            self.lbl_index.setVisible(True)
+            self._index_visible_requested = True
         else:
-            self.lbl_index.setVisible(False)
+            self._index_visible_requested = False
+        self.lbl_index.setVisible(self._index_visible_requested and (not self._compact_mode or self.width() >= 500))
         self.lbl_meta.setText(meta_text)
 
     def update_zoom(self, zoom: float, visible: bool = True) -> None:
-        self.lbl_zoom.setVisible(visible)
+        self._zoom_visible_requested = bool(visible)
+        self.lbl_zoom.setVisible(self._zoom_visible_requested and not self._compact_mode)
         if visible:
             self.lbl_zoom.setText(f"{round(zoom * 100)}%")
 

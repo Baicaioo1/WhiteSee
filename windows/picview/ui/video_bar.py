@@ -32,6 +32,11 @@ def _fmt_ms(ms: int) -> str:
     return f"{m:02d}:{s:05.2f}"
 
 
+def _fmt_ms_short(ms: int) -> str:
+    total = int(max(0.0, ms / 1000.0))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
 class VideoPreviewPopup(QWidget):
     """Floating anti-aliased frame preview card displayed above the video scrubber playhead."""
 
@@ -166,6 +171,7 @@ class VideoScrubberWidget(QWidget):
 
         self._duration_ms: int = 0
         self._pos_ms: int = 0
+        self._slim: bool = False
         self._track_h: float = 26.0
         self._slots: list[QImage | None] = [None] * self.FILMSTRIP_SLOTS
         self._strip_rev: int = 0
@@ -179,9 +185,17 @@ class VideoScrubberWidget(QWidget):
         self._scrub_frac: float = 0.0
         self._hover_frac: float | None = None
 
+    def set_slim_mode(self, slim: bool) -> None:
+        self._slim = bool(slim)
+        self.setMinimumWidth(84 if self._slim else 145)
+        if not self._scrubbing:
+            self._track_h = 20.0 if self._slim else 26.0
+            self.setFixedHeight(max(24, int(round(self._track_h + 4.0))))
+        self.update()
+
     def set_track_height(self, height: float) -> None:
-        self._track_h = max(24.0, float(height))
-        self.setFixedHeight(max(28, int(round(self._track_h + 6.0))))
+        self._track_h = max(20.0, float(height))
+        self.setFixedHeight(max(24, int(round(self._track_h + 4.0))))
         self.update()
 
     def set_duration_ms(self, dur_ms: int) -> None:
@@ -363,6 +377,33 @@ class VideoScrubberWidget(QWidget):
 
         w = float(self.width())
         h_total = float(self.height())
+        frac = self._displayed_fraction()
+
+        if self._slim and not self._scrubbing:
+            bar_h = 6.0
+            top_y = (h_total - bar_h) * 0.5
+            track_rect = QRectF(4.0, top_y, max(6.0, w - 8.0), bar_h)
+            play_x = track_rect.left() + frac * track_rect.width()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 52))
+            p.drawRoundedRect(track_rect, bar_h * 0.5, bar_h * 0.5)
+            played_w = max(0.0, play_x - track_rect.left())
+            if played_w > 0.5:
+                p.setBrush(QColor(255, 255, 255, 225))
+                p.drawRoundedRect(QRectF(track_rect.left(), track_rect.top(), played_w, bar_h), bar_h * 0.5, bar_h * 0.5)
+            if self._hover_frac is not None:
+                hx = max(track_rect.left() + 1.0, min(track_rect.right() - 1.0, track_rect.left() + self._hover_frac * track_rect.width()))
+                p.setBrush(QColor(255, 255, 255, 175))
+                p.drawRoundedRect(QRectF(hx - 0.75, top_y - 2.0, 1.5, bar_h + 4.0), 0.75, 0.75)
+            knob_r = 5.0
+            kx = max(track_rect.left(), min(track_rect.right(), play_x))
+            ky = h_total * 0.5
+            p.setBrush(QColor(0, 0, 0, 130))
+            p.drawEllipse(QPointF(kx, ky + 0.8), knob_r + 0.6, knob_r + 0.6)
+            p.setBrush(QColor(255, 255, 255, 248))
+            p.drawEllipse(QPointF(kx, ky), knob_r, knob_r)
+            return
+
         th = min(h_total - 4.0, self._track_h)
         top_y = (h_total - th) * 0.5
         track_rect = QRectF(0.5, top_y, max(4.0, w - 1.0), th)
@@ -374,7 +415,6 @@ class VideoScrubberWidget(QWidget):
         strip_pm = self._get_strip_pixmap(track_rect.width(), track_rect.height(), radius)
         p.drawPixmap(track_rect.topLeft(), strip_pm)
 
-        frac = self._displayed_fraction()
         play_x = track_rect.left() + frac * track_rect.width()
         unplayed = QRectF(play_x, track_rect.top(), max(0.0, track_rect.right() - play_x), track_rect.height())
         if unplayed.width() > 0.5:
@@ -511,6 +551,49 @@ class _VolumeSlider(QWidget):
         p.drawEllipse(QPointF(knob_x, cy), r, r)
 
 
+class _VolumePopup(QWidget):
+    """Compact frosted volume popover for narrow / portrait video control bars."""
+
+    mute_toggled = Signal()
+    volume_changed = Signal(float)
+    closed = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(6)
+        self.btn_mute = IconButton("volume_on", "静音 / 取消静音", 24, 14)
+        self.btn_mute.clicked.connect(self.mute_toggled.emit)
+        lay.addWidget(self.btn_mute)
+        self.slider = _VolumeSlider(self)
+        self.slider.setFixedSize(96, 22)
+        self.slider.volume_changed.connect(self.volume_changed.emit)
+        lay.addWidget(self.slider)
+        self.lbl_pct = QLabel("100%")
+        self.lbl_pct.setFixedWidth(34)
+        self.lbl_pct.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_pct.setStyleSheet("font-size: 10px; color: #CBD5E1; background: transparent; font-family: Consolas, monospace;")
+        lay.addWidget(self.lbl_pct)
+        self.adjustSize()
+
+    def set_state(self, volume: float, muted: bool) -> None:
+        v = max(0.0, min(1.0, float(volume)))
+        is_muted = bool(muted) or v <= 0.001
+        self.btn_mute.set_icon_name("volume_off" if is_muted else "volume_on")
+        self.slider.set_state(v, bool(muted))
+        self.lbl_pct.setText(f"{0 if is_muted else int(round(v * 100))}%")
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_frosted_panel(self, p, radius=10.0, tint=QColor(15, 16, 22, 232), border_alpha=44)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.closed.emit()
+
+
 class VideoControlBar(QWidget):
     """Obsidian frosted floating control bar with Apple Photos expandable filmstrip scrubber."""
 
@@ -529,7 +612,17 @@ class VideoControlBar(QWidget):
     volume_changed = Signal(float)
     capture_frame_requested = Signal(str)  # "save", "copy", "pin"
     convert_requested = Signal()
+    info_requested = Signal()
+    compare_requested = Signal()
+    filmstrip_requested = Signal()
+    fullscreen_requested = Signal()
+    settings_requested = Signal()
+    menu_visibility_changed = Signal(bool)
     layout_changed = Signal()
+
+    @staticmethod
+    def should_use_compact(canvas_w: int, is_portrait: bool) -> bool:
+        return bool(is_portrait) or int(canvas_w) < 780
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -597,7 +690,7 @@ class VideoControlBar(QWidget):
         lay.addWidget(self.btn_rate)
 
         self.btn_mute = IconButton("volume_on", "静音 / 取消静音", 28, 15)
-        self.btn_mute.clicked.connect(self.mute_toggled.emit)
+        self.btn_mute.clicked.connect(self._on_mute_clicked)
         lay.addWidget(self.btn_mute)
 
         self.volume_slider = _VolumeSlider(self)
@@ -630,11 +723,20 @@ class VideoControlBar(QWidget):
         self.btn_convert.setFixedWidth(44)
         lay.addWidget(self.btn_convert)
 
-        self._right_extra_btns = (self.btn_rate, self.btn_mute, self.volume_slider, self.btn_capture, self.btn_convert)
+        self.btn_more = self._step_btn("···", "更多视频控制（跳秒 / 逐帧 / 倍速 / 截帧 / 转换）", self._show_more_menu)
+        self.btn_more.setFixedWidth(32)
+        self.btn_more.hide()
+        lay.addWidget(self.btn_more)
+
+        self._right_extra_btns = (self.btn_rate, self.volume_slider, self.btn_capture, self.btn_convert)
 
         self._fps = 30.0
         self._duration_ms = 0
+        self._last_pos_ms = 0
         self._total_frames = 1
+        self._compact = False
+        self._compact_initialized = False
+        self._volume_popup: _VolumePopup | None = None
         self._is_scrubbing = False
         self._anim_progress = 0.0
         self._stretch_anim = QVariantAnimation(self)
@@ -647,19 +749,108 @@ class VideoControlBar(QWidget):
         p = QPainter(self)
         paint_frosted_panel(self, p, radius=14.0, tint=QColor(12, 13, 17, 184), border_alpha=34)
 
+    def _sync_control_visibility(self) -> None:
+        show_full = (not self._is_scrubbing) and (not self._compact)
+        for w in self._left_step_btns:
+            w.setVisible(show_full)
+        for w in self._right_extra_btns:
+            w.setVisible(show_full)
+        self.btn_mute.setVisible(not self._is_scrubbing)
+        self.btn_more.setVisible(self._compact and not self._is_scrubbing)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        compact = bool(compact)
+        if self._compact_initialized and self._compact == compact:
+            return
+        self._compact_initialized = True
+        self._compact = compact
+        if not compact and self._volume_popup is not None and self._volume_popup.isVisible():
+            self._volume_popup.hide()
+        self.scrubber.set_slim_mode(compact)
+        lay = self.layout()
+        if lay is not None:
+            if compact:
+                lay.setContentsMargins(8, 4, 8, 4)
+            else:
+                lay.setContentsMargins(11, 5, 11, 5)
+        self.lbl_time.setMinimumWidth(0 if compact else 168)
+        if not self._is_scrubbing:
+            self.setFixedHeight(38 if compact else 46)
+        self._sync_control_visibility()
+        self._update_label(self._last_pos_ms)
+
+    def _on_mute_clicked(self) -> None:
+        if not self._compact:
+            self.mute_toggled.emit()
+            return
+        if self._volume_popup is None:
+            self._volume_popup = _VolumePopup(self)
+            self._volume_popup.mute_toggled.connect(self.mute_toggled.emit)
+            self._volume_popup.volume_changed.connect(self.volume_changed.emit)
+            self._volume_popup.closed.connect(lambda: self.menu_visibility_changed.emit(False))
+        cur_muted = self.btn_mute.toolTip().startswith("已静音")
+        self._volume_popup.set_state(self.volume_slider.value(), cur_muted)
+        self._volume_popup.adjustSize()
+        top_left = self.btn_mute.mapToGlobal(QPoint(self.btn_mute.width() // 2 - self._volume_popup.width() // 2, -self._volume_popup.height() - 6))
+        self._volume_popup.move(top_left)
+        self.menu_visibility_changed.emit(True)
+        self._volume_popup.show()
+        self._volume_popup.raise_()
+
+    def _show_more_menu(self) -> None:
+        menu = QMenu(self)
+        m_step = menu.addMenu("跳秒与逐帧")
+        m_step.addAction("后退 5 秒", lambda: self.step_seconds_requested.emit(-5.0))
+        m_step.addAction("后退 1 秒 (Shift+←)", lambda: self.step_seconds_requested.emit(-1.0))
+        m_step.addAction("上一帧 ([)", lambda: self.step_frames_requested.emit(-1))
+        m_step.addAction("下一帧 (])", lambda: self.step_frames_requested.emit(1))
+        m_step.addAction("前进 1 秒 (Shift+→)", lambda: self.step_seconds_requested.emit(1.0))
+        m_step.addAction("前进 5 秒", lambda: self.step_seconds_requested.emit(5.0))
+
+        m_rate = menu.addMenu(f"播放倍速 ({self._rate:g}x)")
+        for r in (0.5, 1.0, 1.5, 2.0):
+            prefix = "✓  " if abs(self._rate - r) < 0.01 else "    "
+            m_rate.addAction(f"{prefix}{r:g}x", lambda _c=False, rate=r: self._apply_rate(rate))
+
+        m_cap = menu.addMenu("截取当前帧")
+        m_cap.addAction("保存当前帧为 PNG / JPG…", lambda: self.capture_frame_requested.emit("save"))
+        m_cap.addAction("复制当前帧到剪贴板", lambda: self.capture_frame_requested.emit("copy"))
+        m_cap.addAction("将当前帧贴图到桌面", lambda: self.capture_frame_requested.emit("pin"))
+
+        menu.addAction("转换 / 导出视频…", self.convert_requested.emit)
+        menu.addSeparator()
+        menu.addAction("A/B 对比 (B)", self.compare_requested.emit)
+        menu.addAction("媒体信息 (I)", self.info_requested.emit)
+        menu.addAction("底部缩略图 (T)", self.filmstrip_requested.emit)
+        menu.addAction("全屏 (F)", self.fullscreen_requested.emit)
+        menu.addAction("偏好设置 (,)", self.settings_requested.emit)
+
+        self.menu_visibility_changed.emit(True)
+        try:
+            pos = self.btn_more.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+            menu.exec(pos)
+        finally:
+            self.menu_visibility_changed.emit(False)
+
+    def _apply_rate(self, rate: float) -> None:
+        self._rate = float(rate)
+        self.btn_rate.setText(f"{self._rate:g}x")
+        self.rate_changed.emit(self._rate)
+
     def _on_anim_value(self, val) -> None:
         t = max(0.0, min(1.0, float(val)))
         self._anim_progress = t
-        self.setFixedHeight(int(round(46.0 + 18.0 * t)))
-        self.scrubber.set_track_height(26.0 + 18.0 * t)
+        base_h = 38.0 if self._compact else 46.0
+        self.setFixedHeight(int(round(base_h + 18.0 * t)))
+        if self._compact:
+            self.scrubber.set_track_height(20.0 + 20.0 * t)
+        else:
+            self.scrubber.set_track_height(26.0 + 18.0 * t)
         self.layout_changed.emit()
 
     def _on_scrubbing_changed(self, active: bool) -> None:
         self._is_scrubbing = bool(active)
-        for w in self._left_step_btns:
-            w.setVisible(not active)
-        for w in self._right_extra_btns:
-            w.setVisible(not active)
+        self._sync_control_visibility()
         self._stretch_anim.stop()
         self._stretch_anim.setStartValue(self._anim_progress)
         self._stretch_anim.setEndValue(1.0 if active else 0.0)
@@ -681,6 +872,10 @@ class VideoControlBar(QWidget):
         self.hover_preview_requested.emit(pos_ms, int(round(mapped.x())))
 
     def target_width(self, canvas_w: int) -> int:
+        if self._compact:
+            base_w = min(460, max(320, canvas_w - 24))
+            max_w = min(620, max(320, canvas_w - 24))
+            return int(round(base_w + (max_w - base_w) * self._anim_progress))
         base_w = min(max(self.sizeHint().width(), 880), max(380, canvas_w - 28))
         max_w = min(1120, max(380, canvas_w - 28))
         return int(round(base_w + (max_w - base_w) * self._anim_progress))
@@ -735,10 +930,14 @@ class VideoControlBar(QWidget):
         menu.exec(self.btn_capture.mapToGlobal(pos))
 
     def _update_label(self, pos_ms: int) -> None:
-        cur_frame = self.frame_number_for_ms(pos_ms)
-        self.lbl_time.setText(
-            f"{_fmt_ms(pos_ms)} / {_fmt_ms(self._duration_ms)} · 帧 {cur_frame}/{max(1, self._total_frames)}"
-        )
+        self._last_pos_ms = max(0, int(pos_ms))
+        if self._compact:
+            self.lbl_time.setText(f"{_fmt_ms_short(self._last_pos_ms)} / {_fmt_ms_short(self._duration_ms)}")
+        else:
+            cur_frame = self.frame_number_for_ms(self._last_pos_ms)
+            self.lbl_time.setText(
+                f"{_fmt_ms(self._last_pos_ms)} / {_fmt_ms(self._duration_ms)} · 帧 {cur_frame}/{max(1, self._total_frames)}"
+            )
 
     def configure(self, duration_ms: int, fps: float, frame_count: int, is_live: bool = False) -> None:
         self._duration_ms = max(0, int(duration_ms))
@@ -788,6 +987,8 @@ class VideoControlBar(QWidget):
         self.btn_mute.set_icon_name("volume_off" if is_muted else "volume_on")
         self.btn_mute.setToolTip("已静音（点击取消静音）" if is_muted else f"音量 {int(round(v * 100))}%（点击静音）")
         self.volume_slider.set_state(v, bool(muted))
+        if self._volume_popup is not None:
+            self._volume_popup.set_state(v, bool(muted))
 
     def set_muted(self, muted: bool) -> None:
         self.set_volume(self.volume_slider.value(), muted)

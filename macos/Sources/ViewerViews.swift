@@ -99,6 +99,10 @@ struct ViewerRoot: View {
     @State private var fitAnimationToken = 0
     @State private var hoveringVideoBar = false
     @State private var scrubbingVideo = false
+    @State private var videoBarRevealed = true
+    @State private var videoBarHideTask: Task<Void, Never>?
+    @State private var videoPopoverOpen = false
+    @State private var viewportWidth: CGFloat = 1080
     @State private var edgeNavSide: SideNavEdge?
     @State private var hoverLeftNav = false
     @State private var hoverRightNav = false
@@ -108,10 +112,24 @@ struct ViewerRoot: View {
     private var docked: Bool { !floating && !model.immersive && !model.comparing }
     private var hasGallery: Bool { model.showGallery && !model.items.isEmpty && !model.cropping }
     private var hasVideoBar: Bool { (model.isVideo || model.livePhotoVideoURL != nil) && !model.cropping }
+    private var isPortraitVideo: Bool { model.isPortraitVideo }
+    private var useCompactVideoBar: Bool { VideoControlsLayout.isCompact(windowWidth: viewportWidth, isPortraitVideo: isPortraitVideo) }
+    private var useCompactTopBar: Bool { viewportWidth < 760 || isPortraitVideo }
+    private var topBarHeight: CGFloat { useCompactTopBar ? min(settings[.top], 40) : settings[.top] }
+    private var showDockedFooter: Bool { docked && !isPortraitVideo }
+    private var shouldShowVideoControls: Bool {
+        guard hasVideoBar else { return false }
+        if !settings.autoHideVideoControls || model.barsPinned || hoveringVideoBar || scrubbingVideo || videoPopoverOpen {
+            return true
+        }
+        if !model.mediaPlayer.isPlaying { return true }
+        if floating && showBottom { return true }
+        return videoBarRevealed
+    }
     private var showTop: Bool { model.barsPinned || reveal.visible == .top }
     private var showBottom: Bool { model.barsPinned || reveal.visible == .bottom || filterPopover }
     private var bottomHeight: CGFloat { settings[.bottom] + (hasGallery ? settings[.thumbnails] + 1 : 0) }
-    private var canvasTopInset: CGFloat { (floating && model.barsPinned) ? (settings[.top] + 1) : 0 }
+    private var canvasTopInset: CGFloat { (floating && model.barsPinned) ? (topBarHeight + 1) : 0 }
     private var canvasBottomInset: CGFloat { (floating && model.barsPinned) ? (bottomHeight + 1) : 0 }
     private var canShowSideNav: Bool { model.hasImage && model.items.count > 1 && !model.cropping && !model.busy }
     private var barAnimation: Animation? {
@@ -147,7 +165,11 @@ struct ViewerRoot: View {
 
     private var viewerBody: some View {
         VStack(spacing: 0) {
-            if docked { header.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true); barDivider(.top) }
+            if docked {
+                (useCompactTopBar ? AnyView(compactTopHeader) : AnyView(header))
+                    .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+                barDivider(.top)
+            }
             if let badge = model.windowPurpose.badge {
                 HStack(spacing: 10) {
                     Label(badge, systemImage: model.windowPurpose == .subject ? "wand.and.stars" : "macwindow.on.rectangle")
@@ -241,6 +263,26 @@ struct ViewerRoot: View {
                         Spacer()
                         if let toast = model.toast { Label(toast, systemImage: "checkmark.circle.fill").font(.callout).padding(.horizontal, 16).padding(.vertical, 10).whiteseeCapsuleGlass().padding(.bottom, 20 + (floating && showBottom ? bottomHeight : 0)).transition(.opacity) }
                     }.allowsHitTesting(false)
+                    if docked && hasVideoBar {
+                        VStack {
+                            Spacer(minLength: 0)
+                            VideoControls(
+                                model: model,
+                                player: model.mediaPlayer,
+                                compact: useCompactVideoBar,
+                                onScrubbingChanged: { scrubbingVideo = $0 },
+                                onPopoverChanged: { videoPopoverOpen = $0 }
+                            )
+                            .padding(.bottom, 10)
+                            .padding(.horizontal, 12)
+                            .onHover { hoveringVideoBar = $0 }
+                            .opacity(shouldShowVideoControls ? 1 : 0)
+                            .offset(y: shouldShowVideoControls ? 0 : 8)
+                            .allowsHitTesting(shouldShowVideoControls)
+                            .animation(.easeOut(duration: 0.22), value: shouldShowVideoControls)
+                        }
+                        .zIndex(20)
+                    }
                     if model.immersive && !floating {
                         VStack { HStack { Spacer(); Button { model.immersive = false } label: { Label("退出沉浸", systemImage: "rectangle.topthird.inset.filled") }.buttonStyle(.bordered).padding(.top, 32).padding(16) }; Spacer() }
                     }
@@ -255,13 +297,6 @@ struct ViewerRoot: View {
                 .clipped()
                 if model.inspector != nil && docked && !model.cropping { Divider(); InspectorView(model: model).frame(width: 280).whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
             }
-            if hasVideoBar && docked {
-                VideoControls(model: model, player: model.mediaPlayer, onScrubbingChanged: { scrubbingVideo = $0 })
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity)
-                    .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
-                    .zIndex(20)
-            }
             if hasGallery && docked {
                 VStack(spacing: 0) {
                     barDivider(.thumbnails)
@@ -269,8 +304,19 @@ struct ViewerRoot: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if docked { Divider().allowsHitTesting(false); footer.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true) }
+            if showDockedFooter {
+                Divider().allowsHitTesting(false)
+                (viewportWidth < 760 ? AnyView(compactFooter) : AnyView(footer))
+                    .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: true)
+            }
         }
+        .background(
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { viewportWidth = g.size.width }
+                    .onChange(of: g.size.width) { _, w in viewportWidth = w }
+            }
+        )
         .background(Color(nsColor: settings.canvasBackgroundColor))
         .animation(barAnimation, value: hasGallery)
         .overlay { if floating { floatingControls } }
@@ -281,11 +327,72 @@ struct ViewerRoot: View {
                 bottomTrigger: hasVideoBar ? 48 : 96
             ) { point, size in
                 updateEdgeNav(point: point, in: size)
-                guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, !scrubbingVideo, !draggingThumbnailSlider, model.canvas?.isPanning != true else { return }
-                reveal.track(point, in: size, top: settings[.top], bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 48 : 96)
+                handlePointerForVideoBar(point)
+                guard floating, !model.barsPinned, !filterPopover, !hoveringVideoBar, !scrubbingVideo, !videoPopoverOpen, !draggingThumbnailSlider, model.canvas?.isPanning != true else { return }
+                reveal.track(point, in: size, top: topBarHeight, bottom: bottomHeight, inspector: model.inspector != nil, bottomTrigger: hasVideoBar ? 48 : 96)
             }
         }
-        .onChange(of: hasVideoBar) { _, active in if !active { hoveringVideoBar = false; scrubbingVideo = false } }
+        .onChange(of: hasVideoBar) { _, active in
+            if !active {
+                hoveringVideoBar = false
+                scrubbingVideo = false
+                videoPopoverOpen = false
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            }
+        }
+        .onChange(of: model.mediaPlayer.isPlaying) { _, playing in
+            if playing {
+                scheduleVideoBarAutoHide()
+            } else {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            }
+        }
+        .onChange(of: hoveringVideoBar) { _, hovering in
+            if hovering {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            } else {
+                scheduleVideoBarAutoHide()
+            }
+        }
+        .onChange(of: scrubbingVideo) { _, scrubbing in
+            if scrubbing {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            } else {
+                scheduleVideoBarAutoHide()
+            }
+        }
+        .onChange(of: videoPopoverOpen) { _, open in
+            if open {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            } else {
+                scheduleVideoBarAutoHide()
+            }
+        }
+        .onChange(of: settings.autoHideVideoControls) { _, enabled in
+            if enabled {
+                scheduleVideoBarAutoHide()
+            } else {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            }
+        }
+        .onChange(of: model.currentURL) { _, _ in
+            videoBarHideTask?.cancel()
+            videoBarHideTask = nil
+            videoBarRevealed = true
+            if model.mediaPlayer.isPlaying { scheduleVideoBarAutoHide() }
+        }
         .onChange(of: canShowSideNav) { _, canShow in if !canShow { edgeNavSide = nil; hoverLeftNav = false; hoverRightNav = false } }
         .onChange(of: floating) { _, _ in
             reveal.show(nil)
@@ -295,8 +402,15 @@ struct ViewerRoot: View {
         .onChange(of: hasGallery) { _, _ in
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
         }
-        .onChange(of: model.barsPinned) { _, _ in
+        .onChange(of: model.barsPinned) { _, pinned in
             reveal.show(nil)
+            if pinned {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = true
+            } else {
+                scheduleVideoBarAutoHide()
+            }
             if reveal.resizing == nil { fitAnimationToken &+= 1 }
         }
         .onChange(of: model.inspector) { _, tab in
@@ -313,6 +427,41 @@ struct ViewerRoot: View {
         .onChange(of: model.descending) { _, _ in model.resort() }
         .onChange(of: settings.interval) { _, _ in if model.playing { model.startSlideshow() } }
         .onChange(of: settings.windowMode) { _, _ in model.applyDefaultViewMode() }
+    }
+
+    private func handlePointerForVideoBar(_ point: CGPoint?) {
+        guard hasVideoBar else { return }
+        if point == nil {
+            if settings.autoHideVideoControls && model.mediaPlayer.isPlaying && !model.barsPinned && !scrubbingVideo && !videoPopoverOpen {
+                videoBarHideTask?.cancel()
+                videoBarHideTask = nil
+                videoBarRevealed = false
+            }
+            return
+        }
+        if !videoBarRevealed { videoBarRevealed = true }
+        if model.mediaPlayer.isPlaying {
+            scheduleVideoBarAutoHide()
+        }
+    }
+
+    private func scheduleVideoBarAutoHide() {
+        videoBarHideTask?.cancel()
+        videoBarHideTask = nil
+        guard hasVideoBar,
+              settings.autoHideVideoControls,
+              model.mediaPlayer.isPlaying,
+              !model.barsPinned,
+              !hoveringVideoBar,
+              !scrubbingVideo,
+              !videoPopoverOpen else { return }
+        videoBarHideTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
+            guard !Task.isCancelled else { return }
+            if hasVideoBar && settings.autoHideVideoControls && model.mediaPlayer.isPlaying && !model.barsPinned && !hoveringVideoBar && !scrubbingVideo && !videoPopoverOpen {
+                videoBarRevealed = false
+            }
+        }
     }
 
     private func updateEdgeNav(point: CGPoint?, in size: CGSize) {
@@ -373,10 +522,10 @@ struct ViewerRoot: View {
             let compact = geometry.size.width < 760
             let spaceForGallery = geometry.size.height > bottomHeight + settings[.top] + 48
             let glassBehindWindow = model.barsPinned && model.zoom == nil
-            let topInset = settings[.top] + 10
+            let topInset = topBarHeight + 10
             let galleryBarHeight = (hasGallery && spaceForGallery) ? (settings[.thumbnails] + 1) : 0
             let bottomBarHeight = showBottom ? (settings[.bottom] + galleryBarHeight + 10) : 12
-            let videoBarReserve: CGFloat = hasVideoBar ? (showBottom ? 96 : 116) : 0
+            let videoBarReserve: CGFloat = hasVideoBar ? (shouldShowVideoControls ? (useCompactVideoBar ? 60 : (showBottom ? 96 : 116)) : 0) : 0
             let bottomInset = bottomBarHeight + videoBarReserve
             let desiredInspectorWidth = min(CGFloat(296), max(CGFloat(248), geometry.size.width * 0.27))
             let inspectorWidth = min(desiredInspectorWidth, max(CGFloat(220), geometry.size.width - 24))
@@ -397,15 +546,8 @@ struct ViewerRoot: View {
                     if showTop {
                         VStack(spacing: 0) {
                             Group {
-                                if compact {
-                                    HStack {
-                                        Spacer()
-                                        ToolButton(symbol: "folder", help: "打开图片") { model.openPanel() }
-                                        ToolButton(symbol: "gearshape", help: "设置") { AppCoordinator.shared.showSettings(for: model) }
-                                    }
-                                    .padding(.trailing, 10)
-                                    .frame(height: settings[.top])
-                                    .background(WindowDragArea())
+                                if compact || isPortraitVideo {
+                                    compactTopHeader
                                 } else { header }
                             }.whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
                             barDivider(.top)
@@ -414,11 +556,21 @@ struct ViewerRoot: View {
                     }
                     Spacer(minLength: 0)
                     if hasVideoBar {
-                        VideoControls(model: model, player: model.mediaPlayer, onScrubbingChanged: { scrubbingVideo = $0 })
-                            .padding(.bottom, showBottom ? 8 : 24)
-                            .padding(.horizontal, 12)
-                            .onHover { hoveringVideoBar = $0 }
-                            .zIndex(20)
+                        VideoControls(
+                            model: model,
+                            player: model.mediaPlayer,
+                            compact: useCompactVideoBar,
+                            onScrubbingChanged: { scrubbingVideo = $0 },
+                            onPopoverChanged: { videoPopoverOpen = $0 }
+                        )
+                        .padding(.bottom, showBottom ? 8 : 12)
+                        .padding(.horizontal, 12)
+                        .onHover { hoveringVideoBar = $0 }
+                        .opacity(shouldShowVideoControls ? 1 : 0)
+                        .offset(y: shouldShowVideoControls ? 0 : 8)
+                        .allowsHitTesting(shouldShowVideoControls)
+                        .animation(.easeOut(duration: 0.22), value: shouldShowVideoControls)
+                        .zIndex(20)
                     }
                     if showBottom {
                         VStack(spacing: 0) {
@@ -431,13 +583,7 @@ struct ViewerRoot: View {
                             }
                             Divider().allowsHitTesting(false)
                             if compact {
-                                HStack(spacing: 4) {
-                                    ToolButton(symbol: "chevron.left", help: "上一张 ←", tooltipPlacement: .above) { model.navigate(-1) }
-                                    ToolButton(symbol: "chevron.right", help: "下一张 →", tooltipPlacement: .above) { model.navigate(1) }
-                                    ToolButton(symbol: "minus", help: "缩小 ↓", tooltipPlacement: .above) { model.perform(.zoomOut) }
-                                    ToolButton(symbol: "plus", help: "放大 ↑", tooltipPlacement: .above) { model.perform(.zoomIn) }
-                                    immersionButton
-                                }.frame(maxWidth: .infinity).frame(height: settings[.bottom])
+                                compactFooter
                             } else { footer }
                         }
                         .whiteseeGlass(cornerRadius: 0, bordered: false, behindWindow: glassBehindWindow)
@@ -463,6 +609,46 @@ struct ViewerRoot: View {
                    tooltipPlacement: .above) { model.perform(.immersive) }
     }
 
+    private var compactTopHeader: some View {
+        HStack(spacing: 6) {
+            Text(model.title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if viewportWidth >= 500, let badge = model.mediaKind.badgeTitle {
+                MediaKindBadge(kind: model.mediaKind, title: badge)
+            }
+            Spacer(minLength: 4)
+            ToolButton(symbol: "info.circle", help: model.mediaKind.infoTooltip, active: model.inspector == .info) { model.perform(.info) }
+                .disabled(!model.hasImage)
+            if viewportWidth >= 500 {
+                ToolButton(symbol: "trash", help: "移到废纸篓 · ⌘⌫") { model.trash() }
+                    .disabled(model.currentURL.map { !model.canManageFile($0) } ?? true)
+            }
+            ToolButton(symbol: "gearshape", help: "设置与快捷键 · ⌘,") { AppCoordinator.shared.showSettings(for: model) }
+        }
+        .padding(.leading, 78)
+        .padding(.trailing, 10)
+        .frame(height: topBarHeight)
+        .background(WindowDragArea())
+    }
+
+    private var compactFooter: some View {
+        HStack(spacing: 4) {
+            ToolButton(symbol: "chevron.left", help: "上一张 ←", tooltipPlacement: .above) { model.navigate(-1) }
+            ToolButton(symbol: "chevron.right", help: "下一张 →", tooltipPlacement: .above) { model.navigate(1) }
+            ToolButton(symbol: "square.grid.2x2", help: "显示 / 隐藏底部缩略图 · G", active: hasGallery, tooltipPlacement: .above) { model.toggleGallery() }
+            if model.hasImage && model.mediaKind != .video {
+                ToolButton(symbol: "minus", help: "缩小 ↓", tooltipPlacement: .above) { model.perform(.zoomOut) }
+                ToolButton(symbol: "plus", help: "放大 ↑", tooltipPlacement: .above) { model.perform(.zoomIn) }
+            }
+            immersionButton
+            ToolButton(symbol: "arrow.up.left.and.arrow.down.right.circle", help: "进入 / 退出全屏 · F", tooltipPlacement: .above) { model.perform(.fullscreen) }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: settings[.bottom])
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Menu { Button("打开图片或视频…") { model.openPanel() }; Button("打开文件夹…") { model.openPanel(folderOnly: true) }; Button("新建窗口") { AppCoordinator.shared.newViewer() }; Divider(); Button("粘贴图片或文字") { model.paste() } } label: { Label("打开", systemImage: "folder") }.menuStyle(.borderlessButton).fixedSize().whiteseeTooltip("打开文件或文件夹 · ⌘O", placement: .below)
@@ -482,19 +668,7 @@ struct ViewerRoot: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 4)
             HStack(spacing: 3) {
                 if model.mediaKind == .video {
-                    Menu {
-                        Button("保存当前帧为 PNG…") { model.captureVideoFrame(.save) }
-                        Button("复制当前帧到剪贴板") { model.captureVideoFrame(.copy) }
-                        Button("将当前帧贴图置顶") { model.captureVideoFrame(.pin) }
-                    } label: {
-                        Image(systemName: "camera").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 28)
-                    } primaryAction: {
-                        FloatingTooltipController.shared.hide()
-                        model.captureVideoFrame(.save)
-                    }
-                    .fixedSize().whiteseeTooltip("截取当前视频帧（点击保存，下拉复制或贴图）", placement: .below)
                     ToolButton(symbol: "rectangle.split.2x1", help: "A/B 图片与视频对比 · B", active: model.comparing) { model.enterCompare() }
-                    ToolButton(symbol: "square.and.arrow.up", help: "视频转换与截帧…") { model.showExport = true }
                     ToolButton(symbol: "info.circle", help: model.mediaKind.infoTooltip, active: model.inspector == .info) { model.perform(.info) }
                 } else {
                     ToolButton(symbol: "rectangle.split.2x1", help: "A/B 图片与视频对比 · B", active: model.comparing) { model.enterCompare() }

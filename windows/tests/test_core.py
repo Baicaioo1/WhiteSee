@@ -477,5 +477,48 @@ class TestDragAndAutoOcr(unittest.TestCase):
         self.assertIn("titlebar.drag_requested.connect(self._start_system_move)", main_src)
 
 
+class TestPortraitVideoChrome(unittest.TestCase):
+    def test_auto_hide_video_controls_default_and_compact_layout(self) -> None:
+        self.assertTrue(config.AppConfig().auto_hide_video_controls)
+        try:
+            from PySide6.QtWidgets import QApplication
+            from picview.ui.overlays import FloatingTitleBar
+            from picview.ui.video_bar import VideoControlBar
+        except Exception as exc:
+            self.skipTest(f"Qt widgets unavailable: {exc}")
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        self.assertTrue(VideoControlBar.should_use_compact(1080, True))
+        self.assertTrue(VideoControlBar.should_use_compact(640, False))
+        self.assertFalse(VideoControlBar.should_use_compact(1080, False))
+
+        bar = VideoControlBar()
+        bar.set_compact_mode(True)
+        self.assertEqual(bar.height(), 38)
+        self.assertFalse(bar.btn_more.isHidden())
+        self.assertTrue(bar.btn_b5.isHidden())
+        self.assertTrue(bar.volume_slider.isHidden())
+        self.assertLessEqual(bar.target_width(460), 436)
+
+        bar.set_compact_mode(False)
+        self.assertEqual(bar.height(), 46)
+        self.assertTrue(bar.btn_more.isHidden())
+        self.assertFalse(bar.btn_b5.isHidden())
+        bar.deleteLater()
+
+        title = FloatingTitleBar()
+        title.set_compact_mode(True, width=460)
+        self.assertEqual(title.height(), 36)
+        self.assertTrue(title.lbl_meta.isHidden())
+        title.set_compact_mode(False, width=1080)
+        self.assertEqual(title.height(), 44)
+        self.assertFalse(title.lbl_meta.isHidden())
+        title.deleteLater()
+
+        main_src = (WINDOWS_ROOT / "picview" / "ui" / "main_window.py").read_text(encoding="utf-8")
+        self.assertIn("not self._is_pure_video_mode()", main_src)
+
+
 if __name__ == "__main__":
     unittest.main()

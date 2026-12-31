@@ -613,6 +613,49 @@ enum SelfTest {
                 let leftoverTemps = (try? FileManager.default.contentsOfDirectory(atPath: tcDir.path))?.filter { $0.contains(".whitesee-tc-") } ?? []
                 try check(leftoverTemps.isEmpty, "Transcode leaves no temporary files behind")
 
+                // 12. Portrait video compact bar, auto-hide setting, and relaxed min window width
+                let pvSuite = "local.baicai.yinglan.portrait-video-test." + UUID().uuidString
+                let pvDefaults = UserDefaults(suiteName: pvSuite)!
+                defer { pvDefaults.removePersistentDomain(forName: pvSuite) }
+                let pvSettings = ViewerSettings(defaults: pvDefaults)
+                try check(pvSettings.autoHideVideoControls, "autoHideVideoControls defaults to true")
+                pvSettings.autoHideVideoControls = false
+                try check(!ViewerSettings(defaults: pvDefaults).autoHideVideoControls, "autoHideVideoControls persists false")
+                pvSettings.autoHideVideoControls = true
+                try check(VideoControlsLayout.isCompact(windowWidth: 1080, isPortraitVideo: true)
+                    && VideoControlsLayout.isCompact(windowWidth: 640, isPortraitVideo: false)
+                    && !VideoControlsLayout.isCompact(windowWidth: 1080, isPortraitVideo: false),
+                          "VideoControlsLayout enables compact mode for portrait video or narrow windows")
+
+                let minSizeVC = ViewerController()
+                let minW = minSizeVC.window.minSize.width
+                minSizeVC.window.delegate = nil
+                minSizeVC.window.contentView = nil
+                minSizeVC.window.close()
+                minSizeVC.model.cleanup()
+                try check(minW <= 420, "macOS viewer minSize width allows narrow portrait windows (got \(minW))")
+
+                let pvModel = ViewerModel()
+                pvModel.showGallery = false
+                pvModel.loadMemory(image, name: "竖屏测试.mp4")
+                pvModel.isVideo = true
+                pvModel.mediaKind = .video
+                pvModel.details.width = 720
+                pvModel.details.height = 1280
+                pvSettings.autoHideBars = false
+                let pvWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 460, height: 760), styleMask: .borderless, backing: .buffered, defer: false)
+                pvWindow.isReleasedWhenClosed = false
+                defer { pvModel.cancelImageLoading(); pvWindow.contentView = nil; pvWindow.close(); pvModel.canvas = nil; pvModel.window = nil }
+                let pvHost = NSHostingView(rootView: ViewerRoot(model: pvModel, settings: pvSettings))
+                pvWindow.contentView = pvHost
+                pvHost.frame = CGRect(x: 0, y: 0, width: 460, height: 760)
+                pvHost.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(160))
+                pvHost.layoutSubtreeIfNeeded()
+                let pvCanvasH = pvModel.canvas?.bounds.height ?? 0
+                try check(pvModel.isPortraitVideo && pvCanvasH >= 710,
+                          "Portrait video overlays floating bar without docked footer or video bar (canvasH=\(pvCanvasH))")
+
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

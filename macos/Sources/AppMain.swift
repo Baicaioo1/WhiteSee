@@ -11,7 +11,7 @@ final class ViewerController: NSObject, NSWindowDelegate {
         super.init()
         model.windowPurpose = purpose; model.sourceViewer = source; model.sourceTitle = source?.title ?? ""
         window.title = "WhiteSee"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-        window.minSize = NSSize(width: 800, height: 530); window.isReleasedWhenClosed = false; window.delegate = self
+        window.minSize = NSSize(width: 420, height: 500); window.isReleasedWhenClosed = false; window.delegate = self
         switch ViewerSettings.shared.theme {
         case "light":
             window.appearance = NSAppearance(named: .aqua)

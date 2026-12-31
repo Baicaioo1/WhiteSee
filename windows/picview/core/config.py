@@ -81,6 +81,7 @@ class AppConfig:
     filmstrip_wheel_scroll: bool = True
     pan_button: str = "both"  # "left", "middle", "both"
     auto_hide_ui: bool = True
+    auto_hide_video_controls: bool = True
     auto_hide_delay_ms: int = 1800
     canvas_bg_mode: str = "dark"  # "dark", "light", "custom"
     custom_canvas_color: str = "#202124"

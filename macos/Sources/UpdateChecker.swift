@@ -61,10 +61,10 @@ final class UpdateChecker: ObservableObject {
     ]
 
     nonisolated static let currentReleaseNotes = """
-    • 全面重构转码引擎与详细参数面板：新增 MKV/WebM、编码/分辨率/帧率/质量码率/音频/片段裁切配置，启用原子写盘与输出时长完整性校验、长视频 GIF 全程导出及实时取消。
-    • 拖拽窗口收口至顶栏专属区域，画布内拖拽专注缩放平移与文字操作，消除误拖窗口干扰。
-    • 图片文字默认自动识别并支持原地划选复制，增强小字号与多语言识别，新增右键复制当前行/全部识别文字。
-    • 同步 Windows 端至 v1.11.29，macOS 隔离自检扩充至 305 项，Windows 单测 13/13 通过。
+    • 优化竖屏与窄窗视频播放体验：取消多层底栏叠加，改为 38pt 超薄悬浮紧凑播放栏（拖动时展开胶片预览条），跳秒/倍速/截帧/转换收纳至 ··· 菜单，音量改为点击弹出迷你滑块。
+    • 新增「播放视频时自动隐藏控制栏」开关（默认开启）：播放静止 1.8 秒自动淡出，暂停或移入即现。
+    • 竖屏/窄窗顶栏收薄至 40pt 并去重重复按钮；窗口最小宽度由 800pt 放宽至 420pt，贴合 9:16 竖屏视频观看。
+    • 同步 Windows 端至 v1.11.30，macOS 隔离自检扩充至 310 项。
     """
 
     struct CachedPackageItem: Equatable, Identifiable {
@@ -139,7 +139,7 @@ final class UpdateChecker: ObservableObject {
     private var didRunLaunchCheck = false
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.29"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.11.30"
     }
 
     func presentWindow() {
